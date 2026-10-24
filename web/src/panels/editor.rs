@@ -7,12 +7,12 @@ use {
             PanelChange,
             PanelResult,
             panel_key_stroke,
-            toolbar::toolbar_action,
         },
     },
     base64::Engine,
-    gloo_events::EventListener,
     merman_api::{
+        EXPORT_PATH,
+        ExportKey,
         ReqDocEdit,
         ReqDocOpen,
         ReqDocStep,
@@ -20,13 +20,11 @@ use {
         ReqDocWrite,
         ReqFileRead,
         ReqFileWrite,
-        ReqLangExportRead,
     },
     merman_core::{
         direction::DirectionConvert,
         keys::{
             Action,
-            KeyName,
             KeyResolve,
             KeyStroke,
             Keymap,
@@ -59,24 +57,15 @@ use {
     },
     wasm_bindgen_futures::JsFuture,
     web_sys::{
-        CanvasRenderingContext2d,
-        HtmlCanvasElement,
         KeyboardEvent,
         MouseEvent,
-        PointerEvent,
     },
 };
-
-const POINTER_DOWN: i32 = 0;
-const POINTER_MOVE: i32 = 1;
 
 pub struct EditorPanel(Rc<State>);
 
 struct State {
-    buttons: El,
-    canvas: El,
     closures: RefCell<Vec<Box<dyn Any>>>,
-    context: CanvasRenderingContext2d,
     doc: RefCell<Option<Doc>>,
     element: El,
     import_state: i64,
@@ -86,9 +75,9 @@ struct State {
     loaded: Cell<Option<i64>>,
     path: String,
     pending: RefCell<Vec<KeyStroke>>,
+    root: El,
     server: String,
     source: Source,
-    started: f64,
     status: El,
 }
 
@@ -112,30 +101,11 @@ impl EditorPanel {
         source: Source,
         import_state: i64,
     ) -> EditorPanel {
-        let buttons = el("div").classes(&["merman_toolbar"]);
-        let canvas = el("canvas").classes(&["merman_editor_canvas"]);
+        let root = el("div").classes(&["merman_editor_root"]);
         let status = el("div").classes(&["merman_editor_status"]).text("Loading");
-        let element =
-            el("div")
-                .classes(&["merman_editor"])
-                .push(buttons.clone())
-                .push(canvas.clone())
-                .push(status.clone());
-        let context: CanvasRenderingContext2d =
-            canvas
-                .raw()
-                .dyn_into::<HtmlCanvasElement>()
-                .unwrap()
-                .get_context("2d")
-                .unwrap()
-                .unwrap()
-                .dyn_into()
-                .unwrap();
-        let state = Rc::new(State {
-            buttons: buttons,
-            canvas: canvas.clone(),
+        let element = el("div").classes(&["merman_editor"]).push(root.clone()).push(status.clone());
+        return EditorPanel(Rc::new(State {
             closures: RefCell::new(vec![]),
-            context: context,
             doc: RefCell::new(None),
             element: element,
             import_state: import_state,
@@ -145,63 +115,17 @@ impl EditorPanel {
             loaded: Cell::new(None),
             path: path,
             pending: RefCell::new(vec![]),
+            root: root,
             server: server,
             source: source,
-            started: js_sys::Date::now(),
             status: status,
-        });
-        canvas.ref_on_resize({
-            let state: Weak<State> = Rc::downgrade(&state);
-            move |_, _, _| {
-                let Some(state) = state.upgrade() else {
-                    return;
-                };
-                editor_resize(&state);
-            }
-        });
-        for (event, kind) in [("pointerdown", POINTER_DOWN), ("pointermove", POINTER_MOVE), ("pointerup", 2)] {
-            canvas.ref_own(|e| EventListener::new(&e.raw(), event, {
-                let state: Weak<State> = Rc::downgrade(&state);
-                move |e| {
-                    let Some(state) = state.upgrade() else {
-                        return;
-                    };
-                    let e: &PointerEvent = e.dyn_ref().unwrap();
-                    if kind == POINTER_DOWN {
-                        _ = state.canvas.raw().set_pointer_capture(e.pointer_id());
-                    }
-                    let mut samples = vec![];
-                    let coalesced =
-                        js_sys::Reflect::has(e, &JsValue::from_str("getCoalescedEvents")).unwrap_or(false);
-                    if kind == POINTER_MOVE && coalesced {
-                        for sample in e.get_coalesced_events().iter() {
-                            if let Ok(sample) = sample.dyn_into::<PointerEvent>() {
-                                samples.push(sample);
-                            }
-                        }
-                    }
-                    if samples.is_empty() {
-                        samples.push(e.clone());
-                    }
-                    for sample in samples {
-                        editor_call(
-                            &state,
-                            "on_pointer",
-                            &[
-                                JsValue::from_f64(kind as f64),
-                                JsValue::from_f64(sample.offset_x() as f64),
-                                JsValue::from_f64(sample.offset_y() as f64),
-                                JsValue::from_f64(sample.pressure() as f64),
-                                JsValue::from_f64(sample.tilt_x() as f64),
-                                JsValue::from_f64(sample.tilt_y() as f64),
-                                JsValue::from_f64(sample.time_stamp()),
-                            ],
-                        );
-                    }
-                }
-            }));
-        }
-        return EditorPanel(state);
+        }));
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        editor_stop(self);
     }
 }
 
@@ -214,7 +138,17 @@ fn editor_call(state: &State, name: &str, args: &[JsValue]) -> Option<JsValue> {
     let function = {
         let instance = state.instance.borrow();
         let exports = &instance.as_ref()?.exports;
-        js_sys::Reflect::get(exports, &JsValue::from_str(name)).ok()?.dyn_into::<js_sys::Function>().ok()?
+        match js_sys::Reflect::get(exports, &JsValue::from_str(name))
+            .ok()
+            .and_then(|f| f.dyn_into::<js_sys::Function>().ok()) {
+            Some(function) => function,
+            None => {
+                drop(instance);
+                editor_status(state, &format!("The editor has no export {}", name));
+                *state.instance.borrow_mut() = None;
+                return None;
+            },
+        }
     };
     let array = js_sys::Array::new();
     for arg in args {
@@ -230,6 +164,17 @@ fn editor_call(state: &State, name: &str, args: &[JsValue]) -> Option<JsValue> {
     }
 }
 
+fn editor_stop(state: &State) {
+    if state.instance.borrow().is_some() {
+        editor_call(state, "stop", &[]);
+    }
+    *state.instance.borrow_mut() = None;
+    *state.doc.borrow_mut() = None;
+    state.closures.borrow_mut().clear();
+    state.root.ref_clear();
+    return;
+}
+
 fn editor_memory_read(state: &State, ptr: i32, len: i32) -> Vec<u8> {
     let instance = state.instance.borrow();
     let Some(instance) = instance.as_ref() else {
@@ -242,26 +187,13 @@ fn editor_memory_read(state: &State, ptr: i32, len: i32) -> Vec<u8> {
     ).to_vec();
 }
 
-fn editor_string(state: &State, ptr: i32, len: i32) -> String {
-    return String::from_utf8_lossy(&editor_memory_read(state, ptr, len)).into_owned();
+fn editor_module_file(state: &State, name: &str) -> String {
+    let parent = state.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+    return format!("{}/{}", parent, name);
 }
 
-fn editor_stroke(context: &CanvasRenderingContext2d, width: f64, rgba: i32) {
-    let rgba = rgba as u32;
-    context.set_line_width(width);
-    context.set_line_cap("round");
-    context.set_line_join("round");
-    context.set_stroke_style_str(
-        &format!(
-            "rgba({}, {}, {}, {})",
-            rgba >> 24,
-            (rgba >> 16) & 0xff,
-            (rgba >> 8) & 0xff,
-            (rgba & 0xff) as f64 / 255.
-        ),
-    );
-    context.stroke();
-    return;
+fn editor_string(state: &State, ptr: i32, len: i32) -> String {
+    return String::from_utf8_lossy(&editor_memory_read(state, ptr, len)).into_owned();
 }
 
 fn editor_deliver(state: &State, bytes: &[u8]) -> Option<i32> {
@@ -353,19 +285,6 @@ fn editor_fs_done(state: &State, req: i32, result: Result<Vec<u8>, String>) {
     return;
 }
 
-fn editor_resize(state: &State) {
-    let canvas: HtmlCanvasElement = state.canvas.raw().dyn_into().unwrap();
-    let ratio = gloo_utils::window().device_pixel_ratio();
-    let width = canvas.client_width() as f64;
-    let height = canvas.client_height() as f64;
-    canvas.set_width((width * ratio) as u32);
-    canvas.set_height((height * ratio) as u32);
-    _ = state.context.reset_transform();
-    _ = state.context.scale(ratio, ratio);
-    editor_call(state, "on_resize", &[JsValue::from_f64(width), JsValue::from_f64(height)]);
-    return;
-}
-
 impl Panel for EditorPanel {
     fn panel_attach(&self) -> El {
         return el("div").classes(&["merman_panel", "merman_panel_editor"]).push(self.0.element.clone());
@@ -399,24 +318,6 @@ impl Panel for EditorPanel {
             panel_key_stroke(e, DirectionConvert::new(SpecDirection::Right, SpecDirection::Down)) else {
                 return PanelResult::Ignored;
             };
-        if state.pending.borrow().is_empty() {
-            let code = match stroke.key {
-                KeyName::Char(c) => c as u32,
-                KeyName::Space => ' ' as u32,
-                KeyName::Enter => '\n' as u32,
-                _ => 0,
-            };
-            let mods =
-                (stroke.ctrl as i32) | ((stroke.alt as i32) << 1) | ((stroke.shift as i32) << 2) |
-                    ((stroke.meta as i32) << 3);
-            let handled =
-                editor_call(state, "on_key", &[JsValue::from_f64(code as f64), JsValue::from_f64(mods as f64)])
-                    .and_then(|v| v.as_f64())
-                    .is_some_and(|v| v != 0.);
-            if handled {
-                return PanelResult::Used;
-            }
-        }
         let action = match state.keys.keymap_read(&mut state.pending.borrow_mut(), stroke, None, false) {
             KeyResolve::Unbound | KeyResolve::Type => return PanelResult::Ignored,
             KeyResolve::Pending => return PanelResult::Used,
@@ -476,7 +377,6 @@ impl Panel for EditorPanel {
                     ],
                 );
                 let Some(contents) = editor_doc_contents(&state) else {
-                    editor_status(&state, "The extension has no doc_ptr and doc_len to report the document from");
                     return;
                 };
                 let Some(request) = state.doc.borrow().as_ref().map(|doc| ReqDocWrite {
@@ -519,369 +419,258 @@ impl Panel for EditorPanel {
             return;
         }
         state.loaded.set(Some(ended_ms));
-        *state.instance.borrow_mut() = None;
-        *state.doc.borrow_mut() = None;
-        state.buttons.ref_clear();
+        editor_stop(state);
         editor_status(state, "Loading");
-        let request = ReqLangExportRead {
-            import_state: state.import_state,
-            path: vec!["files".to_string(), "main.wasm".to_string()],
-            server: state.server.clone(),
-            source: state.source.clone(),
+        let base =
+            format!(
+                "{}{}/files/",
+                EXPORT_PATH,
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&ExportKey {
+                    server: state.server.clone(),
+                    import_state: state.import_state,
+                    source: state.source.clone(),
+                    build: ended_ms,
+                }).unwrap(),)
+            );
+        let imports = js_sys::Object::new();
+        let mut closures: Vec<Box<dyn Any>> = vec![];
+        let define = |name: &str, function: &JsValue| {
+            js_sys::Reflect::set(&imports, &JsValue::from_str(name), function).unwrap();
         };
-        wasm_bindgen_futures::spawn_local({
+        {
             let state: Weak<State> = Rc::downgrade(state);
-            async move {
-                let response = client_send(request).await;
+            let closure = Closure::wrap(Box::new(move |req: i32, ptr: i32, len: i32| {
                 let Some(state) = state.upgrade() else {
                     return;
                 };
-                if state.loaded.get() != Some(ended_ms) {
-                    return;
-                }
-                let started: Result<(js_sys::Object, js_sys::WebAssembly::Memory), String> = (async {
-                    let bytes =
-                        base64::engine::general_purpose::STANDARD
-                            .decode(response?.bytes_base64)
-                            .map_err(|e| format!("Error decoding the wasm's base64: {}", e))?;
-                    let imports = {
-                        let host = js_sys::Object::new();
-                        let mut closures: Vec<Box<dyn Any>> = vec![];
-                        let define = |name: &str, function: &JsValue| {
-                            js_sys::Reflect::set(&host, &JsValue::from_str(name), function).unwrap();
+                let path = editor_module_file(&state, &editor_string(&state, ptr, len));
+                wasm_bindgen_futures::spawn_local({
+                    let state: Weak<State> = Rc::downgrade(&state);
+                    async move {
+                        let result = match client_send(ReqFileRead { path: path }).await {
+                            Ok(resp) => base64::engine::general_purpose::STANDARD
+                                .decode(resp.bytes_base64)
+                                .map_err(|e| format!("Error decoding the file's base64: {}", e)),
+                            Err(e) => Err(e),
                         };
-                        {
-                            let state: Weak<State> = Rc::downgrade(&state);
-                            let closure = Closure::wrap(Box::new(move || {
-                                let Some(state) = state.upgrade() else {
-                                    return;
-                                };
-                                let canvas: HtmlCanvasElement = state.canvas.raw().dyn_into().unwrap();
-                                state.context.save();
-                                _ = state.context.reset_transform();
-                                state.context.clear_rect(0., 0., canvas.width() as f64, canvas.height() as f64);
-                                state.context.restore();
-                            }) as Box<dyn FnMut()>);
-                            define("canvas_clear", closure.as_ref());
-                            closures.push(Box::new(closure));
-                        }
-                        {
-                            let state: Weak<State> = Rc::downgrade(&state);
-                            let closure =
-                                Closure::wrap(
-                                    Box::new(move |x0: f64, y0: f64, x1: f64, y1: f64, width: f64, rgba: i32| {
-                                        let Some(state) = state.upgrade() else {
-                                            return;
-                                        };
-                                        state.context.begin_path();
-                                        state.context.move_to(x0, y0);
-                                        state.context.line_to(x1, y1);
-                                        editor_stroke(&state.context, width, rgba);
-                                    }) as Box<dyn FnMut(f64, f64, f64, f64, f64, i32)>,
-                                );
-                            define("canvas_segment", closure.as_ref());
-                            closures.push(Box::new(closure));
-                        }
-                        {
-                            let state: Weak<State> = Rc::downgrade(&state);
-                            let closure = Closure::wrap(Box::new(move |ptr: i32, count: i32, width: f64, rgba: i32| {
-                                let Some(state) = state.upgrade() else {
-                                    return;
-                                };
-                                let points = {
-                                    let instance = state.instance.borrow();
-                                    let Some(instance) = instance.as_ref() else {
-                                        return;
-                                    };
-                                    js_sys::Float64Array::new_with_byte_offset_and_length(
-                                        &instance.memory.buffer(),
-                                        ptr as u32,
-                                        (count as u32) * 2,
-                                    ).to_vec()
-                                };
-                                state.context.begin_path();
-                                for (i, point) in points.chunks_exact(2).enumerate() {
-                                    if i == 0 {
-                                        state.context.move_to(point[0], point[1]);
-                                    } else {
-                                        state.context.line_to(point[0], point[1]);
-                                    }
-                                }
-                                editor_stroke(&state.context, width, rgba);
-                            }) as Box<dyn FnMut(i32, i32, f64, i32)>);
-                            define("canvas_polyline", closure.as_ref());
-                            closures.push(Box::new(closure));
-                        }
-                        {
-                            let state: Weak<State> = Rc::downgrade(&state);
-                            let closure = Closure::wrap(Box::new(move |ptr: i32, len: i32| -> i32 {
-                                let Some(state) = state.upgrade() else {
-                                    return -1;
-                                };
-                                let label = editor_string(&state, ptr, len);
-                                let id = state.buttons.raw().child_element_count() as i32;
-                                state
-                                    .buttons
-                                    .ref_push(
-                                        el("div")
-                                            .classes(&["merman_toolbar_button", "merman_editor_button"])
-                                            .attr("data-action", &id.to_string())
-                                            .attr("title", &label)
-                                            .text(&label),
-                                    );
-                                return id;
-                            }) as Box<dyn FnMut(i32, i32) -> i32>);
-                            define("button_add", closure.as_ref());
-                            closures.push(Box::new(closure));
-                        }
-                        {
-                            let state: Weak<State> = Rc::downgrade(&state);
-                            let closure = Closure::wrap(Box::new(move |ptr: i32, len: i32| {
-                                let Some(state) = state.upgrade() else {
-                                    return;
-                                };
-                                let text = editor_string(&state, ptr, len);
-                                editor_status(&state, &text);
-                            }) as Box<dyn FnMut(i32, i32)>);
-                            define("text_set", closure.as_ref());
-                            closures.push(Box::new(closure));
-                        }
-                        {
-                            let state: Weak<State> = Rc::downgrade(&state);
-                            let closure = Closure::wrap(Box::new(move |req: i32, ptr: i32, len: i32| {
-                                let Some(state) = state.upgrade() else {
-                                    return;
-                                };
-                                let path = editor_string(&state, ptr, len);
-                                wasm_bindgen_futures::spawn_local({
-                                    let state: Weak<State> = Rc::downgrade(&state);
-                                    async move {
-                                        let result = match client_send(ReqFileRead { path: path }).await {
-                                            Ok(resp) => base64::engine::general_purpose::STANDARD
-                                                .decode(resp.bytes_base64)
-                                                .map_err(|e| format!("Error decoding the file's base64: {}", e)),
-                                            Err(e) => Err(e),
-                                        };
-                                        let Some(state) = state.upgrade() else {
-                                            return;
-                                        };
-                                        editor_fs_done(&state, req, result);
-                                    }
-                                });
-                            }) as Box<dyn FnMut(i32, i32, i32)>);
-                            define("fs_read", closure.as_ref());
-                            closures.push(Box::new(closure));
-                        }
-                        {
-                            let state: Weak<State> = Rc::downgrade(&state);
-                            let closure =
-                                Closure::wrap(
-                                    Box::new(move |req: i32, path_ptr: i32, path_len: i32, ptr: i32, len: i32| {
-                                        let Some(state) = state.upgrade() else {
-                                            return;
-                                        };
-                                        let path = editor_string(&state, path_ptr, path_len);
-                                        let bytes = editor_memory_read(&state, ptr, len);
-                                        wasm_bindgen_futures::spawn_local({
-                                            let state: Weak<State> = Rc::downgrade(&state);
-                                            async move {
-                                                let result = client_send(ReqFileWrite {
-                                                    bytes_base64: base64
-                                                    ::engine
-                                                    ::general_purpose
-                                                    ::STANDARD.encode(bytes),
-                                                    path: path,
-                                                }).await;
-                                                let Some(state) = state.upgrade() else {
-                                                    return;
-                                                };
-                                                editor_fs_done(&state, req, result.map(|_| vec![]));
-                                            }
-                                        });
-                                    }) as Box<dyn FnMut(i32, i32, i32, i32, i32)>,
-                                );
-                            define("fs_write", closure.as_ref());
-                            closures.push(Box::new(closure));
-                        }
-                        {
-                            let state: Weak<State> = Rc::downgrade(&state);
-                            let closure =
-                                Closure::wrap(
-                                    Box::new(move |name_ptr: i32, name_len: i32, key_ptr: i32, key_len: i32| {
-                                        let Some(state) = state.upgrade() else {
-                                            return;
-                                        };
-                                        let name = editor_string(&state, name_ptr, name_len);
-                                        let key = editor_string(&state, key_ptr, key_len);
-                                        let parent = state.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-                                        let request = ReqDocOpen {
-                                            editor: format!("{}#{}", state.path, key),
-                                            path: format!("{}/{}", parent, name),
-                                        };
-                                        wasm_bindgen_futures::spawn_local({
-                                            let state: Weak<State> = Rc::downgrade(&state);
-                                            async move {
-                                                let (editor, path) = (request.editor.clone(), request.path.clone());
-                                                let response = client_send(request).await;
-                                                let Some(state) = state.upgrade() else {
-                                                    return;
-                                                };
-                                                let response = match response {
-                                                    Ok(response) => response,
-                                                    Err(e) => {
-                                                        editor_status(&state, &e);
-                                                        return;
-                                                    },
-                                                };
-                                                *state.doc.borrow_mut() = Some(Doc {
-                                                    editor: editor,
-                                                    path: path,
-                                                    revision: response.revision,
-                                                });
-                                                let Ok(bytes) =
-                                                    base64
-                                                    ::engine
-                                                    ::general_purpose
-                                                    ::STANDARD.decode(response.contents_base64) else {
-                                                        editor_status(
-                                                            &state,
-                                                            "Error decoding the document's base64",
-                                                        );
-                                                        return;
-                                                    };
-                                                let Some(ptr) = editor_deliver(&state, &bytes) else {
-                                                    return;
-                                                };
-                                                editor_call(
-                                                    &state,
-                                                    "on_doc",
-                                                    &[
-                                                        JsValue::from_f64(ptr as f64),
-                                                        JsValue::from_f64(bytes.len() as f64),
-                                                    ],
-                                                );
-                                            }
-                                        });
-                                    }) as Box<dyn FnMut(i32, i32, i32, i32)>,
-                                );
-                            define("doc_open", closure.as_ref());
-                            closures.push(Box::new(closure));
-                        }
-                        {
-                            let state: Weak<State> = Rc::downgrade(&state);
-                            let closure = Closure::wrap(Box::new(move |ptr: i32, len: i32| {
-                                let Some(state) = state.upgrade() else {
-                                    return;
-                                };
-                                let level = editor_memory_read(&state, ptr, len);
-                                let Some(contents) = editor_doc_contents(&state) else {
-                                    editor_status(
-                                        &state,
-                                        "The extension edited a document without doc_ptr and doc_len",
-                                    );
-                                    return;
-                                };
-                                let Some(request) = state.doc.borrow().as_ref().map(|doc| ReqDocEdit {
-                                    contents_base64: base64::engine::general_purpose::STANDARD.encode(contents),
-                                    editor: doc.editor.clone(),
-                                    level_base64: base64::engine::general_purpose::STANDARD.encode(level),
-                                    path: doc.path.clone(),
-                                    revision: doc.revision,
-                                }) else {
-                                    editor_status(&state, "The extension edited a document before opening one");
-                                    return;
-                                };
-                                wasm_bindgen_futures::spawn_local({
-                                    let state: Weak<State> = Rc::downgrade(&state);
-                                    async move {
-                                        let response = client_send(request).await;
-                                        let Some(state) = state.upgrade() else {
-                                            return;
-                                        };
-                                        match response {
-                                            Ok(response) if response.accepted => {
-                                                if let Some(doc) = state.doc.borrow_mut().as_mut() {
-                                                    doc.revision = response.revision;
-                                                }
-                                            },
-                                            Ok(_) => editor_doc_sync(&state, true),
-                                            Err(e) => editor_status(&state, &e),
-                                        }
-                                    }
-                                });
-                            }) as Box<dyn FnMut(i32, i32)>);
-                            define("doc_edit", closure.as_ref());
-                            closures.push(Box::new(closure));
-                        }
-                        {
-                            let started = state.started;
-                            let closure = Closure::wrap(Box::new(move || -> f64 {
-                                return js_sys::Date::now() - started;
-                            }) as Box<dyn FnMut() -> f64>);
-                            define("now_ms", closure.as_ref());
-                            closures.push(Box::new(closure));
-                        }
-                        {
-                            let state: Weak<State> = Rc::downgrade(&state);
-                            let closure = Closure::wrap(Box::new(move |ptr: i32, len: i32| {
-                                let Some(state) = state.upgrade() else {
-                                    return;
-                                };
-                                web_sys::console::log_1(&JsValue::from_str(&editor_string(&state, ptr, len)));
-                            }) as Box<dyn FnMut(i32, i32)>);
-                            define("log", closure.as_ref());
-                            closures.push(Box::new(closure));
-                        }
-                        *state.closures.borrow_mut() = closures;
-                        let imports = js_sys::Object::new();
-                        js_sys::Reflect::set(&imports, &JsValue::from_str("merman"), &host).unwrap();
-                        imports
-                    };
-                    let result =
-                        JsFuture::from(js_sys::WebAssembly::instantiate_buffer(&bytes, &imports))
-                            .await
-                            .map_err(|e| format!("Error instantiating the wasm: {:?}", e))?;
-                    let instance: js_sys::WebAssembly::Instance =
-                        js_sys::Reflect::get(&result, &JsValue::from_str("instance"))
-                            .map_err(|e| format!("Error reading the instance: {:?}", e))?
-                            .dyn_into()
-                            .map_err(|e| format!("Error reading the instance: {:?}", e))?;
-                    let exports = instance.exports();
-                    let memory: js_sys::WebAssembly::Memory =
-                        js_sys::Reflect::get(&exports, &JsValue::from_str("memory"))
-                            .ok()
-                            .and_then(|m| m.dyn_into().ok())
-                            .ok_or_else(|| "The wasm doesn't export its memory".to_string())?;
-                    return Ok((exports, memory));
-                }).await;
-                let (exports, memory) = match started {
-                    Ok(started) => started,
-                    Err(e) => {
-                        editor_status(&state, &e);
-                        return;
-                    },
-                };
-                if state.loaded.get() != Some(ended_ms) {
+                        let Some(state) = state.upgrade() else {
+                            return;
+                        };
+                        editor_fs_done(&state, req, result);
+                    }
+                });
+            }) as Box<dyn FnMut(i32, i32, i32)>);
+            define("fs_read", closure.as_ref());
+            closures.push(Box::new(closure));
+        }
+        {
+            let state: Weak<State> = Rc::downgrade(state);
+            let closure = Closure::wrap(Box::new(move |req: i32, path_ptr: i32, path_len: i32, ptr: i32, len: i32| {
+                let Some(state) = state.upgrade() else {
                     return;
-                }
+                };
+                let path = editor_module_file(&state, &editor_string(&state, path_ptr, path_len));
+                let bytes = editor_memory_read(&state, ptr, len);
+                wasm_bindgen_futures::spawn_local({
+                    let state: Weak<State> = Rc::downgrade(&state);
+                    async move {
+                        let result = client_send(ReqFileWrite {
+                            bytes_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                            path: path,
+                        }).await;
+                        let Some(state) = state.upgrade() else {
+                            return;
+                        };
+                        editor_fs_done(&state, req, result.map(|_| vec![]));
+                    }
+                });
+            }) as Box<dyn FnMut(i32, i32, i32, i32, i32)>);
+            define("fs_write", closure.as_ref());
+            closures.push(Box::new(closure));
+        }
+        {
+            let state: Weak<State> = Rc::downgrade(state);
+            let closure = Closure::wrap(Box::new(move |name_ptr: i32, name_len: i32, key_ptr: i32, key_len: i32| {
+                let Some(state) = state.upgrade() else {
+                    return;
+                };
+                let name = editor_string(&state, name_ptr, name_len);
+                let key = editor_string(&state, key_ptr, key_len);
+                let request = ReqDocOpen {
+                    editor: format!("{}#{}", state.path, key),
+                    path: editor_module_file(&state, &name),
+                };
+                wasm_bindgen_futures::spawn_local({
+                    let state: Weak<State> = Rc::downgrade(&state);
+                    async move {
+                        let (editor, path) = (request.editor.clone(), request.path.clone());
+                        let response = client_send(request).await;
+                        let Some(state) = state.upgrade() else {
+                            return;
+                        };
+                        let response = match response {
+                            Ok(response) => response,
+                            Err(e) => {
+                                editor_status(&state, &e);
+                                return;
+                            },
+                        };
+                        *state.doc.borrow_mut() = Some(Doc {
+                            editor: editor,
+                            path: path,
+                            revision: response.revision,
+                        });
+                        let Ok(bytes) =
+                            base64::engine::general_purpose::STANDARD.decode(response.contents_base64) else {
+                                editor_status(&state, "Error decoding the document's base64");
+                                return;
+                            };
+                        let Some(ptr) = editor_deliver(&state, &bytes) else {
+                            return;
+                        };
+                        editor_call(
+                            &state,
+                            "on_doc",
+                            &[JsValue::from_f64(ptr as f64), JsValue::from_f64(bytes.len() as f64)],
+                        );
+                    }
+                });
+            }) as Box<dyn FnMut(i32, i32, i32, i32)>);
+            define("doc_open", closure.as_ref());
+            closures.push(Box::new(closure));
+        }
+        {
+            let state: Weak<State> = Rc::downgrade(state);
+            let closure = Closure::wrap(Box::new(move |ptr: i32, len: i32| {
+                let Some(state) = state.upgrade() else {
+                    return;
+                };
+                let level = editor_memory_read(&state, ptr, len);
+                let Some(contents) = editor_doc_contents(&state) else {
+                    return;
+                };
+                let Some(request) = state.doc.borrow().as_ref().map(|doc| ReqDocEdit {
+                    contents_base64: base64::engine::general_purpose::STANDARD.encode(contents),
+                    editor: doc.editor.clone(),
+                    level_base64: base64::engine::general_purpose::STANDARD.encode(level),
+                    path: doc.path.clone(),
+                    revision: doc.revision,
+                }) else {
+                    editor_status(&state, "The editor edited a document before opening one");
+                    return;
+                };
+                wasm_bindgen_futures::spawn_local({
+                    let state: Weak<State> = Rc::downgrade(&state);
+                    async move {
+                        let response = client_send(request).await;
+                        let Some(state) = state.upgrade() else {
+                            return;
+                        };
+                        match response {
+                            Ok(response) if response.accepted => {
+                                if let Some(doc) = state.doc.borrow_mut().as_mut() {
+                                    doc.revision = response.revision;
+                                }
+                            },
+                            Ok(_) => editor_doc_sync(&state, true),
+                            Err(e) => editor_status(&state, &e),
+                        }
+                    }
+                });
+            }) as Box<dyn FnMut(i32, i32)>);
+            define("doc_edit", closure.as_ref());
+            closures.push(Box::new(closure));
+        }
+        {
+            let state: Weak<State> = Rc::downgrade(state);
+            let closure = Closure::wrap(Box::new(move |ptr: i32, len: i32| {
+                let Some(state) = state.upgrade() else {
+                    return;
+                };
+                web_sys::console::log_1(&JsValue::from_str(&editor_string(&state, ptr, len)));
+            }) as Box<dyn FnMut(i32, i32)>);
+            define("log", closure.as_ref());
+            closures.push(Box::new(closure));
+        }
+        let host = js_sys::Object::new();
+        js_sys::Reflect::set(&host, &JsValue::from_str("imports"), &imports).unwrap();
+        {
+            let state: Weak<State> = Rc::downgrade(state);
+            let closure = Closure::wrap(Box::new(move |instance: JsValue| {
+                let Some(state) = state.upgrade() else {
+                    return;
+                };
+                let exports: js_sys::Object =
+                    js_sys::Reflect::get(&instance, &JsValue::from_str("exports")).unwrap().unchecked_into();
+                let Some(memory) =
+                    js_sys::Reflect::get(&exports, &JsValue::from_str("memory"))
+                        .ok()
+                        .and_then(|m| m.dyn_into::<js_sys::WebAssembly::Memory>().ok()) else {
+                        editor_status(&state, "The editor's wasm doesn't export its memory");
+                        return;
+                    };
                 *state.instance.borrow_mut() = Some(Instance {
                     exports: exports,
                     memory: memory,
                 });
-                editor_status(&state, "");
-                editor_resize(&state);
-                editor_call(&state, "_start", &[]);
+            }) as Box<dyn FnMut(JsValue)>);
+            js_sys::Reflect::set(&host, &JsValue::from_str("attach"), closure.as_ref()).unwrap();
+            closures.push(Box::new(closure));
+        }
+        *state.closures.borrow_mut() = closures;
+        let opts = js_sys::Object::new();
+        js_sys::Reflect::set(&opts, &JsValue::from_str("root"), &state.root.raw()).unwrap();
+        js_sys::Reflect::set(&opts, &JsValue::from_str("host"), &host).unwrap();
+        js_sys::Reflect::set(
+            &opts,
+            &JsValue::from_str("wasm"),
+            &JsValue::from_str(&format!("{}main.wasm", base)),
+        ).unwrap();
+        wasm_bindgen_futures::spawn_local({
+            let state: Weak<State> = Rc::downgrade(state);
+            async move {
+                let started: Result<(), String> = async {
+                    let import = js_sys::Function::new_with_args("url", "return import(url);");
+                    let module =
+                        JsFuture::from(
+                            import
+                                .call1(&JsValue::NULL, &JsValue::from_str(&format!("{}main.js", base)))
+                                .map_err(|e| format!("Error importing the editor: {:?}", e))?
+                                .dyn_into::<js_sys::Promise>()
+                                .map_err(|e| format!("Error importing the editor: {:?}", e))?,
+                        )
+                            .await
+                            .map_err(|e| format!("Error importing the editor: {:?}", e))?;
+                    let start =
+                        js_sys::Reflect::get(&module, &JsValue::from_str("start"))
+                            .ok()
+                            .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+                            .ok_or_else(|| "The editor's main.js doesn't export start".to_string())?;
+                    JsFuture::from(
+                        start
+                            .call1(&JsValue::NULL, &opts)
+                            .map_err(|e| format!("Error starting the editor: {:?}", e))?
+                            .dyn_into::<js_sys::Promise>()
+                            .map_err(|e| format!("Error starting the editor: {:?}", e))?,
+                    )
+                        .await
+                        .map_err(|e| format!("Error starting the editor: {:?}", e))?;
+                    return Ok(());
+                }.await;
+                let Some(state) = state.upgrade() else {
+                    return;
+                };
+                match started {
+                    Ok(()) => editor_status(&state, ""),
+                    Err(e) => editor_status(&state, &e),
+                }
             }
         });
         return;
     }
 
-    fn panel_mouse(&self, e: &MouseEvent) -> PanelResult {
-        let Some(id) = toolbar_action(e).and_then(|a| a.parse::<i32>().ok()) else {
-            return PanelResult::Ignored;
-        };
-        editor_call(&self.0, "on_button", &[JsValue::from_f64(id as f64)]);
-        return PanelResult::Used;
+    fn panel_mouse(&self, _e: &MouseEvent) -> PanelResult {
+        return PanelResult::Ignored;
     }
 
     fn panel_parent(&self) -> Option<String> {

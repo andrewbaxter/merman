@@ -42,6 +42,16 @@ glove::reqresp!(pub api {
 
 pub const API_PATH: &str = "/api";
 pub const WS_PATH: &str = "/api/ws";
+pub const EXPORT_PATH: &str = "/export/";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportKey {
+    pub server: String,
+    pub import_state: i64,
+    pub source: Source,
+    pub build: i64,
+}
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(deny_unknown_fields)]

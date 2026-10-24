@@ -55,6 +55,8 @@ use {
     },
     merman_api::{
         API_PATH,
+        EXPORT_PATH,
+        ExportKey,
         AiMessage,
         AiRole,
         AiSessionInfo,
@@ -1018,6 +1020,56 @@ impl Handler<Body> for HandlerRoot {
                 .body(body_full(resp.0))
                 .unwrap();
         }
+        if let Some(rest) = args.subpath.strip_prefix(EXPORT_PATH) {
+            let result: Result<Response<Body>, loga::Error> = async {
+                let (key, path) =
+                    rest.split_once('/').ok_or_else(|| loga::err("The export url has no path after its key"))?;
+                let key =
+                    serde_json::from_slice::<ExportKey>(
+                        &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                            .decode(key)
+                            .context("Error decoding the export key's base64")?,
+                    ).context("Error parsing the export key")?;
+                let path = path.split('/').map(|s| s.to_string()).collect::<Vec<_>>();
+                let content_type = match path.last().and_then(|n| n.rsplit_once('.')).map(|(_, ext)| ext) {
+                    Some("js") => "text/javascript",
+                    Some("wasm") => "application/wasm",
+                    Some("json") | Some("map") => "application/json",
+                    Some("html") => "text/html",
+                    Some("css") => "text/css",
+                    _ => "application/octet-stream",
+                };
+                let bytes_base64 =
+                    match langserver::langserver_request(
+                        &self.langservers,
+                        &key.server,
+                        merman_langserver::Request::ExportRead {
+                            source: key.source,
+                            import_state: key.import_state,
+                            path: path,
+                        },
+                    ).await? {
+                        merman_langserver::Response::ExportRead { bytes_base64 } => bytes_base64,
+                        merman_langserver::Response::Failed { message } => return Err(loga::err(message)),
+                        _ => return Err(loga::err("The language server answered with the wrong response")),
+                    };
+                let bytes =
+                    base64::engine::general_purpose::STANDARD
+                        .decode(bytes_base64)
+                        .context("Error decoding the export file's base64")?;
+                return Ok(
+                    Response::builder()
+                        .status(200)
+                        .header(CONTENT_TYPE, content_type)
+                        .body(body_full(bytes))
+                        .unwrap(),
+                );
+            }.await;
+            return match result {
+                Ok(response) => response,
+                Err(e) => response_400(e.to_string()),
+            };
+        }
         return match args.subpath {
             "" => response_200_html(self.html.clone()),
             "/merman.css" => response_bytes(include_bytes!("../static/merman.css"), "text/css"),
@@ -1449,11 +1501,7 @@ fn main() {
                                                     let buffer = events.buffer.lock().unwrap();
                                                     let from = last;
                                                     let first =
-                                                        buffer
-                                                            .1
-                                                            .front()
-                                                            .map(|(seq, _)| *seq)
-                                                            .unwrap_or(buffer.0 + 1);
+                                                        buffer.1.front().map(|(seq, _)| *seq).unwrap_or(buffer.0 + 1);
                                                     if first > from + 1 {
                                                         send.push(WsServer::Gap);
                                                     }
