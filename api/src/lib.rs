@@ -29,7 +29,7 @@ glove::reqresp!(pub api {
     Flush(ReqFlush) => RespFlush,
     LangFileState(ReqLangFileState) => RespLangFileState,
     LangSourceRead(ReqLangSourceRead) => RespLangSourceRead,
-    LangExportRead(ReqLangExportRead) => RespLangExportRead,
+    LangExportOpen(ReqLangExportOpen) => RespLangExportOpen,
     FileRead(ReqFileRead) => RespFileRead,
     FileWrite(ReqFileWrite) => RespFileWrite,
     DocOpen(ReqDocOpen) => RespDocOpen,
@@ -43,15 +43,6 @@ glove::reqresp!(pub api {
 pub const API_PATH: &str = "/api";
 pub const WS_PATH: &str = "/api/ws";
 pub const EXPORT_PATH: &str = "/export/";
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExportKey {
-    pub server: String,
-    pub import_state: i64,
-    pub source: Source,
-    pub build: i64,
-}
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -124,11 +115,13 @@ pub struct LangServerFlush {
     pub result: Result<Vec<Compiled>, String>,
 }
 
+/// Opens a module's export for the page: the files the export holds are then served under `EXPORT_PATH/<id>/`,
+/// the id fresh per open (so a rebuilt editor's files are never the browser's cached ones; the previous id of the
+/// same module stops working).
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReqLangExportRead {
+pub struct ReqLangExportOpen {
     pub import_state: i64,
-    pub path: Vec<String>,
     pub server: String,
     pub source: Source,
 }
@@ -152,8 +145,8 @@ pub struct ReqLangSourceRead {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RespLangExportRead {
-    pub bytes_base64: String,
+pub struct RespLangExportOpen {
+    pub id: u64,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]

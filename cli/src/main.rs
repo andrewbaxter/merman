@@ -56,7 +56,6 @@ use {
     merman_api::{
         API_PATH,
         EXPORT_PATH,
-        ExportKey,
         AiMessage,
         AiRole,
         AiSessionInfo,
@@ -68,7 +67,7 @@ use {
         LangServerFlush,
         RespAiResume,
         RespAiSend,
-        RespLangExportRead,
+        RespLangExportOpen,
         RespLangFileState,
         RespLangFlush,
         RespLangSourceRead,
@@ -155,7 +154,22 @@ fn embed_json(json: &str) -> String {
     return json.replace("</", "<\\/").replace("<!--", "<\\u0021--");
 }
 
+/// An export the page opened (`LangExportOpen`): whose files `EXPORT_PATH/<id>/` serves.
+struct ExportKey {
+    server: String,
+    import_state: i64,
+    source: merman_langserver::Source,
+}
+
+/// The exports the page has opened, by id; opening a module's export again replaces its earlier id.
+#[derive(Default)]
+struct Exports {
+    next: u64,
+    by_id: std::collections::HashMap<u64, ExportKey>,
+}
+
 struct HandlerRoot {
+    exports: std::sync::Mutex<Exports>,
     ai: Arc<ai::Ai>,
     config: config::Config,
     dir: PathBuf,
@@ -492,23 +506,20 @@ impl Handler<Body> for HandlerRoot {
                         Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
                     }
                 },
-                ServerReq::LangExportRead(respond, req) => {
-                    let result: Result<RespLangExportRead, loga::Error> = async {
-                        match langserver::langserver_request(
-                            &self.langservers,
-                            &req.server,
-                            merman_langserver::Request::ExportRead {
-                                source: req.source,
-                                import_state: req.import_state,
-                                path: req.path,
-                            },
-                        ).await? {
-                            merman_langserver::Response::ExportRead { bytes_base64 } => return Ok(
-                                RespLangExportRead { bytes_base64: bytes_base64 },
-                            ),
-                            merman_langserver::Response::Failed { message } => return Err(loga::err(message)),
-                            _ => return Err(loga::err("The language server answered with the wrong response")),
-                        }
+                ServerReq::LangExportOpen(respond, req) => {
+                    let result: Result<RespLangExportOpen, loga::Error> = async {
+                        let mut exports = self.exports.lock().unwrap();
+                        exports.by_id.retain(|_, k| {
+                            return !(k.server == req.server && k.source == req.source);
+                        });
+                        exports.next += 1;
+                        let id = exports.next;
+                        exports.by_id.insert(id, ExportKey {
+                            server: req.server,
+                            import_state: req.import_state,
+                            source: req.source,
+                        });
+                        return Ok(RespLangExportOpen { id: id });
                     }.await;
                     match result {
                         Ok(v) => respond(v),
@@ -1022,15 +1033,17 @@ impl Handler<Body> for HandlerRoot {
         }
         if let Some(rest) = args.subpath.strip_prefix(EXPORT_PATH) {
             let result: Result<Response<Body>, loga::Error> = async {
-                let (key, path) =
-                    rest.split_once('/').ok_or_else(|| loga::err("The export url has no path after its key"))?;
-                let key =
-                    serde_json::from_slice::<ExportKey>(
-                        &base64::engine::general_purpose::URL_SAFE_NO_PAD
-                            .decode(key)
-                            .context("Error decoding the export key's base64")?,
-                    ).context("Error parsing the export key")?;
+                let (id, path) =
+                    rest.split_once('/').ok_or_else(|| loga::err("The export url has no path after its id"))?;
+                let id = id.parse::<u64>().context("The export url's id is not a number")?;
+                let (server, source, import_state) = {
+                    let exports = self.exports.lock().unwrap();
+                    let key = exports.by_id.get(&id).ok_or_else(|| loga::err("The export url's id is not open"))?;
+                    (key.server.clone(), key.source.clone(), key.import_state)
+                };
                 let path = path.split('/').map(|s| s.to_string()).collect::<Vec<_>>();
+                // the export's files are names and bytes; the type the page needs is the file server's reading of the
+                // name, as for any static file
                 let content_type = match path.last().and_then(|n| n.rsplit_once('.')).map(|(_, ext)| ext) {
                     Some("js") => "text/javascript",
                     Some("wasm") => "application/wasm",
@@ -1042,10 +1055,10 @@ impl Handler<Body> for HandlerRoot {
                 let bytes_base64 =
                     match langserver::langserver_request(
                         &self.langservers,
-                        &key.server,
+                        &server,
                         merman_langserver::Request::ExportRead {
-                            source: key.source,
-                            import_state: key.import_state,
+                            source: source,
+                            import_state: import_state,
                             path: path,
                         },
                     ).await? {
@@ -1279,6 +1292,7 @@ fn main() {
             }),
         });
         let handler = Arc::new(HandlerRoot {
+            exports: std::sync::Mutex::new(Exports::default()),
             html: html.into_bytes(),
             config: config,
             dir: dir,

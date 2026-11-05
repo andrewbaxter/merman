@@ -12,7 +12,7 @@ use {
     base64::Engine,
     merman_api::{
         EXPORT_PATH,
-        ExportKey,
+        ReqLangExportOpen,
         ReqDocEdit,
         ReqDocOpen,
         ReqDocStep,
@@ -421,17 +421,11 @@ impl Panel for EditorPanel {
         state.loaded.set(Some(ended_ms));
         editor_stop(state);
         editor_status(state, "Loading");
-        let base =
-            format!(
-                "{}{}/files/",
-                EXPORT_PATH,
-                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&ExportKey {
-                    server: state.server.clone(),
-                    import_state: state.import_state,
-                    source: state.source.clone(),
-                    build: ended_ms,
-                }).unwrap(),)
-            );
+        let open = ReqLangExportOpen {
+            server: state.server.clone(),
+            import_state: state.import_state,
+            source: state.source.clone(),
+        };
         let imports = js_sys::Object::new();
         let mut closures: Vec<Box<dyn Any>> = vec![];
         let define = |name: &str, function: &JsValue| {
@@ -600,6 +594,8 @@ impl Panel for EditorPanel {
                 let Some(state) = state.upgrade() else {
                     return;
                 };
+                // a wasm instance's exports object has a null prototype, so `dyn_into::<Object>` (an `instanceof`
+                // check) refuses it: it is an object all the same
                 let exports: js_sys::Object =
                     js_sys::Reflect::get(&instance, &JsValue::from_str("exports")).unwrap().unchecked_into();
                 let Some(memory) =
@@ -621,15 +617,18 @@ impl Panel for EditorPanel {
         let opts = js_sys::Object::new();
         js_sys::Reflect::set(&opts, &JsValue::from_str("root"), &state.root.raw()).unwrap();
         js_sys::Reflect::set(&opts, &JsValue::from_str("host"), &host).unwrap();
-        js_sys::Reflect::set(
-            &opts,
-            &JsValue::from_str("wasm"),
-            &JsValue::from_str(&format!("{}main.wasm", base)),
-        ).unwrap();
         wasm_bindgen_futures::spawn_local({
             let state: Weak<State> = Rc::downgrade(state);
             async move {
                 let started: Result<(), String> = async {
+                    // the export's files are served under an id the server mints for this open
+                    let base = format!("{}{}/files/", EXPORT_PATH, client_send(open).await?.id);
+                    js_sys::Reflect::set(
+                        &opts,
+                        &JsValue::from_str("wasm"),
+                        &JsValue::from_str(&format!("{}main.wasm", base)),
+                    ).unwrap();
+                    // `import()` is syntax, not a function wasm-bindgen can bind: a JS function wrapping it
                     let import = js_sys::Function::new_with_args("url", "return import(url);");
                     let module =
                         JsFuture::from(
