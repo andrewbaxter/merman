@@ -175,25 +175,36 @@ fn editor_stop(state: &State) {
     return;
 }
 
-fn editor_memory_read(state: &State, ptr: i32, len: i32) -> Vec<u8> {
+/// A view of the editor's memory at `ptr` for `len` bytes; a region outside the memory (the editor's bug) is reported
+/// and none.
+fn editor_memory_view(state: &State, instance: &Instance, ptr: i32, len: i32) -> Option<js_sys::Uint8Array> {
+    let buffer: js_sys::ArrayBuffer = instance.memory.buffer().unchecked_into();
+    if ptr < 0 || len < 0 || (ptr as u64) + (len as u64) > buffer.byte_length() as u64 {
+        editor_status(state, &format!("The editor passed a memory region outside its memory ({}, {})", ptr, len));
+        return None;
+    }
+    return Some(js_sys::Uint8Array::new_with_byte_offset_and_length(&buffer, ptr as u32, len as u32));
+}
+
+fn editor_memory_read(state: &State, ptr: i32, len: i32) -> Option<Vec<u8>> {
     let instance = state.instance.borrow();
-    let Some(instance) = instance.as_ref() else {
-        return vec![];
-    };
-    return js_sys::Uint8Array::new_with_byte_offset_and_length(
-        &instance.memory.buffer(),
-        ptr as u32,
-        len as u32,
-    ).to_vec();
+    let instance = instance.as_ref()?;
+    return Some(editor_memory_view(state, instance, ptr, len)?.to_vec());
 }
 
-fn editor_module_file(state: &State, name: &str) -> String {
+/// The path of the file `name` beside the editor's module; a name reaching outside the module's directory (a path
+/// separator, `.`, `..`) is reported and none.
+fn editor_module_file(state: &State, name: &str) -> Option<String> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+        editor_status(state, &format!("The editor named a file outside its module's directory: {}", name));
+        return None;
+    }
     let parent = state.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-    return format!("{}/{}", parent, name);
+    return Some(format!("{}/{}", parent, name));
 }
 
-fn editor_string(state: &State, ptr: i32, len: i32) -> String {
-    return String::from_utf8_lossy(&editor_memory_read(state, ptr, len)).into_owned();
+fn editor_string(state: &State, ptr: i32, len: i32) -> Option<String> {
+    return Some(String::from_utf8_lossy(&editor_memory_read(state, ptr, len)?).into_owned());
 }
 
 fn editor_deliver(state: &State, bytes: &[u8]) -> Option<i32> {
@@ -203,18 +214,14 @@ fn editor_deliver(state: &State, bytes: &[u8]) -> Option<i32> {
             .map(|p| p as i32)?;
     let instance = state.instance.borrow();
     let instance = instance.as_ref()?;
-    js_sys::Uint8Array::new_with_byte_offset_and_length(
-        &instance.memory.buffer(),
-        ptr as u32,
-        bytes.len() as u32,
-    ).copy_from(bytes);
+    editor_memory_view(state, instance, ptr, bytes.len() as i32)?.copy_from(bytes);
     return Some(ptr);
 }
 
 fn editor_doc_contents(state: &State) -> Option<Vec<u8>> {
     let ptr = editor_call(state, "doc_ptr", &[])?.as_f64()? as i32;
     let len = editor_call(state, "doc_len", &[])?.as_f64()? as i32;
-    return Some(editor_memory_read(state, ptr, len));
+    return editor_memory_read(state, ptr, len);
 }
 
 fn editor_doc_sync(state: &Rc<State>, force: bool) {
@@ -227,9 +234,9 @@ fn editor_doc_sync(state: &Rc<State>, force: bool) {
             let response = client_send(ReqDocSync {
                 path: path,
                 revision: if force {
-                    u64::MAX
+                    None
                 } else {
-                    revision
+                    Some(revision)
                 },
             }).await;
             let Some(state) = state.upgrade() else {
@@ -263,14 +270,12 @@ fn editor_doc_sync(state: &Rc<State>, force: bool) {
 
 fn editor_fs_done(state: &State, req: i32, result: Result<Vec<u8>, String>) {
     let (status, ptr, len) = match result {
+        Ok(bytes) if bytes.is_empty() => (0, 0, 0),
         Ok(bytes) => match editor_deliver(state, &bytes) {
             Some(ptr) => (0, ptr, bytes.len() as i32),
-            None => (2, 0, 0),
+            None => return,
         },
-        Err(e) => {
-            editor_status(state, &e);
-            (1, 0, 0)
-        },
+        Err(_) => (1, 0, 0),
     };
     editor_call(
         state,
@@ -302,7 +307,9 @@ impl Panel for EditorPanel {
         return None;
     }
 
-    fn panel_detach(&self) { }
+    fn panel_detach(&self) {
+        editor_stop(&self.0);
+    }
 
     fn panel_editable(&self, _editable: bool) { }
 
@@ -437,7 +444,10 @@ impl Panel for EditorPanel {
                 let Some(state) = state.upgrade() else {
                     return;
                 };
-                let path = editor_module_file(&state, &editor_string(&state, ptr, len));
+                let Some(path) = editor_string(&state, ptr, len).and_then(|n| editor_module_file(&state, &n)) else {
+                    editor_fs_done(&state, req, Err("bad path".to_string()));
+                    return;
+                };
                 wasm_bindgen_futures::spawn_local({
                     let state: Weak<State> = Rc::downgrade(&state);
                     async move {
@@ -463,8 +473,13 @@ impl Panel for EditorPanel {
                 let Some(state) = state.upgrade() else {
                     return;
                 };
-                let path = editor_module_file(&state, &editor_string(&state, path_ptr, path_len));
-                let bytes = editor_memory_read(&state, ptr, len);
+                let Some((path, bytes)) =
+                    editor_string(&state, path_ptr, path_len)
+                        .and_then(|n| editor_module_file(&state, &n))
+                        .and_then(|path| Some((path, editor_memory_read(&state, ptr, len)?))) else {
+                        editor_fs_done(&state, req, Err("bad path".to_string()));
+                        return;
+                    };
                 wasm_bindgen_futures::spawn_local({
                     let state: Weak<State> = Rc::downgrade(&state);
                     async move {
@@ -488,11 +503,15 @@ impl Panel for EditorPanel {
                 let Some(state) = state.upgrade() else {
                     return;
                 };
-                let name = editor_string(&state, name_ptr, name_len);
-                let key = editor_string(&state, key_ptr, key_len);
+                let Some((path, key)) =
+                    editor_string(&state, name_ptr, name_len)
+                        .and_then(|n| editor_module_file(&state, &n))
+                        .and_then(|path| Some((path, editor_string(&state, key_ptr, key_len)?))) else {
+                        return;
+                    };
                 let request = ReqDocOpen {
                     editor: format!("{}#{}", state.path, key),
-                    path: editor_module_file(&state, &name),
+                    path: path,
                 };
                 wasm_bindgen_futures::spawn_local({
                     let state: Weak<State> = Rc::downgrade(&state);
@@ -539,7 +558,9 @@ impl Panel for EditorPanel {
                 let Some(state) = state.upgrade() else {
                     return;
                 };
-                let level = editor_memory_read(&state, ptr, len);
+                let Some(level) = editor_memory_read(&state, ptr, len) else {
+                    return;
+                };
                 let Some(contents) = editor_doc_contents(&state) else {
                     return;
                 };
@@ -581,7 +602,10 @@ impl Panel for EditorPanel {
                 let Some(state) = state.upgrade() else {
                     return;
                 };
-                web_sys::console::log_1(&JsValue::from_str(&editor_string(&state, ptr, len)));
+                let Some(text) = editor_string(&state, ptr, len) else {
+                    return;
+                };
+                web_sys::console::log_1(&JsValue::from_str(&text));
             }) as Box<dyn FnMut(i32, i32)>);
             define("log", closure.as_ref());
             closures.push(Box::new(closure));
@@ -596,8 +620,11 @@ impl Panel for EditorPanel {
                 };
                 // a wasm instance's exports object has a null prototype, so `dyn_into::<Object>` (an `instanceof`
                 // check) refuses it: it is an object all the same
-                let exports: js_sys::Object =
-                    js_sys::Reflect::get(&instance, &JsValue::from_str("exports")).unwrap().unchecked_into();
+                let Ok(exports) = js_sys::Reflect::get(&instance, &JsValue::from_str("exports")) else {
+                    editor_status(&state, "The editor's wasm instance has no exports");
+                    return;
+                };
+                let exports: js_sys::Object = exports.unchecked_into();
                 let Some(memory) =
                     js_sys::Reflect::get(&exports, &JsValue::from_str("memory"))
                         .ok()
@@ -659,6 +686,10 @@ impl Panel for EditorPanel {
                 let Some(state) = state.upgrade() else {
                     return;
                 };
+                if state.loaded.get() != Some(ended_ms) {
+                    // a newer export's load replaced this one
+                    return;
+                }
                 match started {
                     Ok(()) => editor_status(&state, ""),
                     Err(e) => editor_status(&state, &e),

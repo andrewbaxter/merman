@@ -206,7 +206,8 @@ pub struct ReqDocStep {
 #[serde(deny_unknown_fields)]
 pub struct ReqDocSync {
     pub path: String,
-    pub revision: u64,
+    /// The revision the client holds; none forces the contents back regardless.
+    pub revision: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]

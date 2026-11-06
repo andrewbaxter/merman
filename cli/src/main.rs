@@ -267,7 +267,7 @@ impl HandlerRoot {
     }
 
     fn doc_path(&self, path: &str) -> Result<PathBuf, loga::Error> {
-        let path = Path::new(path);
+        let path = self.dir.join(path);
         let parent = self.dir_contains(path.parent().context("The path has no parent directory")?)?;
         return Ok(parent.join(path.file_name().context("The path has no file name")?));
     }
@@ -846,7 +846,7 @@ impl Handler<Body> for HandlerRoot {
                     Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
                 },
                 ServerReq::FileRead(respond, req) => match (|| -> Result<RespFileRead, loga::Error> {
-                    let path = self.dir_contains(&self.dir.join(&req.path))?;
+                    let path = self.doc_path(&req.path)?;
                     let bytes =
                         std::fs::read(&path).context_with("Error reading the file", ea!(path = path.display()))?;
                     return Ok(
@@ -857,7 +857,7 @@ impl Handler<Body> for HandlerRoot {
                     Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
                 },
                 ServerReq::FileWrite(respond, req) => match (|| -> Result<RespFileWrite, loga::Error> {
-                    let path = self.doc_path(&self.dir.join(&req.path).to_string_lossy())?;
+                    let path = self.doc_path(&req.path)?;
                     let bytes =
                         base64::engine::general_purpose::STANDARD
                             .decode(&req.bytes_base64)
@@ -1004,7 +1004,7 @@ impl Handler<Body> for HandlerRoot {
                     let mut docs = history.docs.lock().unwrap();
                     let state = history.history_doc_state(&mut db, &mut docs, &path)?;
                     history::history_doc_take_disk(&mut db, state, &path)?;
-                    if state.revision == req.revision {
+                    if Some(state.revision) == req.revision {
                         return Ok(RespDocSync {
                             contents_base64: None,
                             revision: state.revision,
