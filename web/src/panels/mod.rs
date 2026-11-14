@@ -6,7 +6,9 @@ pub mod error;
 pub mod filesystem;
 pub mod lang;
 pub mod list;
+pub mod menu;
 pub mod models;
+pub mod prompt;
 pub mod sessions;
 pub mod toolbar;
 

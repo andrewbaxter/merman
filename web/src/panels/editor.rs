@@ -1,6 +1,5 @@
 use {
     crate::{
-        client::client_send,
         lang::Lang,
         panels::{
             Panel,
@@ -175,8 +174,8 @@ fn editor_stop(state: &State) {
     return;
 }
 
-/// A view of the editor's memory at `ptr` for `len` bytes; a region outside the memory (the editor's bug) is reported
-/// and none.
+/// A view of the editor's memory at `ptr` for `len` bytes; a region outside the
+/// memory (the editor's bug) is reported and none.
 fn editor_memory_view(state: &State, instance: &Instance, ptr: i32, len: i32) -> Option<js_sys::Uint8Array> {
     let buffer: js_sys::ArrayBuffer = instance.memory.buffer().unchecked_into();
     if ptr < 0 || len < 0 || (ptr as u64) + (len as u64) > buffer.byte_length() as u64 {
@@ -192,8 +191,8 @@ fn editor_memory_read(state: &State, ptr: i32, len: i32) -> Option<Vec<u8>> {
     return Some(editor_memory_view(state, instance, ptr, len)?.to_vec());
 }
 
-/// The path of the file `name` beside the editor's module; a name reaching outside the module's directory (a path
-/// separator, `.`, `..`) is reported and none.
+/// The path of the file `name` beside the editor's module; a name reaching outside
+/// the module's directory (a path separator, `.`, `..`) is reported and none.
 fn editor_module_file(state: &State, name: &str) -> Option<String> {
     if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
         editor_status(state, &format!("The editor named a file outside its module's directory: {}", name));
@@ -229,9 +228,10 @@ fn editor_doc_sync(state: &Rc<State>, force: bool) {
         return;
     };
     wasm_bindgen_futures::spawn_local({
+        let client = state.lang.client.clone();
         let state: Weak<State> = Rc::downgrade(state);
         async move {
-            let response = client_send(ReqDocSync {
+            let response = client.client_send(ReqDocSync {
                 path: path,
                 revision: if force {
                     None
@@ -336,6 +336,7 @@ impl Panel for EditorPanel {
             action => return PanelResult::Unused(action),
         };
         let Some(request) = state.doc.borrow().as_ref().map(|doc| ReqDocStep {
+            client: state.lang.client.id.to_string(),
             editor: doc.editor.clone(),
             path: doc.path.clone(),
             redo: redo,
@@ -344,9 +345,10 @@ impl Panel for EditorPanel {
             return PanelResult::Unused(action);
         };
         wasm_bindgen_futures::spawn_local({
+            let client = state.lang.client.clone();
             let state: Weak<State> = Rc::downgrade(state);
             async move {
-                let response = client_send(request).await;
+                let response = client.client_send(request).await;
                 let Some(state) = state.upgrade() else {
                     return;
                 };
@@ -387,15 +389,17 @@ impl Panel for EditorPanel {
                     return;
                 };
                 let Some(request) = state.doc.borrow().as_ref().map(|doc| ReqDocWrite {
+                    client: state.lang.client.id.to_string(),
                     contents_base64: base64::engine::general_purpose::STANDARD.encode(contents),
                     path: doc.path.clone(),
                     revision: doc.revision,
                 }) else {
                     return;
                 };
+                let client = state.lang.client.clone();
                 let weak: Weak<State> = Rc::downgrade(&state);
                 drop(state);
-                let response = client_send(request).await;
+                let response = client.client_send(request).await;
                 let Some(state) = weak.upgrade() else {
                     return;
                 };
@@ -444,14 +448,16 @@ impl Panel for EditorPanel {
                 let Some(state) = state.upgrade() else {
                     return;
                 };
-                let Some(path) = editor_string(&state, ptr, len).and_then(|n| editor_module_file(&state, &n)) else {
-                    editor_fs_done(&state, req, Err("bad path".to_string()));
-                    return;
-                };
+                let Some(path) =
+                    editor_string(&state, ptr, len).and_then(|n| editor_module_file(&state, &n)) else {
+                        editor_fs_done(&state, req, Err("bad path".to_string()));
+                        return;
+                    };
                 wasm_bindgen_futures::spawn_local({
+                    let client = state.lang.client.clone();
                     let state: Weak<State> = Rc::downgrade(&state);
                     async move {
-                        let result = match client_send(ReqFileRead { path: path }).await {
+                        let result = match client.client_send(ReqFileRead { path: path }).await {
                             Ok(resp) => base64::engine::general_purpose::STANDARD
                                 .decode(resp.bytes_base64)
                                 .map_err(|e| format!("Error decoding the file's base64: {}", e)),
@@ -481,9 +487,11 @@ impl Panel for EditorPanel {
                         return;
                     };
                 wasm_bindgen_futures::spawn_local({
+                    let client = state.lang.client.clone();
                     let state: Weak<State> = Rc::downgrade(&state);
                     async move {
-                        let result = client_send(ReqFileWrite {
+                        let result = client.client_send(ReqFileWrite {
+                            client: client.id.to_string(),
                             bytes_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
                             path: path,
                         }).await;
@@ -514,10 +522,11 @@ impl Panel for EditorPanel {
                     path: path,
                 };
                 wasm_bindgen_futures::spawn_local({
+                    let client = state.lang.client.clone();
                     let state: Weak<State> = Rc::downgrade(&state);
                     async move {
                         let (editor, path) = (request.editor.clone(), request.path.clone());
-                        let response = client_send(request).await;
+                        let response = client.client_send(request).await;
                         let Some(state) = state.upgrade() else {
                             return;
                         };
@@ -565,6 +574,7 @@ impl Panel for EditorPanel {
                     return;
                 };
                 let Some(request) = state.doc.borrow().as_ref().map(|doc| ReqDocEdit {
+                    client: state.lang.client.id.to_string(),
                     contents_base64: base64::engine::general_purpose::STANDARD.encode(contents),
                     editor: doc.editor.clone(),
                     level_base64: base64::engine::general_purpose::STANDARD.encode(level),
@@ -575,9 +585,10 @@ impl Panel for EditorPanel {
                     return;
                 };
                 wasm_bindgen_futures::spawn_local({
+                    let client = state.lang.client.clone();
                     let state: Weak<State> = Rc::downgrade(&state);
                     async move {
-                        let response = client_send(request).await;
+                        let response = client.client_send(request).await;
                         let Some(state) = state.upgrade() else {
                             return;
                         };
@@ -618,8 +629,9 @@ impl Panel for EditorPanel {
                 let Some(state) = state.upgrade() else {
                     return;
                 };
-                // a wasm instance's exports object has a null prototype, so `dyn_into::<Object>` (an `instanceof`
-                // check) refuses it: it is an object all the same
+
+                // a wasm instance's exports object has a null prototype, so `dyn_into::<Object>`
+                // (an `instanceof` check) refuses it: it is an object all the same
                 let Ok(exports) = js_sys::Reflect::get(&instance, &JsValue::from_str("exports")) else {
                     editor_status(&state, "The editor's wasm instance has no exports");
                     return;
@@ -645,17 +657,20 @@ impl Panel for EditorPanel {
         js_sys::Reflect::set(&opts, &JsValue::from_str("root"), &state.root.raw()).unwrap();
         js_sys::Reflect::set(&opts, &JsValue::from_str("host"), &host).unwrap();
         wasm_bindgen_futures::spawn_local({
+            let client = state.lang.client.clone();
             let state: Weak<State> = Rc::downgrade(state);
             async move {
                 let started: Result<(), String> = async {
                     // the export's files are served under an id the server mints for this open
-                    let base = format!("{}{}/files/", EXPORT_PATH, client_send(open).await?.id);
+                    let base = format!("{}{}/files/", client.client_url(EXPORT_PATH), client.client_send(open).await?.id);
                     js_sys::Reflect::set(
                         &opts,
                         &JsValue::from_str("wasm"),
                         &JsValue::from_str(&format!("{}main.wasm", base)),
                     ).unwrap();
-                    // `import()` is syntax, not a function wasm-bindgen can bind: a JS function wrapping it
+
+                    // `import()` is syntax, not a function wasm-bindgen can bind: a JS function
+                    // wrapping it
                     let import = js_sys::Function::new_with_args("url", "return import(url);");
                     let module =
                         JsFuture::from(

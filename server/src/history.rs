@@ -1,5 +1,5 @@
 use {
-    merman::compress::{
+    crate::compress::{
         encode_document,
         format_document,
         read_document,
@@ -83,6 +83,7 @@ pub struct History {
     pub db: Mutex<dbm::Db<rusqlite::Connection>>,
     pub docs: Mutex<HashMap<PathBuf, DocState>>,
     pub files: Mutex<HashMap<PathBuf, FileState>>,
+    pub written: Box<dyn Fn(&Path) + Send + Sync>,
 }
 
 impl History {
@@ -306,6 +307,7 @@ impl History {
             );
         std::fs::write(&temp, &state.contents).context_with("Error writing file", ea!(path = temp.display()))?;
         std::fs::rename(&temp, path).context_with("Error replacing file", ea!(path = path.display()))?;
+        (self.written)(path);
         state.dirty = false;
         good_query!(
             dbm,
@@ -338,6 +340,7 @@ impl History {
         let bytes = encode_document(&text, state.compression)?;
         std::fs::write(&temp, &bytes).context_with("Error writing file", ea!(path = temp.display()))?;
         std::fs::rename(&temp, path).context_with("Error replacing file", ea!(path = path.display()))?;
+        (self.written)(path);
         state.disk = text;
         state.dirty = false;
         good_query!(
@@ -347,6 +350,23 @@ impl History {
         ).map_err(|e| loga::err(e.to_string()))?;
         return Ok(());
     }
+}
+
+pub fn history_open(path: &Path, written: Box<dyn Fn(&Path) + Send + Sync>) -> Result<Arc<History>, loga::Error> {
+    std::fs::create_dir_all(
+        path.parent().unwrap(),
+    ).context_with("Error creating the undo history directory", ea!(path = path.display()))?;
+    let db =
+        rusqlite::Connection::open(
+            path,
+        ).context_with("Error opening the undo history database", ea!(path = path.display()))?;
+    let db = dbm::migrate(db, None).map_err(|e| loga::err_with(e.to_string(), ea!(path = path.display())))?;
+    return Ok(Arc::new(History {
+        db: Mutex::new(db),
+        docs: Mutex::new(HashMap::new()),
+        files: Mutex::new(HashMap::new()),
+        written: written,
+    }));
 }
 
 pub fn history_level_push(
@@ -486,6 +506,7 @@ mod tests {
             db: Mutex::new(dbm::migrate(rusqlite::Connection::open_in_memory().unwrap(), None).unwrap()),
             docs: Mutex::new(HashMap::new()),
             files: Mutex::new(HashMap::new()),
+            written: Box::new(|_| { }),
         };
         let mut docs = HashMap::new();
         {

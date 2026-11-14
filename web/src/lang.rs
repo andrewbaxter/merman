@@ -1,5 +1,5 @@
 use {
-    crate::client::client_send,
+    crate::client::Client,
     merman_api::ReqLangFileState,
     merman_langserver::{
         Announce,
@@ -34,6 +34,7 @@ pub struct LangEditor {
 
 pub struct Lang {
     pub changed: RefCell<Option<Rc<dyn Fn(&str)>>>,
+    pub client: Client,
     files: RefCell<HashMap<String, LangFile>>,
     servers: RefCell<BTreeMap<String, bool>>,
 }
@@ -46,8 +47,9 @@ pub fn lang_source_key(source: &Source) -> &str {
 }
 
 impl Lang {
-    pub fn lang_new() -> Rc<Lang> {
+    pub fn lang_new(client: Client) -> Rc<Lang> {
         return Rc::new(Lang {
+            client: client,
             changed: RefCell::new(None),
             files: RefCell::new(HashMap::new()),
             servers: RefCell::new(BTreeMap::new()),
@@ -118,7 +120,7 @@ impl Lang {
         wasm_bindgen_futures::spawn_local({
             let lang = self.clone();
             async move {
-                let Ok(resp) = client_send(ReqLangFileState { path: path.clone() }).await else {
+                let Ok(resp) = lang.client.client_send(ReqLangFileState { path: path.clone() }).await else {
                     return;
                 };
                 {

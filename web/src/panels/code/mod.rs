@@ -2,7 +2,7 @@ mod display;
 
 use {
     crate::{
-        client::client_send,
+        client::Client,
         panels::{
             Panel,
             PanelChange,
@@ -213,7 +213,7 @@ fn code_host(state: &Rc<RefCell<State>>, result: PanelResult) {
 }
 
 fn code_pump(state: &Rc<RefCell<State>>) {
-    let (request, revision, path) = {
+    let (request, revision, path, client) = {
         let mut s = state.borrow_mut();
         let path = s.path.clone();
         let Some(edit) = s.edit.as_mut() else {
@@ -226,13 +226,14 @@ fn code_pump(state: &Rc<RefCell<State>>) {
             return;
         };
         edit.running = true;
-        (request, edit.revision, path)
+        (request, edit.revision, path, edit.client.clone())
     };
     let weak = Rc::downgrade(state);
     wasm_bindgen_futures::spawn_local(async move {
         match request {
             Request::Edit(batch) => {
-                let result = client_send(ReqEdit {
+                let result = client.client_send(ReqEdit {
+                    client: client.id.to_string(),
                     path: path,
                     revision: revision,
                     new_level: batch.new_level,
@@ -257,12 +258,14 @@ fn code_pump(state: &Rc<RefCell<State>>) {
             },
             Request::Step(redo) => {
                 let result = if redo {
-                    client_send(ReqRedo {
+                    client.client_send(ReqRedo {
+                        client: client.id.to_string(),
                         path: path,
                         revision: revision,
                     }).await.map(|r| (r.revision, r.step))
                 } else {
-                    client_send(ReqUndo {
+                    client.client_send(ReqUndo {
+                        client: client.id.to_string(),
                         path: path,
                         revision: revision,
                     }).await.map(|r| (r.revision, r.step))
@@ -325,7 +328,7 @@ fn code_pump(state: &Rc<RefCell<State>>) {
                 code_pumped(&state);
             },
             Request::Sync(force) => {
-                let result = client_send(ReqSync {
+                let result = client.client_send(ReqSync {
                     path: path,
                     revision: if force {
                         u64::MAX
@@ -403,7 +406,10 @@ fn code_pump(state: &Rc<RefCell<State>>) {
                 code_pumped(&state);
             },
             Request::Flush => {
-                _ = client_send(ReqFlush { path: path }).await;
+                _ = client.client_send(ReqFlush {
+                    client: client.id.to_string(),
+                    path: path,
+                }).await;
                 let Some(state) = weak.upgrade() else {
                     return;
                 };
@@ -446,7 +452,9 @@ fn code_reload_value(state: &Rc<RefCell<State>>, value: &serde_json::Value) -> R
             s.select = Some(select);
         }
         s.context = None;
-        s.timer = None;
+        if let Some(timer) = s.timer.take() {
+            timer.cancel();
+        }
         s.shift.ref_clear();
         s.origin = (0., 0.);
         s.document = Some(document);
@@ -470,6 +478,7 @@ fn code_reload_source(state: &Rc<RefCell<State>>, source: &str) {
 pub struct CodePanel(Rc<RefCell<State>>);
 
 pub struct CodeEdit {
+    pub client: Client,
     pub host: PanelHost,
     pub revision: u64,
 }
@@ -500,6 +509,7 @@ impl CodePanel {
                 marks: vec![],
                 edit: edit.map(|e| EditState {
                     busy: false,
+                    client: e.client,
                     conflict: None,
                     host: e.host,
                     paused: false,
@@ -891,6 +901,7 @@ impl Panel for CodePanel {
 
 struct EditState {
     busy: bool,
+    client: Client,
     conflict: Option<(String, u64)>,
     host: PanelHost,
     paused: bool,

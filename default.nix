@@ -7,6 +7,10 @@
 # unrelated changes in the repository don't invalidate the build.
 {
   pkgs ? import <nixpkgs> { },
+  # The alligatorus compiler, put on the forge's PATH when given.
+  alligatorus ? null,
+  # Everything the forge's ai sessions (and the forge's own git) can run. Add tools here.
+  devTools ? null,
 }:
 let
   craneSrc = builtins.fetchTarball {
@@ -55,13 +59,24 @@ let
     cp -r ${./api} $out/api
     cp -r ${./langserver} $out/langserver
     cp -r ${./web} $out/web
+    mkdir -p $out/server/static
+    cp -r ${./server/src} $out/server/src
+    cp ${./server/Cargo.toml} $out/server/Cargo.toml
+    cp ${./server/build.rs} $out/server/build.rs
+    cp ${./server/static/merman.css} $out/server/static/merman.css
+    cp ${./server/static/MaterialSymbolsOutlined-Light.woff2} $out/server/static/MaterialSymbolsOutlined-Light.woff2
+    mkdir -p $out/forge/static
+    cp -r ${./forge/src} $out/forge/src
+    cp ${./forge/Cargo.toml} $out/forge/Cargo.toml
+    cp ${./forge/build.rs} $out/forge/build.rs
+    cp ${./forge/static/forge.html} $out/forge/static/forge.html
+    mkdir -p $out/tool
+    cp -r ${./tool/src} $out/tool/src
+    cp ${./tool/Cargo.toml} $out/tool/Cargo.toml
     cp -r ${./cli/src} $out/cli/src
     cp ${./cli/Cargo.toml} $out/cli/Cargo.toml
-    cp ${./cli/build.rs} $out/cli/build.rs
     cp ${./cli/static/demo.html} $out/cli/static/demo.html
     cp ${./cli/static/ide.html} $out/cli/static/ide.html
-    cp ${./cli/static/merman.css} $out/cli/static/merman.css
-    cp ${./cli/static/MaterialSymbolsOutlined-Light.woff2} $out/cli/static/MaterialSymbolsOutlined-Light.woff2
     cp -r ${./syntaxes} $out/syntaxes
   '';
 
@@ -95,7 +110,7 @@ let
   stagedSourcesWithWeb = pkgs.runCommand "merman-sources-with-web" { } ''
     cp -r ${stagedSources} $out
     chmod -R u+w $out
-    cp ${web}/merman_web.js ${web}/merman_web_bg.wasm $out/cli/static/
+    cp ${web}/merman_web.js ${web}/merman_web_bg.wasm $out/server/static/
   '';
 
   # The webview window (wry/tao) needs gtk and webkitgtk.
@@ -142,5 +157,107 @@ let
       };
     }
   );
+
+  # The forge and merman-tool: no webview, so no gtk.
+  forgeArgs = {
+    pname = "merman-forge";
+    inherit version;
+    src = stagedSources;
+    cargoLock = ./Cargo.lock;
+    cargoExtraArgs = "--locked -p merman_forge -p merman_tool";
+    doCheck = false;
+  };
+  forgeBin = craneLib.buildPackage (
+    forgeArgs
+    // {
+      src = stagedSourcesWithWeb;
+      cargoArtifacts = craneLib.buildDepsOnly forgeArgs;
+    }
+  );
+  forgeTools =
+    if devTools != null then
+      devTools
+    else
+      with pkgs;
+      [
+        claudeCode
+        bubblewrap
+        git
+        openssh
+        cacert
+        curl
+        wget
+        coreutils
+        findutils
+        diffutils
+        gnugrep
+        gnused
+        gawk
+        gnutar
+        gzip
+        bzip2
+        xz
+        zstd
+        zip
+        unzip
+        patch
+        which
+        file
+        less
+        procps
+        tree
+        jq
+        ripgrep
+        fd
+        gnumake
+        cmake
+        ninja
+        meson
+        pkg-config
+        autoconf
+        automake
+        libtool
+        gettext
+        m4
+        bison
+        flex
+        gcc
+        binutils
+        gdb
+        lld
+        rustc
+        cargo
+        rustfmt
+        clippy
+        rust-analyzer
+        wasm-bindgen-cli_0_2_121
+        go
+        gopls
+        python3
+        nodejs
+        jdk21
+        maven
+        gradle
+        nix
+      ]
+      ++ pkgs.lib.optional (alligatorus != null) alligatorus;
+  forge = pkgs.runCommand "merman-forge-${version}" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+    mkdir -p $out/bin
+    ln -s ${forgeBin}/bin/merman-tool $out/bin/merman-tool
+    makeWrapper ${forgeBin}/bin/merman-forge $out/bin/merman-forge \
+      --set PATH ${pkgs.lib.makeBinPath ([ forgeBin ] ++ forgeTools)} \
+      --set SSL_CERT_FILE ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+  '';
 in
-cli
+# `nix-shell default.nix` (the lint and dev shell) only needs the libraries the crates link, not a build of them.
+if pkgs.lib.inNixShell then
+  pkgs.mkShell {
+    nativeBuildInputs = cliNativeBuildInputs ++ [
+      pkgs.lld
+      pkgs.wasm-bindgen-cli_0_2_121
+      pkgs.git
+    ];
+    buildInputs = cliBuildInputs;
+  }
+else
+  cli // { inherit forge; }

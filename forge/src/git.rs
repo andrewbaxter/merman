@@ -1,0 +1,375 @@
+use {
+    loga::{
+        ResultContext,
+        ea,
+    },
+    std::{
+        ffi::OsString,
+        path::{
+            Path,
+            PathBuf,
+        },
+    },
+    tokio::process::Command,
+};
+
+#[derive(Clone)]
+pub struct Git {
+    pub email: String,
+    pub env: Vec<(OsString, OsString)>,
+    pub name: String,
+}
+
+pub struct Branch {
+    pub commit: String,
+    pub name: String,
+    pub time_ms: i64,
+}
+
+pub struct TreeEntry {
+    pub dir: bool,
+    pub name: String,
+}
+
+struct Ran {
+    code: Option<i32>,
+    stderr: String,
+    stdout: Vec<u8>,
+}
+
+async fn git_run(git: &Git, dir: &Path, args: &[&str], stdin: Option<&[u8]>) -> Result<Ran, loga::Error> {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", &git.name)
+        .env("GIT_AUTHOR_EMAIL", &git.email)
+        .env("GIT_COMMITTER_NAME", &git.name)
+        .env("GIT_COMMITTER_EMAIL", &git.email)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .envs(git.env.iter().map(|(k, v)| (k, v)))
+        .stdin(if stdin.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child =
+        command.spawn().context_with("Error starting git", ea!(dir = dir.display(), args = args.join(" ")))?;
+    if let Some(input) = stdin {
+        use tokio::io::AsyncWriteExt;
+
+        let mut pipe = child.stdin.take().unwrap();
+        pipe.write_all(input).await.context("Error writing to git")?;
+        drop(pipe);
+    }
+    let output =
+        child
+            .wait_with_output()
+            .await
+            .context_with("Error running git", ea!(dir = dir.display(), args = args.join(" ")))?;
+    return Ok(Ran {
+        code: output.status.code(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        stdout: output.stdout,
+    });
+}
+
+pub async fn git_ok(git: &Git, dir: &Path, args: &[&str]) -> Result<Vec<u8>, loga::Error> {
+    let ran = git_run(git, dir, args, None).await?;
+    if ran.code != Some(0) {
+        return Err(
+            loga::err_with(
+                "git failed",
+                ea!(dir = dir.display(), args = args.join(" "), code = format!("{:?}", ran.code), stderr = ran.stderr),
+            ),
+        );
+    }
+    return Ok(ran.stdout);
+}
+
+async fn git_yes(git: &Git, dir: &Path, args: &[&str]) -> Result<bool, loga::Error> {
+    let ran = git_run(git, dir, args, None).await?;
+    match ran.code {
+        Some(0) => return Ok(true),
+        Some(1) => return Ok(false),
+        code => return Err(
+            loga::err_with(
+                "git failed",
+                ea!(dir = dir.display(), args = args.join(" "), code = format!("{:?}", code), stderr = ran.stderr),
+            ),
+        ),
+    }
+}
+
+pub fn git_line(stdout: Vec<u8>) -> String {
+    return String::from_utf8_lossy(&stdout).trim().to_string();
+}
+
+pub async fn git_init_bare(git: &Git, repo: &Path) -> Result<(), loga::Error> {
+    let parent = repo.parent().unwrap();
+    git_ok(git, parent, &["init", "-q", "--bare", "-b", "master", &repo.to_string_lossy()]).await?;
+    return Ok(());
+}
+
+pub async fn git_init_commit(git: &Git, repo: &Path, message: &str) -> Result<(), loga::Error> {
+    let ran = git_run(git, repo, &["mktree"], Some(b"")).await?;
+    if ran.code != Some(0) {
+        return Err(loga::err_with("git mktree failed", ea!(repo = repo.display(), stderr = ran.stderr)));
+    }
+    let tree = git_line(ran.stdout);
+    let commit = git_line(git_ok(git, repo, &["commit-tree", &tree, "-m", message]).await?);
+    git_ok(git, repo, &["update-ref", "refs/heads/master", &commit, ""]).await?;
+    return Ok(());
+}
+
+pub async fn git_clone_bare(git: &Git, from: &Path, repo: &Path) -> Result<(), loga::Error> {
+    let parent = repo.parent().unwrap();
+    git_ok(
+        git,
+        parent,
+        &["clone", "-q", "--bare", "--no-local", &from.to_string_lossy(), &repo.to_string_lossy()],
+    ).await?;
+    return Ok(());
+}
+
+pub async fn git_branches(git: &Git, repo: &Path) -> Result<Vec<Branch>, loga::Error> {
+    let out =
+        git_ok(
+            git,
+            repo,
+            &["for-each-ref", "--format=%(refname:short)%00%(objectname)%00%(committerdate:unix)", "refs/heads"],
+        ).await?;
+    let mut branches = vec![];
+    for line in String::from_utf8_lossy(&out).lines() {
+        let mut parts = line.split('\0');
+        let (Some(name), Some(commit), Some(time)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        branches.push(Branch {
+            name: name.to_string(),
+            commit: commit.to_string(),
+            time_ms: time.parse::<i64>().unwrap_or(0) * 1000,
+        });
+    }
+    branches.sort_by(|a, b| b.time_ms.cmp(&a.time_ms).then_with(|| a.name.cmp(&b.name)));
+    return Ok(branches);
+}
+
+pub async fn git_rev(git: &Git, repo: &Path, rev: &str) -> Result<String, loga::Error> {
+    if !{
+        let rev: &str = rev;
+        (|| -> bool {
+            return !rev.is_empty() && !rev.starts_with('-') && !rev.contains(':') && !rev.contains("..") &&
+                !rev.chars().any(|c| c.is_whitespace() || c.is_control() || "~^?*[\\".contains(c));
+        })()
+    } {
+        return Err(loga::err_with("Not a branch or commit", ea!(rev = rev)));
+    }
+    return Ok(
+        git_line(git_ok(git, repo, &["rev-parse", "--verify", "-q", &format!("{}^{{commit}}", rev)]).await?),
+    );
+}
+
+pub async fn git_tree_list(git: &Git, repo: &Path, rev: &str, dir: &str) -> Result<Vec<TreeEntry>, loga::Error> {
+    let commit = git_rev(git, repo, rev).await?;
+    let spec = if dir.is_empty() {
+        format!("{}^{{tree}}", commit)
+    } else {
+        format!("{}:{}", commit, dir)
+    };
+    let out = git_ok(git, repo, &["ls-tree", "-z", &spec]).await?;
+    let mut dirs = vec![];
+    let mut files = vec![];
+    for record in out.split(|b| *b == 0) {
+        let record = String::from_utf8_lossy(record);
+        let Some((meta, name)) = record.split_once('\t') else {
+            continue;
+        };
+        match meta.split(' ').nth(1) {
+            Some("tree") => dirs.push(TreeEntry {
+                dir: true,
+                name: name.to_string(),
+            }),
+            Some("blob") => files.push(TreeEntry {
+                dir: false,
+                name: name.to_string(),
+            }),
+            _ => { },
+        }
+    }
+    dirs.sort_by(|a, b| a.name.cmp(&b.name));
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    dirs.append(&mut files);
+    return Ok(dirs);
+}
+
+pub async fn git_blob_read(git: &Git, repo: &Path, rev: &str, path: &str) -> Result<Vec<u8>, loga::Error> {
+    let commit = git_rev(git, repo, rev).await?;
+    return git_ok(git, repo, &["cat-file", "blob", &format!("{}:{}", commit, path)]).await;
+}
+
+pub async fn git_worktree_add(
+    git: &Git,
+    repo: &Path,
+    base: &str,
+    branch: &str,
+    dest: &Path,
+) -> Result<(), loga::Error> {
+    git_ok(git, repo, &["worktree", "add", "-q", "-b", branch, &dest.to_string_lossy(), base]).await?;
+    return Ok(());
+}
+
+pub async fn git_head(git: &Git, worktree: &Path) -> Result<String, loga::Error> {
+    return Ok(git_line(git_ok(git, worktree, &["rev-parse", "HEAD"]).await?));
+}
+
+pub async fn git_is_ancestor(git: &Git, repo: &Path, ancestor: &str, descendant: &str) -> Result<bool, loga::Error> {
+    return git_yes(git, repo, &["merge-base", "--is-ancestor", ancestor, descendant]).await;
+}
+
+pub async fn git_index_dirty(git: &Git, worktree: &Path) -> Result<bool, loga::Error> {
+    return Ok(!git_yes(git, worktree, &["diff", "--cached", "--quiet"]).await?);
+}
+
+pub async fn git_tree_dirty(git: &Git, worktree: &Path) -> Result<bool, loga::Error> {
+    let out = git_ok(git, worktree, &["status", "--porcelain=v1", "-z"]).await?;
+    let mut records = out.split(|b| *b == 0);
+    while let Some(record) = records.next() {
+        if record.len() < 4 {
+            continue;
+        }
+        if record[1] != b' ' {
+            return Ok(true);
+        }
+        if record[0] == b'R' || record[0] == b'C' {
+            records.next();
+        }
+    }
+    return Ok(false);
+}
+
+pub async fn git_merge_in_progress(git: &Git, worktree: &Path) -> Result<bool, loga::Error> {
+    return git_yes(git, worktree, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).await;
+}
+
+pub async fn git_add(git: &Git, worktree: &Path, paths: &[PathBuf]) -> Result<(), loga::Error> {
+    let mut args = vec!["add".to_string(), "--".to_string()];
+    args.extend(paths.iter().map(|p| p.to_string_lossy().into_owned()));
+    git_ok(git, worktree, &args.iter().map(|a| a.as_str()).collect::<Vec<_>>()).await?;
+    return Ok(());
+}
+
+pub async fn git_commit(git: &Git, worktree: &Path, message: &str) -> Result<(), loga::Error> {
+    git_ok(git, worktree, &["commit", "-q", "--no-verify", "-m", message]).await?;
+    return Ok(());
+}
+
+pub async fn git_commit_tree_merge(
+    git: &Git,
+    repo: &Path,
+    tree_of: &str,
+    parents: [&str; 2],
+    message: &str,
+) -> Result<String, loga::Error> {
+    return Ok(
+        git_line(
+            git_ok(
+                git,
+                repo,
+                &["commit-tree", &format!("{}^{{tree}}", tree_of), "-p", parents[0], "-p", parents[1], "-m", message],
+            ).await?,
+        ),
+    );
+}
+
+pub async fn git_update_ref(
+    git: &Git,
+    repo: &Path,
+    branch: &str,
+    new: &str,
+    expected_old: &str,
+) -> Result<(), loga::Error> {
+    git_ok(git, repo, &["update-ref", &format!("refs/heads/{}", branch), new, expected_old]).await?;
+    return Ok(());
+}
+
+pub async fn git_merge_ff(git: &Git, worktree: &Path, commit: &str) -> Result<(), loga::Error> {
+    git_ok(git, worktree, &["merge", "-q", "--ff-only", commit]).await?;
+    return Ok(());
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::*,
+        std::path::PathBuf,
+    };
+
+    fn scratch() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("merman-forge-git-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        return dir;
+    }
+
+    fn git() -> Git {
+        return Git {
+            email: "test@example.com".to_string(),
+            env: vec![],
+            name: "Test".to_string(),
+        };
+    }
+
+    #[tokio::test]
+    async fn git_flow() {
+        let git = git();
+        let dir = scratch();
+        let repo = dir.join("p.git");
+        git_init_bare(&git, &repo).await.unwrap();
+        git_init_commit(&git, &repo, "start").await.unwrap();
+        let branches = git_branches(&git, &repo).await.unwrap();
+        assert_eq!(branches.len(), 1);
+        assert_eq!(branches[0].name, "master");
+        let base = git_rev(&git, &repo, "master").await.unwrap();
+        assert_eq!(base, branches[0].commit);
+        let worktree = dir.join("build").join("p");
+        git_worktree_add(&git, &repo, "master", "forge/b", &worktree).await.unwrap();
+        assert!(!git_tree_dirty(&git, &worktree).await.unwrap());
+        std::fs::create_dir_all(worktree.join("sub")).unwrap();
+        std::fs::write(worktree.join("sub").join("a.txt"), "hello").unwrap();
+        std::fs::write(worktree.join("b.txt"), "b").unwrap();
+        assert!(git_tree_dirty(&git, &worktree).await.unwrap());
+        assert!(!git_index_dirty(&git, &worktree).await.unwrap());
+        git_add(&git, &worktree, &[worktree.join("sub").join("a.txt"), worktree.join("b.txt")]).await.unwrap();
+        assert!(!git_tree_dirty(&git, &worktree).await.unwrap());
+        assert!(git_index_dirty(&git, &worktree).await.unwrap());
+        git_commit(&git, &worktree, "add files").await.unwrap();
+        assert!(!git_index_dirty(&git, &worktree).await.unwrap());
+        assert!(!git_merge_in_progress(&git, &worktree).await.unwrap());
+        let head = git_head(&git, &worktree).await.unwrap();
+        assert!(git_is_ancestor(&git, &repo, &base, &head).await.unwrap());
+        assert!(!git_is_ancestor(&git, &repo, &head, &base).await.unwrap());
+        let entries = git_tree_list(&git, &repo, "forge/b", "").await.unwrap();
+        assert_eq!(
+            entries.iter().map(|e| (e.name.as_str(), e.dir)).collect::<Vec<_>>(),
+            vec![("sub", true), ("b.txt", false)]
+        );
+        let entries = git_tree_list(&git, &repo, &head, "sub").await.unwrap();
+        assert_eq!(entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["a.txt"]);
+        assert_eq!(git_blob_read(&git, &repo, "forge/b", "sub/a.txt").await.unwrap(), b"hello");
+        assert!(git_tree_list(&git, &repo, "--output=x", "").await.is_err());
+        let merge = git_commit_tree_merge(&git, &repo, &head, [&base, &head], "land").await.unwrap();
+        assert!(git_update_ref(&git, &repo, "master", &merge, &head).await.is_err());
+        git_update_ref(&git, &repo, "master", &merge, &base).await.unwrap();
+        assert_eq!(git_rev(&git, &repo, "master").await.unwrap(), merge);
+        git_merge_ff(&git, &worktree, &merge).await.unwrap();
+        assert_eq!(git_head(&git, &worktree).await.unwrap(), merge);
+        let clone = dir.join("clone.git");
+        git_clone_bare(&git, &repo, &clone).await.unwrap();
+        let names = git_branches(&git, &clone).await.unwrap().into_iter().map(|b| b.name).collect::<Vec<_>>();
+        assert!(names.contains(&"master".to_string()) && names.contains(&"forge/b".to_string()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -44,22 +44,6 @@ impl Config {
 }
 
 pub fn config_load(dir: &Path, cwd: &Path) -> Result<Config, loga::Error> {
-    let mut extensions = std::collections::HashMap::new();
-    let mut keys = SpecKeys::default();
-    let mut sources = vec![];
-    let mut language_servers = BTreeMap::new();
-    let mut background = None;
-    let mut cursor = None;
-    let mut error_mark = None;
-    let mut font_family = None;
-    let mut font_size = None;
-    let mut hover = None;
-    let mut icon_color = None;
-    let mut details_background = None;
-    let mut line_gap = None;
-    let mut spacing = None;
-    let mut text_color = None;
-    let mut text_styles = BTreeMap::new();
     let dirs = {
         let mut out = vec![];
         let mut add = |dir: PathBuf| {
@@ -80,54 +64,84 @@ pub fn config_load(dir: &Path, cwd: &Path) -> Result<Config, loga::Error> {
         }
         out
     };
+    let mut files = vec![];
     for dir in dirs {
         for name in ["merman.json", ".merman.json"] {
             let path = dir.join(name);
-            if !path.is_file() {
-                continue;
+            if path.is_file() {
+                files.push(path);
             }
-            let spec = (|| -> Result<SpecConfig, loga::Error> {
-                let text = std::fs::read_to_string(&path).context("Error reading config file")?;
-                return Ok(serde_json::from_str(&text).context("Error parsing config file")?);
-            })().context_with("Error loading config", ea!(path = path.display()))?;
-            for (ext, syntax) in spec.extensions {
-                extensions.entry(normalize_ext(&ext)).or_insert_with(|| Mapping {
-                    syntax: dir.join(syntax),
-                    config: path.clone(),
-                });
-            }
-            for (
-                into,
-                from,
-            ) in [
-                (&mut keys.common, spec.keys.common),
-                (&mut keys.atom, spec.keys.atom),
-                (&mut keys.array, spec.keys.array),
-                (&mut keys.primitive, spec.keys.primitive),
-            ] {
-                for (action, bindings) in from {
-                    into.entry(action).or_insert(bindings);
-                }
-            }
-            for (name, server) in spec.language_servers {
-                language_servers.entry(name).or_insert(server.command);
-            }
-            background = background.or(spec.background);
-            cursor = cursor.or(spec.cursor);
-            error_mark = error_mark.or(spec.error_mark);
-            font_family = font_family.or(spec.font_family);
-            font_size = font_size.or(spec.font_size);
-            hover = hover.or(spec.hover);
-            icon_color = icon_color.or(spec.icon_color);
-            details_background = details_background.or(spec.details_background);
-            line_gap = line_gap.or(spec.line_gap);
-            spacing = spacing.or(spec.spacing);
-            text_color = text_color.or(spec.text_color);
-            for (name, style) in spec.text_styles {
-                text_styles.entry(name).or_insert(style);
-            }
-            sources.push(path);
         }
+    }
+    return config_load_files(files);
+}
+
+pub fn config_load_file(path: &Path) -> Result<Config, loga::Error> {
+    let path =
+        std::fs::canonicalize(path).context_with("Error resolving the config file", ea!(path = path.display()))?;
+    return config_load_files(vec![path]);
+}
+
+fn config_load_files(files: Vec<PathBuf>) -> Result<Config, loga::Error> {
+    let mut extensions = std::collections::HashMap::new();
+    let mut keys = SpecKeys::default();
+    let mut sources = vec![];
+    let mut language_servers = BTreeMap::new();
+    let mut background = None;
+    let mut cursor = None;
+    let mut error_mark = None;
+    let mut font_family = None;
+    let mut font_size = None;
+    let mut hover = None;
+    let mut icon_color = None;
+    let mut details_background = None;
+    let mut line_gap = None;
+    let mut spacing = None;
+    let mut text_color = None;
+    let mut text_styles = BTreeMap::new();
+    for path in files {
+        let dir = path.parent().unwrap().to_path_buf();
+        let spec = (|| -> Result<SpecConfig, loga::Error> {
+            let text = std::fs::read_to_string(&path).context("Error reading config file")?;
+            return Ok(serde_json::from_str(&text).context("Error parsing config file")?);
+        })().context_with("Error loading config", ea!(path = path.display()))?;
+        for (ext, syntax) in spec.extensions {
+            extensions.entry(normalize_ext(&ext)).or_insert_with(|| Mapping {
+                syntax: dir.join(syntax),
+                config: path.clone(),
+            });
+        }
+        for (
+            into,
+            from,
+        ) in [
+            (&mut keys.common, spec.keys.common),
+            (&mut keys.atom, spec.keys.atom),
+            (&mut keys.array, spec.keys.array),
+            (&mut keys.primitive, spec.keys.primitive),
+        ] {
+            for (action, bindings) in from {
+                into.entry(action).or_insert(bindings);
+            }
+        }
+        for (name, server) in spec.language_servers {
+            language_servers.entry(name).or_insert(server.command);
+        }
+        background = background.or(spec.background);
+        cursor = cursor.or(spec.cursor);
+        error_mark = error_mark.or(spec.error_mark);
+        font_family = font_family.or(spec.font_family);
+        font_size = font_size.or(spec.font_size);
+        hover = hover.or(spec.hover);
+        icon_color = icon_color.or(spec.icon_color);
+        details_background = details_background.or(spec.details_background);
+        line_gap = line_gap.or(spec.line_gap);
+        spacing = spacing.or(spec.spacing);
+        text_color = text_color.or(spec.text_color);
+        for (name, style) in spec.text_styles {
+            text_styles.entry(name).or_insert(style);
+        }
+        sources.push(path);
     }
     return Ok(Config {
         extensions: extensions,

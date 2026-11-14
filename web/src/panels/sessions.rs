@@ -1,7 +1,7 @@
 use {
     crate::{
         ai::Ai,
-        client::client_send,
+        client::Client,
         panels::{
             Panel,
             PanelChange,
@@ -40,9 +40,10 @@ use {
 pub struct SessionsPanel(Rc<RefCell<State>>);
 
 impl SessionsPanel {
-    pub fn sessions_new(keys: Keymap, ai: Weak<Ai>) -> SessionsPanel {
+    pub fn sessions_new(keys: Keymap, client: Client, ai: Weak<Ai>) -> SessionsPanel {
         let state = Rc::new(RefCell::new(State {
             ai: ai.clone(),
+            client: client.clone(),
             focused: false,
             ids: vec![],
             list: List::list_new(keys, "merman_panel_sessions", "Loading...", vec![], None),
@@ -50,7 +51,7 @@ impl SessionsPanel {
         wasm_bindgen_futures::spawn_local({
             let state = Rc::downgrade(&state);
             async move {
-                let result = client_send(ReqAiSessions {}).await;
+                let result = client.client_send(ReqAiSessions {}).await;
                 let Some(state) = state.upgrade() else {
                     return;
                 };
@@ -175,8 +176,9 @@ fn sessions_resume(s: &State) -> PanelResult {
     };
     let id = s.ids[selected].clone();
     let ai = s.ai.clone();
+    let client = s.client.clone();
     wasm_bindgen_futures::spawn_local(async move {
-        let result = client_send(ReqAiResume { id: id }).await;
+        let result = client.client_send(ReqAiResume { id: id }).await;
         let Some(ai) = ai.upgrade() else {
             return;
         };
@@ -194,6 +196,7 @@ fn sessions_resume(s: &State) -> PanelResult {
 
 struct State {
     ai: Weak<Ai>,
+    client: Client,
     focused: bool,
     ids: Vec<String>,
     list: List,
