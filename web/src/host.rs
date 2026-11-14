@@ -1,0 +1,1211 @@
+use {
+    crate::{
+        ai::Ai,
+        client::Client,
+        lang::{
+            Lang,
+            lang_source_key,
+        },
+        panels::{
+            Panel,
+            PanelChange,
+            PanelHost,
+            PanelResult,
+            code::{
+                CodeEdit,
+                CodePanel,
+            },
+            editor::EditorPanel,
+            error::ErrorPanel,
+            filesystem::FilesystemPanel,
+            lang::LangPanel,
+        },
+    },
+    futures::{
+        channel::oneshot::Receiver,
+        future::LocalBoxFuture,
+    },
+    gloo_events::{
+        EventListener,
+        EventListenerOptions,
+    },
+    gloo_render::{
+        AnimationFrame,
+        request_animation_frame,
+    },
+    gloo_timers::callback::Timeout,
+    gloo_utils::{
+        document,
+        window,
+    },
+    merman_api::{
+        AiStatus,
+        Event,
+        ReqLangSourceRead,
+        ReqList,
+        ReqLocationSet,
+        ReqOpen,
+        WS_PATH,
+        WsClient,
+        WsServer,
+    },
+    merman_core::{
+        keys::{
+            Action,
+            Keymap,
+        },
+        matcher::{
+            match_document,
+            source_parse,
+        },
+        spec::{
+            SpecSyntax,
+            SpecTheme,
+        },
+        syntax::Syntax,
+    },
+    rooting::{
+        El,
+        el,
+        spawn_rooted,
+    },
+    std::{
+        cell::{
+            Cell,
+            RefCell,
+        },
+        collections::HashMap,
+        path::Path,
+        rc::{
+            Rc,
+            Weak,
+        },
+    },
+    wasm_bindgen::{
+        JsCast,
+        JsValue,
+    },
+    web_sys::{
+        HtmlElement,
+        KeyboardEvent,
+        MessageEvent,
+        MouseEvent,
+        PopStateEvent,
+        WebSocket,
+    },
+};
+
+pub type HostOpen =
+    Rc<dyn Fn(&Rc<Host>, bool, String, Option<String>) -> LocalBoxFuture<'static, Rc<dyn Panel>>>;
+
+pub struct Host {
+    animation: RefCell<Option<AnimationFrame>>,
+    animation_start: Cell<f64>,
+    changed: RefCell<Vec<String>>,
+    changed_timer: RefCell<Option<Timeout>>,
+    child_request: RefCell<Option<Receiver<()>>>,
+    editor_panel: RefCell<Option<(String, Rc<dyn Panel>)>>,
+    element: El,
+    focus: Cell<usize>,
+    focus_next: Cell<bool>,
+    history_navigating: Cell<bool>,
+    history_select: RefCell<Option<(String, String)>>,
+    pub keys: Keymap,
+    lang_panel: RefCell<Option<(String, Rc<dyn Panel>)>>,
+    location_timer: RefCell<Option<Timeout>>,
+    open: HostOpen,
+    panels: RefCell<Vec<Rc<dyn Panel>>>,
+    parent_request: RefCell<Option<Receiver<()>>>,
+    reloads: RefCell<HashMap<String, Receiver<()>>>,
+    pub root: El,
+    pub selections: RefCell<HashMap<String, String>>,
+    shown: RefCell<Vec<Shown>>,
+    pub start_focus: RefCell<Option<String>>,
+    status_ai: El,
+    status_panel: El,
+    pub theme: Rc<SpecTheme>,
+    workspace: RefCell<Option<Rc<HostWorkspace>>>,
+}
+
+pub struct HostWorkspace {
+    pub ai: Rc<Ai>,
+    pub client: Client,
+    pub dir: String,
+    pub lang: Rc<Lang>,
+    last_seq: Cell<Option<u64>>,
+    reconnect: RefCell<Option<Timeout>>,
+    socket: RefCell<Option<(WebSocket, Vec<EventListener>)>>,
+}
+
+struct Shown {
+    element: El,
+    from: f64,
+    leaving: bool,
+    panel: Rc<dyn Panel>,
+    to: f64,
+}
+
+pub fn host_workspace_new(keys: Keymap, client: Client, dir: String) -> Rc<HostWorkspace> {
+    return Rc::new(HostWorkspace {
+        ai: Ai::ai_new(keys, client.clone()),
+        lang: Lang::lang_new(client.clone()),
+        client: client,
+        dir: dir,
+        last_seq: Cell::new(None),
+        reconnect: RefCell::new(None),
+        socket: RefCell::new(None),
+    });
+}
+
+fn host_workspace_contains(workspace: &HostWorkspace, path: &str) -> bool {
+    return Path::new(path).starts_with(&workspace.dir);
+}
+
+pub fn host_workspace(host: &Host) -> Option<Rc<HostWorkspace>> {
+    return host.workspace.borrow().clone();
+}
+
+pub fn host_workspace_set(host: &Rc<Host>, workspace: Option<Rc<HostWorkspace>>) {
+    let same = match (&*host.workspace.borrow(), &workspace) {
+        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    if same {
+        return;
+    }
+    if let Some(old) = host.workspace.borrow_mut().take() {
+        *old.socket.borrow_mut() = None;
+        *old.reconnect.borrow_mut() = None;
+        *old.ai.changed.borrow_mut() = None;
+        *old.lang.changed.borrow_mut() = None;
+    }
+    host.status_ai.ref_clear();
+    let Some(workspace) = workspace else {
+        return;
+    };
+    *workspace.ai.changed.borrow_mut() = Some(Rc::new({
+        let host: Weak<Host> = Rc::downgrade(host);
+        move |_: AiStatus| {
+            let Some(host) = host.upgrade() else {
+                return;
+            };
+            let panels = host.panels.borrow().clone();
+            for panel in panels {
+                panel.panel_editable(host_editable(&host));
+            }
+        }
+    }));
+    *workspace.lang.changed.borrow_mut() = Some(Rc::new({
+        let host: Weak<Host> = Rc::downgrade(host);
+        move |path: &str| {
+            let Some(host) = host.upgrade() else {
+                return;
+            };
+            let Some(workspace) = host_workspace(&host) else {
+                return;
+            };
+            let errors = workspace.lang.lang_errors(path);
+            let panels = host.panels.borrow().clone();
+            for panel in panels {
+                panel.panel_lang_errors(path, &errors);
+            }
+            host_status_refresh(&host);
+        }
+    }));
+    workspace.ai.icon.ref_on("click", {
+        let host: Weak<Host> = Rc::downgrade(host);
+        move |_| {
+            let Some(host) = host.upgrade() else {
+                return;
+            };
+            host_ai_open(&host, host.focus.get());
+        }
+    });
+    host.status_ai.ref_push(workspace.ai.icon.clone());
+    workspace.ai.ai_load();
+    *host.workspace.borrow_mut() = Some(workspace.clone());
+    host_connect(host, &workspace);
+    return;
+}
+
+fn host_connect(host: &Rc<Host>, workspace: &Rc<HostWorkspace>) {
+    let location = window().location();
+    let scheme = if location.protocol().unwrap() == "https:" {
+        "wss"
+    } else {
+        "ws"
+    };
+    let socket =
+        WebSocket::new(
+            &format!("{}://{}{}", scheme, location.host().unwrap(), workspace.client.client_url(WS_PATH)),
+        ).unwrap();
+    let open = EventListener::new(&socket, "open", {
+        let workspace: Weak<HostWorkspace> = Rc::downgrade(workspace);
+        let socket = socket.clone();
+        move |_| {
+            let Some(workspace) = workspace.upgrade() else {
+                return;
+            };
+            socket
+                .send_with_str(&serde_json::to_string(&WsClient { since: workspace.last_seq.get() }).unwrap())
+                .unwrap();
+        }
+    });
+    let message = EventListener::new(&socket, "message", {
+        let host: Weak<Host> = Rc::downgrade(host);
+        let workspace: Weak<HostWorkspace> = Rc::downgrade(workspace);
+        move |e| {
+            let (Some(host), Some(workspace)) = (host.upgrade(), workspace.upgrade()) else {
+                return;
+            };
+            let e: &MessageEvent = e.dyn_ref().unwrap();
+            let data = e.data().as_string().unwrap();
+            let event = match serde_json::from_str::<WsServer>(&data).unwrap() {
+                WsServer::Gap => {
+                    workspace.ai.ai_load();
+                    let paths =
+                        host
+                            .panels
+                            .borrow()
+                            .iter()
+                            .map(|p| p.panel_path())
+                            .filter(|p| host_workspace_contains(&workspace, p))
+                            .collect::<Vec<_>>();
+                    for path in &paths {
+                        if Lang::lang_path_relevant(path) {
+                            workspace.lang.lang_load(path.clone());
+                        }
+                    }
+                    host.changed.borrow_mut().extend(paths);
+                    host_schedule_reload(&host);
+                    return;
+                },
+                WsServer::Event { seq, event } => {
+                    if workspace.last_seq.get().is_some_and(|last| seq <= last) {
+                        return;
+                    }
+                    workspace.last_seq.set(Some(seq));
+                    event
+                },
+            };
+            match event {
+                Event::FileChanged { path } => host_changed(&host, path),
+                Event::Ai { message } => workspace.ai.ai_message(message),
+                Event::AiStatus { status } => workspace.ai.ai_status(status),
+                Event::LangServer { server, announce } => workspace.lang.lang_announce(&server, announce),
+                Event::LangServerStatus { server, running } => {
+                    workspace.lang.lang_status(&server, running);
+                    host_status_refresh(&host);
+                },
+            }
+        }
+    });
+    let close = EventListener::new(&socket, "close", {
+        let host: Weak<Host> = Rc::downgrade(host);
+        let workspace: Weak<HostWorkspace> = Rc::downgrade(workspace);
+        move |_| {
+            let Some(workspace_strong) = workspace.upgrade() else {
+                return;
+            };
+            *workspace_strong.reconnect.borrow_mut() = Some(Timeout::new(1000, {
+                let host = host.clone();
+                let workspace = workspace.clone();
+                move || {
+                    let (Some(host), Some(workspace)) = (host.upgrade(), workspace.upgrade()) else {
+                        return;
+                    };
+                    if !host.workspace.borrow().as_ref().is_some_and(|w| Rc::ptr_eq(w, &workspace)) {
+                        return;
+                    }
+                    host_connect(&host, &workspace);
+                }
+            }));
+        }
+    });
+    *workspace.socket.borrow_mut() = Some((socket, vec![open, message, close]));
+    return;
+}
+
+pub fn host_changed(host: &Rc<Host>, path: String) {
+    host.changed.borrow_mut().push(path);
+    host_schedule_reload(host);
+    return;
+}
+
+fn host_editable(host: &Host) -> bool {
+    return host.workspace.borrow().as_ref().is_some_and(|w| w.ai.status.get() == AiStatus::Off);
+}
+
+fn host_animate(host: &Rc<Host>, now: f64) {
+    let progress = host_progress(host, now);
+    let mut shown = host.shown.borrow_mut();
+    for entry in shown.iter() {
+        _ =
+            entry
+                .element
+                .raw()
+                .dyn_into::<HtmlElement>()
+                .unwrap()
+                .style()
+                .set_property("left", &format!("{}px", (entry.from + (entry.to - entry.from) * progress).round()));
+    }
+    if progress < 1. {
+        *host.animation.borrow_mut() = Some(request_animation_frame({
+            let host: Weak<Host> = Rc::downgrade(host);
+            move |_| {
+                let Some(host) = host.upgrade() else {
+                    return;
+                };
+                host_animate(&host, js_sys::Date::now());
+            }
+        }));
+        return;
+    }
+    let mut i = 0;
+    while i < shown.len() {
+        if !shown[i].leaving {
+            shown[i].from = shown[i].to;
+            i += 1;
+            continue;
+        }
+        host.element.ref_splice(i, 1, vec![]);
+        shown.remove(i).panel.panel_detach();
+    }
+    return;
+}
+
+fn host_ai_open(host: &Rc<Host>, index: usize) {
+    let Some(workspace) = host_workspace(host) else {
+        return;
+    };
+    let ai: Rc<dyn Panel> = workspace.ai.clone();
+    if let Some(existing) = host_index(host, &ai) {
+        host_focus(host, existing);
+        return;
+    }
+    host_open_child(host, index, ai);
+    return;
+}
+
+pub fn host_open_child(host: &Rc<Host>, index: usize, child: Rc<dyn Panel>) {
+    *host.child_request.borrow_mut() = None;
+    let count = host.panels.borrow().len();
+    host_splice(host, index + 1, count - index - 1, vec![child]);
+    host_focus(host, index + 1);
+    return;
+}
+
+pub fn host_focus(host: &Rc<Host>, index: usize) {
+    if let Some(active) = document().active_element() {
+        _ = active.dyn_into::<HtmlElement>().map(|active| active.blur());
+    }
+    host.focus.set(index);
+    host.focus_next.set(false);
+    let count = host.panels.borrow().len();
+    host_splice(host, (index + 2).min(count), count.saturating_sub(index + 2), vec![]);
+    let (panel, child) = {
+        let panels = host.panels.borrow();
+        (panels[index].clone(), panels.get(index + 1).cloned())
+    };
+    if let Some(child) = child {
+        child.panel_focused(false);
+    }
+    panel.panel_focused(true);
+    host_show(host);
+    host_sync(host, index);
+    host_history_record(host);
+    host_status_refresh(host);
+    return;
+}
+
+fn host_jump(host: &Rc<Host>, path: String, location: Option<String>) {
+    *host.location_timer.borrow_mut() = None;
+    let panels = host.panels.borrow().clone();
+    let Some(index) = panels.iter().rposition(|p| {
+        let panel_path = p.panel_path();
+        return !panel_path.is_empty() && Path::new(&path).starts_with(&panel_path);
+    }) else {
+        return;
+    };
+    let panel = &panels[index];
+    if panel.panel_path() == path {
+        if let Some(location) = &location {
+            panel.panel_select(location);
+        }
+    } else {
+        let mut child = Path::new(&path);
+        {
+            let mut selections = host.selections.borrow_mut();
+            while let Some(parent) = child.parent().filter(|p| *p != Path::new(&panel.panel_path())) {
+                selections.insert(parent.to_string_lossy().into_owned(), child.to_string_lossy().into_owned());
+                child = parent;
+            }
+            if let Some(location) = &location {
+                selections.insert(path.clone(), location.clone());
+                *host.history_select.borrow_mut() = Some((path.clone(), location.clone()));
+            }
+        }
+        *host.start_focus.borrow_mut() = Some(path.clone());
+        panel.panel_select(&child.to_string_lossy());
+    }
+    host_focus(host, index);
+    return;
+}
+
+fn host_status_refresh(host: &Rc<Host>) {
+    host.status_panel.ref_clear();
+    let panel = host.panels.borrow().get(host.focus.get()).cloned();
+    let Some(panel) = panel else {
+        return;
+    };
+    let Some(workspace) = host_workspace(host) else {
+        return;
+    };
+    let path = panel.panel_path();
+    let Some(file) = workspace.lang.lang_file(&path) else {
+        return;
+    };
+    if !file.dirty.is_empty() {
+        host
+            .status_panel
+            .ref_push(
+                el("span")
+                    .classes(&["merman_status_icon", "merman_status_spin"])
+                    .attr("title", "Compiling")
+                    .text("\u{e863}"),
+            );
+    }
+    let errors = workspace.lang.lang_errors(&path).len();
+    let logs =
+        el("span")
+            .classes(&["merman_status_icon", "merman_status_badge_holder"])
+            .attr("title", "Compile logs and errors")
+            .text("\u{e0ee}");
+    if errors > 0 {
+        logs.ref_push(el("span").classes(&["merman_status_badge"]).text(&errors.to_string()));
+    }
+    logs.ref_modify_classes(&[("merman_status_off", !workspace.lang.lang_running())]);
+    logs.ref_on("click", {
+        let host: Weak<Host> = Rc::downgrade(host);
+        let path = path.clone();
+        move |_| {
+            let Some(host) = host.upgrade() else {
+                return;
+            };
+            let Some(workspace) = host_workspace(&host) else {
+                return;
+            };
+            if let Some((shown, panel)) = host.lang_panel.borrow().as_ref() {
+                if *shown == path {
+                    if let Some(existing) = host_index(&host, panel) {
+                        host_focus(&host, existing);
+                        return;
+                    }
+                }
+            }
+            let panel: Rc<dyn Panel> =
+                Rc::new(LangPanel::lang_new(host.keys.clone(), workspace.lang.clone(), path.clone()));
+            *host.lang_panel.borrow_mut() = Some((path.clone(), panel.clone()));
+            host_open_child(&host, host.focus.get(), panel);
+        }
+    });
+    host.status_panel.ref_push(logs);
+    if workspace.lang.lang_editor(&path).is_some() {
+        let button =
+            el("span").classes(&["merman_status_icon"]).attr("title", "Open the file's editor").text("\u{e87b}");
+        button.ref_on("click", {
+            let host: Weak<Host> = Rc::downgrade(host);
+            move |_| {
+                let Some(host) = host.upgrade() else {
+                    return;
+                };
+                host_editor_open(&host, host.focus.get());
+            }
+        });
+        host.status_panel.ref_push(button);
+    }
+    return;
+}
+
+fn host_editor_open(host: &Rc<Host>, index: usize) {
+    let Some(workspace) = host_workspace(host) else {
+        return;
+    };
+    let path = host.panels.borrow()[index].panel_path();
+    let Some(export) = workspace.lang.lang_editor(&path) else {
+        return;
+    };
+    let existing = host.editor_panel.borrow().clone();
+    if let Some((shown, panel)) = existing {
+        if shown == path {
+            if let Some(existing) = host_index(host, &panel) {
+                host_focus(host, existing);
+                return;
+            }
+        }
+    }
+    let panel: Rc<dyn Panel> =
+        Rc::new(
+            EditorPanel::editor_new(
+                host.keys.clone(),
+                workspace.lang.clone(),
+                path.clone(),
+                export.server,
+                export.source,
+                export.import_state,
+            ),
+        );
+    *host.editor_panel.borrow_mut() = Some((path, panel.clone()));
+    host_open_child(host, index, panel);
+    return;
+}
+
+pub fn host_panel_host(host: &Rc<Host>) -> PanelHost {
+    let host: Weak<Host> = Rc::downgrade(host);
+    return PanelHost(Rc::new(move |panel, result| {
+        let Some(host) = host.upgrade() else {
+            return;
+        };
+        let Some(index) = host_index(&host, &panel) else {
+            return;
+        };
+        host_result(&host, index, result);
+    }));
+}
+
+fn host_history_record(host: &Host) {
+    if host.history_navigating.get() || host.start_focus.borrow().is_some() {
+        return;
+    }
+    let Some(panel) = host.panels.borrow().get(host.focus.get()).cloned() else {
+        return;
+    };
+    let path = panel.panel_path();
+    if path.is_empty() {
+        return;
+    }
+    let location = panel.panel_cursor_reference().or_else(|| panel.panel_selection().map(|(_, p)| p));
+    let state = serde_json::to_string(&(path, location)).unwrap();
+    let history = window().history().unwrap();
+    let current = history.state().ok().and_then(|s| s.as_string());
+    if current.as_deref() == Some(state.as_str()) {
+        return;
+    }
+    if current.is_none() {
+        _ = history.replace_state(&JsValue::from_str(&state), "");
+    } else {
+        _ = history.push_state(&JsValue::from_str(&state), "");
+    }
+    return;
+}
+
+fn host_index(host: &Host, panel: &Rc<dyn Panel>) -> Option<usize> {
+    return host.panels.borrow().iter().position(|p| panel_same(p, panel));
+}
+
+pub async fn host_list(
+    host: &Host,
+    workspace: &HostWorkspace,
+    dir: String,
+    select: Option<String>,
+) -> Rc<dyn Panel> {
+    let keys = host.keys.clone();
+    let select = select.or_else(|| host.selections.borrow().get(&dir).cloned());
+    match workspace.client.client_send(ReqList { dir: dir.clone() }).await {
+        Ok(listing) => {
+            let select = select.or_else(|| listing.location.clone());
+            return Rc::new(FilesystemPanel::filesystem_new(keys, listing, select));
+        },
+        Err(e) => return Rc::new(ErrorPanel::error_new(dir, true, &e)),
+    }
+}
+
+fn host_location_touch(host: &Rc<Host>) {
+    *host.location_timer.borrow_mut() = Some(Timeout::new(1000, {
+        let host = host.clone();
+        move || {
+            *host.location_timer.borrow_mut() = None;
+            host_history_record(&host);
+            let panel = host.panels.borrow().get(host.focus.get()).cloned();
+            let Some(panel) = panel else {
+                return;
+            };
+            let Some(location) = panel.panel_cursor_reference() else {
+                return;
+            };
+            let path = panel.panel_path();
+            let Some(workspace) = host_workspace(&host).filter(|w| host_workspace_contains(w, &path)) else {
+                return;
+            };
+            wasm_bindgen_futures::spawn_local(async move {
+                _ = workspace.client.client_send(ReqLocationSet {
+                    path: path,
+                    location: location,
+                }).await;
+            });
+        }
+    }));
+    return;
+}
+
+pub fn host_code(
+    host: &Host,
+    path: String,
+    syntax: &str,
+    source: &str,
+    select: Option<String>,
+    edit: Option<CodeEdit>,
+) -> Rc<dyn Panel> {
+    let built = (|| -> Result<_, String> {
+        let spec: SpecSyntax =
+            serde_json::from_str(syntax).map_err(|e| format!("Error parsing syntax JSON: {}", e))?;
+        let syntax =
+            Rc::new(Syntax::syntax_resolve(spec, &host.theme).map_err(|e| format!("Syntax errors:\n{}", e))?);
+        let value: serde_json::Value =
+            source_parse(source).map_err(|e| format!("Error parsing source JSON: {}", e))?;
+        let document =
+            match_document(
+                &syntax,
+                &value,
+            ).map_err(|e| format!("Source doesn't match syntax:\n{}", e.mismatch_format()))?;
+        return Ok((syntax, document));
+    })();
+    match built {
+        Ok((syntax, document)) => {
+            return CodePanel::code_new(host.keys.clone(), path, syntax, document, select, edit);
+        },
+        Err(e) => return Rc::new(ErrorPanel::error_new(path, false, &e)),
+    }
+}
+
+pub async fn host_open(
+    host: &Rc<Host>,
+    workspace: &HostWorkspace,
+    path: String,
+    select: Option<String>,
+) -> Rc<dyn Panel> {
+    let opened = match workspace.client.client_send(ReqOpen { path: path.clone() }).await {
+        Ok(opened) => opened,
+        Err(e) => return Rc::new(ErrorPanel::error_new(path, false, &e)),
+    };
+    return host_code(host, path, &opened.syntax, &opened.source, select.or(opened.location), Some(CodeEdit {
+        client: workspace.client.clone(),
+        host: host_panel_host(host),
+        revision: opened.revision,
+    }));
+}
+
+fn host_progress(host: &Host, now: f64) -> f64 {
+    return ezing::quad_out(((now - host.animation_start.get()) / 250.).clamp(0., 1.));
+}
+
+pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
+    let action = match result {
+        PanelResult::Ignored => return false,
+        PanelResult::Used => return true,
+        PanelResult::Detail(child) => {
+            *host.child_request.borrow_mut() = None;
+            let count = host.panels.borrow().len();
+            host_splice(host, index + 1, count - index - 1, vec![child]);
+            return true;
+        },
+        PanelResult::Replace(replacement) => {
+            let focused = host.focus.get() == index;
+            host_splice(host, index, 1, vec![replacement.clone()]);
+            if focused {
+                if replacement.panel_focusable() || index == 0 {
+                    host_focus(host, index);
+                } else {
+                    host_focus(host, index - 1);
+                }
+            }
+            return true;
+        },
+        PanelResult::Selected => {
+            host_sync(host, index);
+            return true;
+        },
+        PanelResult::Open(child) => {
+            host_open_child(host, index, child);
+            return true;
+        },
+        PanelResult::Jump(path, location) => {
+            host_jump(host, path, location);
+            return true;
+        },
+        PanelResult::JumpRemote(server, source, select) => {
+            let Some(workspace) = host_workspace(host) else {
+                return true;
+            };
+            let request = spawn_rooted({
+                let host: Weak<Host> = Rc::downgrade(host);
+                let name = lang_source_key(&source).to_string();
+                async move {
+                    let response = workspace.client.client_send(ReqLangSourceRead {
+                        server: server,
+                        source: source,
+                    }).await;
+                    let Some(host) = host.upgrade() else {
+                        return;
+                    };
+                    let panel: Rc<dyn Panel> = match response {
+                        Ok(response) => match response.text {
+                            Some(text) => host_code(&host, name, &response.syntax, &text, select, None),
+                            None => Rc::new(
+                                ErrorPanel::error_new(name, false, "The language server has no text for this source"),
+                            ),
+                        },
+                        Err(e) => Rc::new(ErrorPanel::error_new(name, false, &e)),
+                    };
+                    if index >= host.panels.borrow().len() {
+                        return;
+                    }
+                    host_open_child(&host, index, panel);
+                }
+            });
+            *host.child_request.borrow_mut() = Some(request);
+            return true;
+        },
+        PanelResult::Unused(action) => action,
+    };
+    match action {
+        Action::Enter => {
+            let child = host.panels.borrow().get(index + 1).cloned();
+            match child {
+                Some(child) => {
+                    if child.panel_focusable() {
+                        host_focus(host, index + 1);
+                    }
+                },
+                None => host.focus_next.set(true),
+            }
+        },
+        Action::AiOpen => host_ai_open(host, index),
+        Action::EditorOpen => host_editor_open(host, index),
+        Action::AiOpenReference => {
+            let reference = host.panels.borrow()[index].panel_reference();
+            let Some(workspace) = host_workspace(host) else {
+                return true;
+            };
+            host_ai_open(host, index);
+            if let Some(reference) = reference {
+                let prefix = format!("{}/", workspace.dir);
+                workspace.ai.ai_append(&format!("{} ", reference.strip_prefix(&prefix).unwrap_or(&reference)));
+            }
+        },
+        Action::HistoryBack => _ = window().history().unwrap().back(),
+        Action::HistoryForward => _ = window().history().unwrap().forward(),
+        Action::Exit | Action::PanelExit => {
+            if index > 0 {
+                host_focus(host, index - 1);
+                return true;
+            }
+            let panel = host.panels.borrow()[0].clone();
+            let Some(parent) = panel.panel_parent() else {
+                return true;
+            };
+            let request = spawn_rooted({
+                let host: Weak<Host> = Rc::downgrade(host);
+                async move {
+                    let Some(host) = host.upgrade() else {
+                        return;
+                    };
+                    let parent = (host.open)(&host, true, parent, Some(panel.panel_path())).await;
+                    if host_index(&host, &panel) != Some(0) {
+                        return;
+                    }
+                    host_splice(&host, 0, 0, vec![parent]);
+                    host_focus(&host, 0);
+                }
+            });
+            *host.parent_request.borrow_mut() = Some(request);
+        },
+        _ => { },
+    }
+    return true;
+}
+
+fn host_schedule_reload(host: &Rc<Host>) {
+    let timer = Timeout::new(100, {
+        let host = host.clone();
+        move || {
+            *host.changed_timer.borrow_mut() = None;
+            let paths = std::mem::take(&mut *host.changed.borrow_mut());
+            let panels = host.panels.borrow().clone();
+            for panel in panels {
+                let Some(dir) = paths.iter().find_map(|p| match panel.panel_changed(p) {
+                    Some(PanelChange::Reload(dir)) => Some(dir),
+                    Some(PanelChange::Handled) | None => None,
+                }) else {
+                    continue;
+                };
+                let path = panel.panel_path();
+                let request = spawn_rooted({
+                    let host: Weak<Host> = Rc::downgrade(&host);
+                    let path = path.clone();
+                    async move {
+                        let Some(host) = host.upgrade() else {
+                            return;
+                        };
+                        let select = if dir {
+                            panel.panel_selection().map(|(_, p)| p)
+                        } else {
+                            panel.panel_cursor_reference()
+                        };
+                        let replacement = (host.open)(&host, dir, path, select).await;
+                        let Some(index) = host_index(&host, &panel) else {
+                            return;
+                        };
+                        let focused = host.focus.get() == index;
+                        host_splice(&host, index, 1, vec![replacement.clone()]);
+                        if !focused {
+                            return;
+                        }
+                        if replacement.panel_focusable() || index == 0 {
+                            host_focus(&host, index);
+                        } else {
+                            host_focus(&host, index - 1);
+                        }
+                    }
+                });
+                host.reloads.borrow_mut().insert(path, request);
+            }
+        }
+    });
+    *host.changed_timer.borrow_mut() = Some(timer);
+    return;
+}
+
+fn host_show(host: &Rc<Host>) {
+    let panels = host.panels.borrow();
+    let focus = host.focus.get();
+    let width = host.element.raw().client_width() as f64;
+    let mut wanted = vec![];
+    if focus < panels.len() {
+        let min_width = |i: usize| panels[i].panel_size() * 96. / 2.54;
+        let mut start = focus;
+        let mut end = focus + 1;
+        let mut used = min_width(focus);
+        while end < panels.len() && used + min_width(end) <= width {
+            used += min_width(end);
+            end += 1;
+        }
+        while start > 0 && used + min_width(start - 1) <= width {
+            start -= 1;
+            used += min_width(start);
+        }
+        let mut edge = 0.;
+        for i in start .. end {
+            let left = edge;
+            edge += min_width(i) * width / used;
+            wanted.push((i, left.round(), edge.round() - left.round()));
+        }
+    }
+    let progress = host_progress(host, js_sys::Date::now());
+    let mut shown = host.shown.borrow_mut();
+    for entry in shown.iter_mut() {
+        entry.from = entry.from + (entry.to - entry.from) * progress;
+        if wanted.iter().any(|(i, _, _)| panel_same(&panels[*i], &entry.panel)) {
+            continue;
+        }
+        entry.leaving = true;
+        let off_left = wanted.first().is_some_and(|(start, _, _)| {
+            return panels[..*start].iter().any(|p| panel_same(p, &entry.panel));
+        });
+        entry.to = if off_left {
+            -(entry.element.raw().client_width() as f64)
+        } else {
+            width
+        };
+    }
+    for (i, left, panel_width) in wanted {
+        let panel = &panels[i];
+        let entry = match shown.iter_mut().position(|e| panel_same(&e.panel, panel)) {
+            Some(existing) => &mut shown[existing],
+            None => {
+                let element = panel.panel_attach();
+                element.ref_own(
+                    |e| EventListener::new_with_options(
+                        &e.raw(),
+                        "mousedown",
+                        EventListenerOptions::enable_prevent_default(),
+                        {
+                            let host: Weak<Host> = Rc::downgrade(host);
+                            let panel = panel.clone();
+                            move |e| {
+                                let e: &MouseEvent = e.dyn_ref().unwrap();
+                                let Some(host) = host.upgrade() else {
+                                    return;
+                                };
+                                let Some(index) = host_index(&host, &panel) else {
+                                    return;
+                                };
+                                if e.button() == 0 && panel.panel_focusable() {
+                                    host_focus(&host, index);
+                                }
+                                if host_result(&host, index, panel.panel_mouse(e)) {
+                                    e.prevent_default();
+                                }
+                                host_location_touch(&host);
+                            }
+                        },
+                    ),
+                );
+                host.element.ref_push(element.clone());
+                shown.push(Shown {
+                    element: element,
+                    from: if i < focus {
+                        -panel_width
+                    } else {
+                        width
+                    },
+                    leaving: false,
+                    panel: panel.clone(),
+                    to: 0.,
+                });
+                shown.last_mut().unwrap()
+            },
+        };
+        entry.leaving = false;
+        entry.to = left;
+        let style = entry.element.raw().dyn_into::<HtmlElement>().unwrap().style();
+        _ = style.set_property("width", &format!("{}px", panel_width));
+        _ = style.set_property("left", &format!("{}px", entry.from.round()));
+        entry.element.ref_modify_classes(&[("merman_panel_focus", i == focus)]);
+    }
+    drop(shown);
+    drop(panels);
+    host.animation_start.set(js_sys::Date::now());
+    host_animate(host, js_sys::Date::now());
+    return;
+}
+
+pub fn host_splice(host: &Rc<Host>, offset: usize, remove: usize, add: Vec<Rc<dyn Panel>>) {
+    let focus = host.focus.get();
+    if focus >= offset + remove {
+        host.focus.set(focus - remove + add.len());
+    }
+    let workspace = host_workspace(host);
+    for panel in &add {
+        panel.panel_editable(host_editable(host));
+        let Some(workspace) = &workspace else {
+            continue;
+        };
+        let path = panel.panel_path();
+        if !host_workspace_contains(workspace, &path) || !Lang::lang_path_relevant(&path) {
+            continue;
+        }
+        panel.panel_lang_errors(&path, &workspace.lang.lang_errors(&path));
+        workspace.lang.lang_load(path);
+    }
+    host.panels.borrow_mut().splice(offset .. offset + remove, add);
+    host_show(host);
+    return;
+}
+
+fn host_sync(host: &Rc<Host>, index: usize) {
+    let panel = host.panels.borrow()[index].clone();
+    let count = host.panels.borrow().len();
+    let Some((dir, path)) = panel.panel_selection() else {
+        host_splice(host, index + 1, count - index - 1, vec![]);
+        return;
+    };
+    *host.child_request.borrow_mut() = None;
+    let current = host.panels.borrow().get(index + 1).map(|p| p.panel_path());
+    if current.as_deref() == Some(path.as_str()) {
+        return;
+    }
+    host_splice(host, index + 1, count - index - 1, vec![]);
+    host.selections.borrow_mut().insert(panel.panel_path(), path.clone());
+    if let Some(workspace) = host_workspace(host).filter(|w| host_workspace_contains(w, &panel.panel_path())) {
+        wasm_bindgen_futures::spawn_local({
+            let request = ReqLocationSet {
+                path: panel.panel_path(),
+                location: path.clone(),
+            };
+            async move {
+                _ = workspace.client.client_send(request).await;
+            }
+        });
+    }
+    let select =
+        host.history_select.borrow_mut().take_if(|(file, _)| *file == path).map(|(_, location)| location);
+    let request = spawn_rooted({
+        let host: Weak<Host> = Rc::downgrade(host);
+        async move {
+            let Some(host_strong) = host.upgrade() else {
+                return;
+            };
+            let child = (host_strong.open)(&host_strong, dir, path, select).await;
+            drop(host_strong);
+            let Some(host) = host.upgrade() else {
+                return;
+            };
+            let Some(index) = host_index(&host, &panel) else {
+                return;
+            };
+            let child_path = child.panel_path();
+            let start =
+                host.start_focus.borrow().as_ref().is_some_and(|file| Path::new(file).starts_with(&child_path));
+            if host.start_focus.borrow().as_deref() == Some(child_path.as_str()) {
+                *host.start_focus.borrow_mut() = None;
+            }
+            let jump = start || (host.focus.get() == index && host.focus_next.get() && child.panel_focusable());
+            let count = host.panels.borrow().len();
+            host_splice(&host, index + 1, count - index - 1, vec![child]);
+            if jump {
+                host_focus(&host, index + 1);
+            }
+        }
+    });
+    *host.child_request.borrow_mut() = Some(request);
+    return;
+}
+
+fn panel_same(a: &Rc<dyn Panel>, b: &Rc<dyn Panel>) -> bool {
+    return std::ptr::addr_eq(Rc::as_ptr(a), Rc::as_ptr(b));
+}
+
+pub fn host_new(keys: Keymap, theme: SpecTheme, open: HostOpen) -> Rc<Host> {
+    let back =
+        el("span").classes(&["merman_status_icon", "merman_status_back"]).attr("title", "Back").text("\u{e5c4}");
+    let status_ai = el("span");
+    let status_panel = el("div").classes(&["merman_status_panel"]);
+    let element = el("div").classes(&["merman_panels"]);
+    let host = Rc::new(Host {
+        animation: RefCell::new(None),
+        animation_start: Cell::new(0.),
+        changed: RefCell::new(vec![]),
+        changed_timer: RefCell::new(None),
+        child_request: RefCell::new(None),
+        editor_panel: RefCell::new(None),
+        element: element.clone(),
+        focus: Cell::new(0),
+        focus_next: Cell::new(false),
+        history_navigating: Cell::new(false),
+        history_select: RefCell::new(None),
+        keys: keys,
+        lang_panel: RefCell::new(None),
+        location_timer: RefCell::new(None),
+        open: open,
+        panels: RefCell::new(vec![]),
+        parent_request: RefCell::new(None),
+        reloads: RefCell::new(HashMap::new()),
+        root: el("div")
+            .classes(&["merman_root"])
+            .push(
+                el("div")
+                    .classes(&["merman_status"])
+                    .push(back.clone())
+                    .push(status_ai.clone())
+                    .push(status_panel.clone()),
+            )
+            .push(element.clone()),
+        selections: RefCell::new(HashMap::new()),
+        shown: RefCell::new(vec![]),
+        start_focus: RefCell::new(None),
+        status_ai: status_ai,
+        status_panel: status_panel,
+        theme: Rc::new(theme),
+        workspace: RefCell::new(None),
+    });
+    host
+        .element
+        .ref_own(
+            |_| EventListener::new_with_options(
+                &document(),
+                "keydown",
+                EventListenerOptions::enable_prevent_default(),
+                {
+                    let host: Weak<Host> = Rc::downgrade(&host);
+                    move |e| {
+                        let Some(host) = host.upgrade() else {
+                            return;
+                        };
+                        let e: &KeyboardEvent = e.dyn_ref().unwrap();
+                        let index = host.focus.get();
+                        let panel = host.panels.borrow().get(index).cloned();
+                        let Some(panel) = panel else {
+                            return;
+                        };
+                        if host_result(&host, index, panel.panel_key(e)) {
+                            e.prevent_default();
+                            host_location_touch(&host);
+                        }
+                    }
+                },
+            ),
+        );
+    back.ref_on("click", {
+        let host: Weak<Host> = Rc::downgrade(&host);
+        move |_| {
+            let Some(host) = host.upgrade() else {
+                return;
+            };
+            host_result(&host, host.focus.get(), PanelResult::Unused(Action::PanelExit));
+        }
+    });
+    host.element.ref_own(|_| EventListener::new(&window(), "popstate", {
+        let host: Weak<Host> = Rc::downgrade(&host);
+        move |e| {
+            let Some(host) = host.upgrade() else {
+                return;
+            };
+            let e: &PopStateEvent = e.dyn_ref().unwrap();
+            let Some(state) = e.state().as_string() else {
+                return;
+            };
+            let Ok((path, location)) = serde_json::from_str::<(String, Option<String>)>(&state) else {
+                return;
+            };
+            host.history_navigating.set(true);
+            host_jump(&host, path, location);
+            host.history_navigating.set(false);
+        }
+    }));
+    if js_sys::Reflect::get(&window(), &JsValue::from_str("mermanWebview")).ok().and_then(|v| v.as_bool()) ==
+        Some(true) {
+        host
+            .element
+            .ref_own(
+                |_| EventListener::new_with_options(
+                    &document(),
+                    "mouseup",
+                    EventListenerOptions::enable_prevent_default(),
+                    {
+                        let host: Weak<Host> = Rc::downgrade(&host);
+                        move |e| {
+                            let Some(host) = host.upgrade() else {
+                                return;
+                            };
+                            let e: &MouseEvent = e.dyn_ref().unwrap();
+                            let action = match e.button() {
+                                3 => Action::HistoryBack,
+                                4 => Action::HistoryForward,
+                                _ => return,
+                            };
+                            e.prevent_default();
+                            host_result(&host, host.focus.get(), PanelResult::Unused(action));
+                        }
+                    },
+                ),
+            );
+    }
+    host.element.ref_on_resize({
+        let host: Weak<Host> = Rc::downgrade(&host);
+        move |_, _, _| {
+            let Some(host) = host.upgrade() else {
+                return;
+            };
+            host_show(&host);
+        }
+    });
+    return host;
+}
+
+pub fn host_start(host: &Rc<Host>, root: Rc<dyn Panel>) {
+    host_splice(host, 0, 0, vec![root]);
+    host_focus(host, 0);
+    return;
+}

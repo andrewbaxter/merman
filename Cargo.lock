@@ -2696,12 +2696,8 @@ name = "merman"
 version = "0.1.0"
 dependencies = [
  "aargvark",
- "base64",
  "directories",
- "foyer",
- "futures",
  "glove",
- "good-ormning",
  "http",
  "http-body-util",
  "htwrap",
@@ -2712,18 +2708,13 @@ dependencies = [
  "merman_api",
  "merman_core",
  "merman_langserver",
- "notify",
- "notify-rust",
+ "merman_server",
  "open",
  "regex",
- "rusqlite",
- "serde",
  "serde_json",
  "tao",
  "tokio",
- "uuid",
  "wry",
- "zstd",
 ]
 
 [[package]]
@@ -2758,6 +2749,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "merman_server"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "directories",
+ "foyer",
+ "futures",
+ "glove",
+ "good-ormning",
+ "http",
+ "http-body-util",
+ "htwrap",
+ "hyper",
+ "hyper-tungstenite",
+ "loga 0.5.5",
+ "merman_api",
+ "merman_core",
+ "merman_langserver",
+ "notify",
+ "notify-rust",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+ "zstd",
+]
+
+[[package]]
 name = "merman_web"
 version = "0.1.0"
 dependencies = [
@@ -2776,6 +2796,7 @@ dependencies = [
  "merman_langserver",
  "pulldown-cmark",
  "rooting",
+ "serde",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",

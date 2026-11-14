@@ -40,7 +40,6 @@ pub struct LangPanel(Rc<RefCell<State>>);
 impl LangPanel {
     pub fn lang_new(keys: Keymap, lang: Rc<Lang>, path: String) -> LangPanel {
         let mut state = State {
-            focused: false,
             lang: lang,
             list: List::list_new(keys, "merman_panel_lang", "No compiles yet", vec![], None),
             path: path,
@@ -77,7 +76,6 @@ impl Panel for LangPanel {
 
     fn panel_focused(&self, focused: bool) {
         let mut s = self.0.borrow_mut();
-        s.focused = focused;
         s.list.list_focused(focused);
         return;
     }
@@ -232,7 +230,6 @@ fn lang_target(server: &str, location: &Location) -> Target {
 }
 
 struct State {
-    focused: bool,
     lang: Rc<Lang>,
     list: List,
     path: String,

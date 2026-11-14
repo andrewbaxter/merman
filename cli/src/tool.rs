@@ -9,7 +9,7 @@ use {
     },
     merman_api::api::ReqTrait,
     merman_core::spec::SpecCompression,
-    merman::{
+    merman_server::{
         compress::{
             encode_document,
             format_document,
@@ -69,11 +69,8 @@ enum Command {
     Find(Find),
     Set(Set),
     Delete(Delete),
-    Compile(Compile),
+    Compile,
 }
-
-#[derive(Aargvark)]
-struct Compile {}
 
 #[derive(Aargvark)]
 struct Get {
@@ -115,7 +112,10 @@ fn load(file: &Path) -> Result<Loaded, loga::Error> {
     let cwd = std::env::current_dir().context("Error getting the working directory")?;
     let file = std::fs::canonicalize(file).context_with("Error resolving file", ea!(file = file.display()))?;
     let dir = file.parent().unwrap_or(&cwd).to_path_buf();
-    let config = config::config_load(&dir, &cwd)?;
+    let config = match std::env::var_os("MERMAN_CONFIG") {
+        Some(path) => config::config_load_file(Path::new(&path))?,
+        None => config::config_load(&dir, &cwd)?,
+    };
     let loaded = load_document(&config, &file)?;
     return Ok(Loaded {
         compression: loaded.compression,
@@ -501,7 +501,7 @@ fn main() {
                 }
                 return write(&loaded, &root, &path, Some((0, 0)));
             },
-            Command::Compile(_) => {
+            Command::Compile => {
                 let api_url =
                     std::env::var(
                         "MERMAN_API_URL",

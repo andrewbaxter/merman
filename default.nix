@@ -55,13 +55,16 @@ let
     cp -r ${./api} $out/api
     cp -r ${./langserver} $out/langserver
     cp -r ${./web} $out/web
+    mkdir -p $out/server/static
+    cp -r ${./server/src} $out/server/src
+    cp ${./server/Cargo.toml} $out/server/Cargo.toml
+    cp ${./server/build.rs} $out/server/build.rs
+    cp ${./server/static/merman.css} $out/server/static/merman.css
+    cp ${./server/static/MaterialSymbolsOutlined-Light.woff2} $out/server/static/MaterialSymbolsOutlined-Light.woff2
     cp -r ${./cli/src} $out/cli/src
     cp ${./cli/Cargo.toml} $out/cli/Cargo.toml
-    cp ${./cli/build.rs} $out/cli/build.rs
     cp ${./cli/static/demo.html} $out/cli/static/demo.html
     cp ${./cli/static/ide.html} $out/cli/static/ide.html
-    cp ${./cli/static/merman.css} $out/cli/static/merman.css
-    cp ${./cli/static/MaterialSymbolsOutlined-Light.woff2} $out/cli/static/MaterialSymbolsOutlined-Light.woff2
     cp -r ${./syntaxes} $out/syntaxes
   '';
 
@@ -95,7 +98,7 @@ let
   stagedSourcesWithWeb = pkgs.runCommand "merman-sources-with-web" { } ''
     cp -r ${stagedSources} $out
     chmod -R u+w $out
-    cp ${web}/merman_web.js ${web}/merman_web_bg.wasm $out/cli/static/
+    cp ${web}/merman_web.js ${web}/merman_web_bg.wasm $out/server/static/
   '';
 
   # The webview window (wry/tao) needs gtk and webkitgtk.
@@ -143,4 +146,15 @@ let
     }
   );
 in
-cli
+# `nix-shell default.nix` (the lint and dev shell) only needs the libraries the crates link, not a build of them.
+if pkgs.lib.inNixShell then
+  pkgs.mkShell {
+    nativeBuildInputs = cliNativeBuildInputs ++ [
+      pkgs.lld
+      pkgs.wasm-bindgen-cli_0_2_121
+      pkgs.git
+    ];
+    buildInputs = cliBuildInputs;
+  }
+else
+  cli

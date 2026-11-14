@@ -1,4 +1,4 @@
 /target
 /result
-/cli/static/merman_web.js
-/cli/static/merman_web_bg.wasm
+/server/static/merman_web.js
+/server/static/merman_web_bg.wasm

@@ -1,5 +1,5 @@
 use {
-    merman::compress::{
+    crate::compress::{
         encode_document,
         format_document,
         read_document,
@@ -347,6 +347,22 @@ impl History {
         ).map_err(|e| loga::err(e.to_string()))?;
         return Ok(());
     }
+}
+
+pub fn history_open(path: &Path) -> Result<Arc<History>, loga::Error> {
+    std::fs::create_dir_all(
+        path.parent().unwrap(),
+    ).context_with("Error creating the undo history directory", ea!(path = path.display()))?;
+    let db =
+        rusqlite::Connection::open(
+            path,
+        ).context_with("Error opening the undo history database", ea!(path = path.display()))?;
+    let db = dbm::migrate(db, None).map_err(|e| loga::err_with(e.to_string(), ea!(path = path.display())))?;
+    return Ok(Arc::new(History {
+        db: Mutex::new(db),
+        docs: Mutex::new(HashMap::new()),
+        files: Mutex::new(HashMap::new()),
+    }));
 }
 
 pub fn history_level_push(

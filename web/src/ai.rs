@@ -1,6 +1,6 @@
 use {
     crate::{
-        client::client_send,
+        client::Client,
         panels::{
             Panel,
             PanelChange,
@@ -73,6 +73,7 @@ use {
 pub struct Ai {
     attach_frame: RefCell<Option<AnimationFrame>>,
     pub changed: RefCell<Option<Rc<dyn Fn(AiStatus)>>>,
+    pub client: Client,
     element: El,
     focused: Cell<bool>,
     history: Cell<bool>,
@@ -102,7 +103,7 @@ impl Ai {
         wasm_bindgen_futures::spawn_local({
             let ai = self.clone();
             async move {
-                if let Err(e) = client_send(ReqAiClear {}).await {
+                if let Err(e) = ai.client.client_send(ReqAiClear {}).await {
                     ai.ai_message(AiMessage {
                         role: AiRole::System,
                         text: e,
@@ -133,7 +134,7 @@ impl Ai {
         wasm_bindgen_futures::spawn_local({
             let ai = self.clone();
             async move {
-                match client_send(ReqAiHistory {}).await {
+                match ai.client.client_send(ReqAiHistory {}).await {
                     Ok(RespAiHistory { status, messages }) => {
                         *ai.messages.borrow_mut() = messages;
                         ai.open.borrow_mut().clear();
@@ -157,7 +158,7 @@ impl Ai {
         return;
     }
 
-    pub fn ai_new(keys: Keymap) -> Rc<Ai> {
+    pub fn ai_new(keys: Keymap, client: Client) -> Rc<Ai> {
         let icon = el("span").classes(&["merman_status_icon"]);
         let toolbar =
             toolbar_new(
@@ -176,6 +177,7 @@ impl Ai {
         let ai = Rc::new_cyclic(|this| Ai {
             attach_frame: RefCell::new(None),
             changed: RefCell::new(None),
+            client: client,
             element: element,
             focused: Cell::new(false),
             start: Cell::new(0),
@@ -362,7 +364,7 @@ impl Ai {
         wasm_bindgen_futures::spawn_local({
             let ai = self.clone();
             async move {
-                if let Err(e) = client_send(ReqAiSend { text: text }).await {
+                if let Err(e) = ai.client.client_send(ReqAiSend { text: text }).await {
                     ai.ai_message(AiMessage {
                         role: AiRole::System,
                         text: e,
@@ -375,7 +377,9 @@ impl Ai {
     }
 
     fn ai_sessions(&self) -> PanelResult {
-        return PanelResult::Open(Rc::new(SessionsPanel::sessions_new(self.keys.clone(), self.this.clone())));
+        return PanelResult::Open(
+            Rc::new(SessionsPanel::sessions_new(self.keys.clone(), self.client.clone(), self.this.clone())),
+        );
     }
 
     pub fn ai_status(&self, status: AiStatus) {
