@@ -233,6 +233,7 @@ fn code_pump(state: &Rc<RefCell<State>>) {
         match request {
             Request::Edit(batch) => {
                 let result = client.client_send(ReqEdit {
+                    client: client.id.to_string(),
                     path: path,
                     revision: revision,
                     new_level: batch.new_level,
@@ -258,11 +259,13 @@ fn code_pump(state: &Rc<RefCell<State>>) {
             Request::Step(redo) => {
                 let result = if redo {
                     client.client_send(ReqRedo {
+                        client: client.id.to_string(),
                         path: path,
                         revision: revision,
                     }).await.map(|r| (r.revision, r.step))
                 } else {
                     client.client_send(ReqUndo {
+                        client: client.id.to_string(),
                         path: path,
                         revision: revision,
                     }).await.map(|r| (r.revision, r.step))
@@ -403,7 +406,10 @@ fn code_pump(state: &Rc<RefCell<State>>) {
                 code_pumped(&state);
             },
             Request::Flush => {
-                _ = client.client_send(ReqFlush { path: path }).await;
+                _ = client.client_send(ReqFlush {
+                    client: client.id.to_string(),
+                    path: path,
+                }).await;
                 let Some(state) = weak.upgrade() else {
                     return;
                 };

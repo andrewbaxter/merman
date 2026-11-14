@@ -21,6 +21,7 @@ pub mod matcher;
 pub mod patch;
 pub mod pattern;
 pub mod measure;
+pub mod merge;
 pub mod reference;
 pub mod serialize;
 pub mod spec;

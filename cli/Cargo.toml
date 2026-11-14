@@ -7,17 +7,11 @@ version.workspace = true
 name = "merman"
 path = "src/main.rs"
 
-[[bin]]
-name = "merman-tool"
-path = "src/tool.rs"
-
 [dependencies]
 merman_core = { path = "../core" }
 merman_api = { path = "../api" }
-merman_langserver = { path = "../langserver" }
 merman_server = { path = "../server" }
 aargvark = "0.12"
-glove = "0.5"
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order", "unbounded_depth"] }
 htwrap = "0.15"
 http = "1"
@@ -31,4 +25,3 @@ wry = "0.57"
 hyper-tungstenite = "0.17"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
-regex = "1"

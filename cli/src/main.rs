@@ -154,9 +154,14 @@ fn main() {
                 .block_on(tokio::net::TcpListener::bind(("127.0.0.1", args.port.unwrap_or(0))))
                 .context("Error binding port")?;
         let url = format!("http://{}/", listener.local_addr().context("Error getting listen address")?);
-        let history = history::history_open(&base_dirs.data_local_dir().join("merman").join("history.sqlite"))?;
+        let history =
+            history::history_open(
+                &base_dirs.data_local_dir().join("merman").join("history.sqlite"),
+                Box::new(|_| { }),
+            )?;
         let workspace = rt.block_on(async {
             return workspace_new(WorkspaceArgs {
+                ai_sandbox: merman_server::ai::AiSandbox::ai_sandbox_host(),
                 ai_logs: base_dirs.data_local_dir().join("merman").join("ai").join(&dir_escaped),
                 api_url: url.clone(),
                 config: Arc::new(config),

@@ -76,7 +76,7 @@ pub fn start_ide() {
             });
         });
         let host = host_new(keys.clone(), theme, open);
-        host_workspace_set(&host, Some(host_workspace_new(keys, client, start.dir.clone())));
+        host_workspace_set(&host, Some(host_workspace_new(keys, client, start.dir.clone(), start.locks)));
         *host.start_focus.borrow_mut() = start.file.clone();
         if let Some(file) = &start.file {
             let mut selections = host.selections.borrow_mut();

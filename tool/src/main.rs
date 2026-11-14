@@ -8,14 +8,19 @@ use {
         ea,
     },
     merman_api::api::ReqTrait,
-    merman_core::spec::SpecCompression,
+    merman_core::spec::{
+        SpecCompression,
+        SpecSyntax,
+    },
     merman_server::{
         compress::{
             encode_document,
             format_document,
+            read_document,
         },
         config,
         load_document,
+        syntax_load,
     },
     merman_core::{
         back::{
@@ -24,6 +29,7 @@ use {
         },
         cursor::Located,
         document::Document,
+        merge::merge_documents,
         matcher::{
             match_document,
             source_parse,
@@ -70,6 +76,8 @@ enum Command {
     Set(Set),
     Delete(Delete),
     Compile,
+    Show(Show),
+    Merge(Merge),
 }
 
 #[derive(Aargvark)]
@@ -101,6 +109,19 @@ struct Delete {
     reference: String,
 }
 
+#[derive(Aargvark)]
+struct Show {
+    file: PathBuf,
+}
+
+#[derive(Aargvark)]
+struct Merge {
+    base: PathBuf,
+    ours: PathBuf,
+    theirs: PathBuf,
+    path: PathBuf,
+}
+
 struct Loaded {
     compression: SpecCompression,
     document: Document,
@@ -108,14 +129,19 @@ struct Loaded {
     syntax: Syntax,
 }
 
-fn load(file: &Path) -> Result<Loaded, loga::Error> {
+fn config_near(file: &Path) -> Result<config::Config, loga::Error> {
     let cwd = std::env::current_dir().context("Error getting the working directory")?;
-    let file = std::fs::canonicalize(file).context_with("Error resolving file", ea!(file = file.display()))?;
+    let file = cwd.join(file);
     let dir = file.parent().unwrap_or(&cwd).to_path_buf();
-    let config = match std::env::var_os("MERMAN_CONFIG") {
-        Some(path) => config::config_load_file(Path::new(&path))?,
-        None => config::config_load(&dir, &cwd)?,
-    };
+    match std::env::var_os("MERMAN_CONFIG") {
+        Some(path) => return config::config_load_file(Path::new(&path)),
+        None => return config::config_load(&dir, &cwd),
+    }
+}
+
+fn load(file: &Path) -> Result<Loaded, loga::Error> {
+    let file = std::fs::canonicalize(file).context_with("Error resolving file", ea!(file = file.display()))?;
+    let config = config_near(&file)?;
     let loaded = load_document(&config, &file)?;
     return Ok(Loaded {
         compression: loaded.compression,
@@ -524,7 +550,13 @@ fn main() {
                         limits,
                         &mut conn,
                         &url,
-                        &Default::default(),
+                        &std::env::var("MERMAN_API_TOKEN")
+                            .map(
+                                |token| [("Authorization".to_string(), format!("Bearer {}", token))]
+                                    .into_iter()
+                                    .collect(),
+                            )
+                            .unwrap_or_default(),
                         merman_api::ReqLangFlush {}.to_enum(),
                     ).await;
                 })?;
@@ -577,6 +609,85 @@ fn main() {
                     std::process::exit(1);
                 }
                 return Ok(());
+            },
+            Command::Show(show) => {
+                let config = config_near(&show.file)?;
+                let (_, compression) = syntax_load(&config, &show.file)?;
+                let text = read_document(&show.file, compression)?;
+                let value = source_parse(&text).context_with("Error parsing file", ea!(file = show.file.display()))?;
+                println!("{}", serde_json::to_string_pretty(&value).unwrap());
+                return Ok(());
+            },
+            Command::Merge(merge) => {
+                let config = config_near(&merge.path)?;
+                let (syntax_text, compression) = syntax_load(&config, &merge.path)?;
+                let syntax =
+                    match Syntax::syntax_resolve(
+                        serde_json::from_str::<SpecSyntax>(&syntax_text).unwrap(),
+                        &config.theme,
+                    ) {
+                        Ok(s) => s,
+                        Err(errors) => {
+                            return Err(
+                                loga::agg_err_with(
+                                    "Errors in syntax",
+                                    errors.0.into_iter().map(|e| loga::err(e.to_string())).collect(),
+                                    ea!(path = merge.path.display()),
+                                ),
+                            );
+                        },
+                    };
+                let parse = |file: &Path| -> Result<Value, loga::Error> {
+                    let text = read_document(file, compression)?;
+                    return source_parse(
+                        &text,
+                    ).context_with(
+                        "Error parsing merge input",
+                        ea!(file = file.display(), path = merge.path.display()),
+                    );
+                };
+                let base = parse(&merge.base)?;
+                let ours = parse(&merge.ours)?;
+                let theirs = parse(&merge.theirs)?;
+                let conflicts = match merge_documents(&base, &ours, &theirs) {
+                    Ok(merged) => match match_document(&syntax, &merged) {
+                        Ok(_) => {
+                            let bytes = encode_document(&format_document(&merged), compression)?;
+                            std::fs::write(
+                                &merge.ours,
+                                bytes,
+                            ).context_with("Error writing the merged file", ea!(path = merge.ours.display()))?;
+                            return Ok(());
+                        },
+                        Err(e) => vec![serde_json::json!({
+                            "id": null,
+                            "base": base,
+                            "ours": ours,
+                            "theirs": theirs,
+                            "merged": merged,
+                            "mismatch": e.mismatch_format()
+                        })],
+                    },
+                    Err(conflicts) => conflicts.into_iter().map(|c| serde_json::json!({
+                        "id": c.id,
+                        "base": c.base,
+                        "ours": c.ours,
+                        "theirs": c.theirs
+                    })).collect(),
+                };
+                let mut conflict_path = merge.path.clone().into_os_string();
+                conflict_path.push(".merman-conflict.json");
+                let conflict_path = PathBuf::from(conflict_path);
+                std::fs::write(&conflict_path, serde_json::to_string_pretty(&serde_json::json!({
+                    "conflicts": conflicts
+                })).unwrap()).context_with("Error writing the conflict file", ea!(path = conflict_path.display()))?;
+                eprintln!(
+                    "{} merge conflicts in {}, details in {}",
+                    conflicts.len(),
+                    merge.path.display(),
+                    conflict_path.display()
+                );
+                std::process::exit(1);
             },
         }
     })() {

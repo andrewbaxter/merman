@@ -336,6 +336,7 @@ impl Panel for EditorPanel {
             action => return PanelResult::Unused(action),
         };
         let Some(request) = state.doc.borrow().as_ref().map(|doc| ReqDocStep {
+            client: state.lang.client.id.to_string(),
             editor: doc.editor.clone(),
             path: doc.path.clone(),
             redo: redo,
@@ -388,6 +389,7 @@ impl Panel for EditorPanel {
                     return;
                 };
                 let Some(request) = state.doc.borrow().as_ref().map(|doc| ReqDocWrite {
+                    client: state.lang.client.id.to_string(),
                     contents_base64: base64::engine::general_purpose::STANDARD.encode(contents),
                     path: doc.path.clone(),
                     revision: doc.revision,
@@ -489,6 +491,7 @@ impl Panel for EditorPanel {
                     let state: Weak<State> = Rc::downgrade(&state);
                     async move {
                         let result = client.client_send(ReqFileWrite {
+                            client: client.id.to_string(),
                             bytes_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
                             path: path,
                         }).await;
@@ -571,6 +574,7 @@ impl Panel for EditorPanel {
                     return;
                 };
                 let Some(request) = state.doc.borrow().as_ref().map(|doc| ReqDocEdit {
+                    client: state.lang.client.id.to_string(),
                     contents_base64: base64::engine::general_purpose::STANDARD.encode(contents),
                     editor: doc.editor.clone(),
                     level_base64: base64::engine::general_purpose::STANDARD.encode(level),

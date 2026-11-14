@@ -7,6 +7,7 @@ use {
         },
     },
     loga::{
+        ErrContext,
         ResultContext,
         ea,
     },
@@ -52,6 +53,36 @@ use {
     },
 };
 
+pub struct AiCredential {
+    pub revoke: Box<dyn FnOnce() + Send>,
+    pub token: String,
+}
+
+pub struct AiSandbox {
+    pub credential: Option<Box<dyn Fn() -> Result<AiCredential, loga::Error> + Send + Sync>>,
+    pub env: Vec<(String, String)>,
+    pub notify: bool,
+    pub prompt: String,
+    pub roots: Vec<PathBuf>,
+    pub writable: Vec<PathBuf>,
+}
+
+impl AiSandbox {
+    pub fn ai_sandbox_host() -> AiSandbox {
+        return AiSandbox {
+            credential: None,
+            env: vec![],
+            notify: true,
+            prompt: String::new(),
+            roots: ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt", "/run/current-system"]
+                .into_iter()
+                .map(PathBuf::from)
+                .collect(),
+            writable: vec![],
+        };
+    }
+}
+
 pub struct Ai {
     pub api_url: String,
     pub configs: Vec<PathBuf>,
@@ -59,6 +90,7 @@ pub struct Ai {
     pub events: Arc<Events>,
     pub langservers: Arc<LangServers>,
     pub logs: PathBuf,
+    pub sandbox: AiSandbox,
     pub state: Mutex<AiState>,
 }
 
@@ -84,6 +116,9 @@ pub fn ai_message(log: &Path, events: &Events, role: AiRole, text: String) -> Re
 }
 
 pub fn ai_notify(ai: &Arc<Ai>, status: AiStatus, summary: &str, body: String) {
+    if !ai.sandbox.notify {
+        return;
+    }
     let mut notification = Notification::new();
     notification
         .appname("merman")
@@ -157,8 +192,8 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
         }).arg(path).arg(path);
         bound.push(path.to_path_buf());
     };
-    for root in ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt", "/run/current-system"] {
-        bind(&mut cmd, Path::new(root), false);
+    for root in &ai.sandbox.roots {
+        bind(&mut cmd, root, false);
     }
     if let Ok(resolv) = std::fs::canonicalize("/etc/resolv.conf") {
         bind(&mut cmd, &resolv, false);
@@ -181,6 +216,9 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
     bind(&mut cmd, &home.join(".claude"), true);
     bind(&mut cmd, &home.join(".claude.json"), true);
     bind(&mut cmd, &ai.dir, true);
+    for path in &ai.sandbox.writable {
+        bind(&mut cmd, path, true);
+    }
     cmd.arg("--chdir").arg(&ai.dir);
     for config in &ai.configs {
         bind(&mut cmd, config, false);
@@ -192,6 +230,37 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
         .arg(std::env::join_paths(&path_dirs).context("Error building the sandbox PATH")?);
     cmd.arg("--setenv").arg("TERM").arg("dumb");
     cmd.arg("--setenv").arg("MERMAN_API_URL").arg(&ai.api_url);
+    for (key, value) in &ai.sandbox.env {
+        cmd.arg("--setenv").arg(key).arg(value);
+    }
+    let credential = match &ai.sandbox.credential {
+        Some(mint) => {
+            let credential = mint()?;
+            cmd.arg("--setenv").arg("MERMAN_API_TOKEN").arg(&credential.token);
+            Some(credential.revoke)
+        },
+        None => None,
+    };
+    let mut prompt = "The user is editing this project's syntax tree files in the merman editor and refers to \
+            places in them as FILE#REF. REF is the id of the nearest enclosing element that has one \
+            (every element's id is at `id` in the file), then a jq path below that element, e.g. \
+            `a.atz#16.variant.bind.value`; without an id the jq path starts from the file's root, e.g. \
+            `a.atz#.v1[0]`. A trailing jq slice selects a range: `#16.variant.seq[1:3]` is elements \
+            1 and 2, `#17.variant.literal.str[0:3]` the first three characters. The files are single-line JSON, \
+            zstd-compressed when the syntax says so, so use `merman-tool` (REF is from the `#` on) rather than text \
+            tools: `merman-tool get FILE REF` \
+            prints the canonical reference, the element id and the JSON there (`--up N` goes N jq levels up from REF \
+            first, a slice counting as one, to see what encloses it; `--depth N` elides what's nested deeper than \
+            N); `merman-tool find FILE PATTERN \
+            [--within REF] [--regex] [--depth N]` prints the same for every value matching a JSON pattern (an \
+            object matches objects having at least its keys, e.g. `'{\"bind\":{\"name\":\"x\"}}'`); \
+            `merman-tool set FILE REF` replaces the JSON at REF with the JSON on stdin (a slice takes an array \
+            or string to splice in, so `[i:i]` inserts); `merman-tool delete FILE REF` removes it. Edits are \
+            checked against the syntax before the file is written. Give new elements an id of -1 and it is \
+            assigned; ids copied from elsewhere in the file are reassigned too. The editor's language servers \
+            don't compile on their own while you run: after editing, run `merman-tool compile` to compile \
+            everything that changed and see the errors (each with FILE#REF locations).".to_string();
+    prompt.push_str(&ai.sandbox.prompt);
     cmd.args(
         [
             "--",
@@ -211,29 +280,20 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
             },
             &id,
             "--append-system-prompt",
-            "The user is editing this project's syntax tree files in the merman editor and refers to \
-            places in them as FILE#REF. REF is the id of the nearest enclosing element that has one \
-            (every element's id is at `id` in the file), then a jq path below that element, e.g. \
-            `a.atz#16.variant.bind.value`; without an id the jq path starts from the file's root, e.g. \
-            `a.atz#.v1[0]`. A trailing jq slice selects a range: `#16.variant.seq[1:3]` is elements \
-            1 and 2, `#17.variant.literal.str[0:3]` the first three characters. The files are single-line JSON, \
-            zstd-compressed when the syntax says so, so use `merman-tool` (REF is from the `#` on) rather than text \
-            tools: `merman-tool get FILE REF` \
-            prints the canonical reference, the element id and the JSON there (`--up N` goes N jq levels up from REF \
-            first, a slice counting as one, to see what encloses it; `--depth N` elides what's nested deeper than \
-            N); `merman-tool find FILE PATTERN \
-            [--within REF] [--regex] [--depth N]` prints the same for every value matching a JSON pattern (an \
-            object matches objects having at least its keys, e.g. `'{\"bind\":{\"name\":\"x\"}}'`); \
-            `merman-tool set FILE REF` replaces the JSON at REF with the JSON on stdin (a slice takes an array \
-            or string to splice in, so `[i:i]` inserts); `merman-tool delete FILE REF` removes it. Edits are \
-            checked against the syntax before the file is written. Give new elements an id of -1 and it is \
-            assigned; ids copied from elsewhere in the file are reassigned too. The editor's language servers \
-            don't compile on their own while you run: after editing, run `merman-tool compile` to compile \
-            everything that changed and see the errors (each with FILE#REF locations).",
+            &prompt,
         ],
     );
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let mut child = cmd.spawn().context("Error starting claude in the sandbox")?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            if let Some(revoke) = credential {
+                revoke();
+            }
+            return Err(e.context("Error starting claude in the sandbox"));
+        },
+    };
+    let revoke = credential;
     let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
@@ -359,6 +419,7 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
         stdin: stdin,
         log: log,
         reader: reader,
+        revoke: revoke,
     });
 }
 
@@ -377,7 +438,17 @@ pub struct AiSession {
     pub child: Child,
     pub log: PathBuf,
     pub reader: tokio::task::JoinHandle<()>,
+    revoke: Option<Box<dyn FnOnce() + Send>>,
     pub stdin: ChildStdin,
+}
+
+impl Drop for AiSession {
+    fn drop(&mut self) {
+        if let Some(revoke) = self.revoke.take() {
+            revoke();
+        }
+        return;
+    }
 }
 
 pub struct AiState {

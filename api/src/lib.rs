@@ -38,6 +38,8 @@ glove::reqresp!(pub api {
     DocWrite(ReqDocWrite) => RespDocWrite,
     DocSync(ReqDocSync) => RespDocSync,
     LangFlush(ReqLangFlush) => RespLangFlush,
+    LockAcquire(ReqLockAcquire) => RespLockAcquire,
+    LockRelease(ReqLockRelease) => RespLockRelease,
 });
 
 pub const API_PATH: &str = "/api";
@@ -98,7 +100,44 @@ pub enum Event {
         server: String,
         running: bool,
     },
+    Lock {
+        path: String,
+        holder: String,
+        held: bool,
+    },
 }
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Lock {
+    pub holder: String,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqLockAcquire {
+    pub client: String,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespLockAcquire {
+    pub granted: bool,
+    pub holder: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqLockRelease {
+    pub client: String,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespLockRelease {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -187,6 +226,7 @@ pub struct ReqDocOpen {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReqDocEdit {
+    pub client: String,
     pub contents_base64: String,
     pub editor: String,
     pub level_base64: String,
@@ -197,6 +237,7 @@ pub struct ReqDocEdit {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReqDocStep {
+    pub client: String,
     pub editor: String,
     pub path: String,
     pub redo: bool,
@@ -214,6 +255,7 @@ pub struct ReqDocSync {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReqDocWrite {
+    pub client: String,
     pub contents_base64: String,
     pub path: String,
     pub revision: u64,
@@ -281,6 +323,7 @@ pub struct ReqAiSessions {}
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReqEdit {
+    pub client: String,
     pub new_level: bool,
     pub patches: String,
     pub path: String,
@@ -298,6 +341,7 @@ pub struct ReqFileRead {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReqFileWrite {
+    pub client: String,
     pub bytes_base64: String,
     pub path: String,
 }
@@ -305,6 +349,7 @@ pub struct ReqFileWrite {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReqFlush {
+    pub client: String,
     pub path: String,
 }
 
@@ -330,6 +375,7 @@ pub struct ReqOpen {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReqRedo {
+    pub client: String,
     pub path: String,
     pub revision: u64,
 }
@@ -348,6 +394,7 @@ pub struct ReqSync {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReqUndo {
+    pub client: String,
     pub path: String,
     pub revision: u64,
 }
@@ -438,8 +485,10 @@ pub struct RespRedo {
 #[serde(deny_unknown_fields)]
 pub struct RespStart {
     pub dir: String,
+    pub editable: bool,
     pub file: Option<String>,
     pub keys: String,
+    pub locks: Vec<Lock>,
     pub theme: String,
 }
 
@@ -461,6 +510,7 @@ pub struct RespUndo {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WsClient {
+    pub client: String,
     pub since: Option<u64>,
 }
 

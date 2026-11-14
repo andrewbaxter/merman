@@ -17,7 +17,7 @@ use {
     std::collections::HashMap,
 };
 
-pub const ACTIONS: [(Action, &str); 79] =
+pub const ACTIONS: [(Action, &str); 88] =
     [
         (Action::Undo, "undo"),
         (Action::Redo, "redo"),
@@ -98,6 +98,15 @@ pub const ACTIONS: [(Action, &str); 79] =
         (Action::ScrollPrevious, "scroll_previous"),
         (Action::ScrollPreviousAlot, "scroll_previous_alot"),
         (Action::ScrollReset, "scroll_reset"),
+        (Action::Land, "land"),
+        (Action::ProjectNew, "project_new"),
+        (Action::FolderNew, "folder_new"),
+        (Action::BuildNew, "build_new"),
+        (Action::BuildAdd, "build_add"),
+        (Action::BuildCreate, "build_create"),
+        (Action::VisibilityToggle, "visibility_toggle"),
+        (Action::LogIn, "log_in"),
+        (Action::LogOut, "log_out"),
     ];
 const NAMED_KEYS: [(&str, KeyName); 164] =
     [
@@ -271,6 +280,9 @@ const NAMED_KEYS: [(&str, KeyName); 164] =
 pub enum Action {
     AiOpen,
     AiOpenReference,
+    BuildAdd,
+    BuildCreate,
+    BuildNew,
     ChoiceNext,
     ChoicePrevious,
     Choose,
@@ -285,6 +297,7 @@ pub enum Action {
     ExitToArray,
     FirstElement,
     FirstGlyph,
+    FolderNew,
     GatherFirst,
     GatherLast,
     GatherNext,
@@ -303,10 +316,13 @@ pub enum Action {
     InsertAfter,
     InsertBefore,
     JoinLines,
+    Land,
     LastElement,
     LastGlyph,
     LineBegin,
     LineEnd,
+    LogIn,
+    LogOut,
     MoveAfter,
     MoveBefore,
     NextElement,
@@ -319,6 +335,7 @@ pub enum Action {
     PreviousGlyph,
     PreviousLine,
     PreviousWord,
+    ProjectNew,
     Redo,
     ReleaseAll,
     ReleaseNext,
@@ -345,6 +362,7 @@ pub enum Action {
     SplitLines,
     Suffix,
     Undo,
+    VisibilityToggle,
     Window,
     WindowTowardsCursor,
     WindowTowardsRoot,
@@ -451,6 +469,13 @@ impl Keymap {
                     (Action::AiOpen, &[&[plain(KeyName::Char('o'))]]),
                     (Action::AiOpenReference, &[&[shift(KeyName::Char('o'))]]),
                     (Action::EditorOpen, &[&[plain(KeyName::Char('e'))]]),
+                    (Action::ProjectNew, &[&[alt(KeyName::Char('n'))]]),
+                    (Action::FolderNew, &[&[alt(KeyName::Char('f'))]]),
+                    (Action::BuildNew, &[&[alt(KeyName::Char('w'))]]),
+                    (Action::BuildAdd, &[&[alt(KeyName::Char('p'))]]),
+                    (Action::BuildCreate, &[&[alt(KeyName::Char('g'))]]),
+                    (Action::Land, &[&[alt(KeyName::Char('l'))]]),
+                    (Action::VisibilityToggle, &[&[alt(KeyName::Char('t'))]]),
                     (Action::HistoryBack, &[&[alt(KeyName::Surface)]]),
                     (Action::HistoryForward, &[&[alt(KeyName::Dive)]]),
                     (Action::Undo, &[&[ctrl(KeyName::Char('z'))]]),

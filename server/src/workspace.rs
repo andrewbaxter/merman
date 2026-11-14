@@ -10,6 +10,7 @@ use {
             dbm,
         },
         langserver,
+        locks,
     },
     base64::Engine,
     futures::{
@@ -69,6 +70,8 @@ use {
         RespLangSourceRead,
         RespList,
         RespLocationSet,
+        RespLockAcquire,
+        RespLockRelease,
         RespOpen,
         RespRedo,
         RespStart,
@@ -123,12 +126,14 @@ pub struct Workspace {
     pub history: Arc<history::History>,
     keys: String,
     pub langservers: Arc<langserver::LangServers>,
+    pub locks: Arc<locks::Locks>,
     locations: foyer::HybridCache<String, String>,
     theme: String,
     _watcher: notify::RecommendedWatcher,
 }
 
 pub struct WorkspaceArgs {
+    pub ai_sandbox: ai::AiSandbox,
     pub ai_logs: PathBuf,
     pub api_url: String,
     pub config: Arc<config::Config>,
@@ -189,13 +194,16 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
             ),
         );
     }
+    let locks = Arc::new(locks::Locks::default());
     tokio::spawn({
         let events = events.clone();
+        let locks = locks.clone();
         async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
             loop {
                 interval.tick().await;
                 events.events_poll();
+                locks.locks_expire(&events);
             }
         }
     });
@@ -220,6 +228,7 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
         dir: dir.clone(),
         langservers: langservers.clone(),
         logs: args.ai_logs,
+        sandbox: args.ai_sandbox,
         events: events.clone(),
         state: tokio::sync::Mutex::new(ai::AiState {
             status: AiStatus::Off,
@@ -360,6 +369,7 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
         ai: ai,
         history: args.history,
         langservers: langservers,
+        locks: locks,
         locations: args.locations,
         _watcher: watcher,
     }));
@@ -428,6 +438,14 @@ impl Workspace {
         })));
     }
 
+    fn workspace_lock(&self, path: &str, client: &str) -> Result<PathBuf, loga::Error> {
+        let path = self.dir_contains(Path::new(path))?;
+        self.locks.locks_acquire(&self.events, &display(&path), client).map_err(|holder| {
+            return loga::err_with("Another page is editing this file", ea!(path = path.display(), holder = holder));
+        })?;
+        return Ok(path);
+    }
+
     fn compression_for(&self, path: &Path) -> Result<SpecCompression, loga::Error> {
         return Ok(syntax_load(&self.config, path)?.1);
     }
@@ -463,8 +481,10 @@ impl Workspace {
         let resp = match req.to_server_req() {
             ServerReq::Start(respond, _) => respond(RespStart {
                 dir: display(&self.dir),
+                editable: self.ai.state.lock().await.status == AiStatus::Off,
                 file: self.file.as_deref().map(display),
                 keys: self.keys.clone(),
+                locks: self.locks.locks_list(),
                 theme: self.theme.clone(),
             }),
             ServerReq::List(respond, req) => match (|| -> Result<RespList, loga::Error> {
@@ -862,6 +882,12 @@ impl Workspace {
             },
             ServerReq::Edit(respond, req) => match (|| -> Result<RespEdit, loga::Error> {
                 let path = self.dir_contains(Path::new(&req.path))?;
+                if self.locks.locks_acquire(&self.events, &display(&path), &req.client).is_err() {
+                    return Ok(RespEdit {
+                        accepted: false,
+                        revision: req.revision,
+                    });
+                }
                 let patches = serde_json::from_str(&req.patches).context("Error parsing the patches")?;
                 let history = &self.history;
                 let revision = (|| -> Result<Option<u64>, loga::Error> {
@@ -934,14 +960,18 @@ impl Workspace {
                 Ok(v) => respond(v),
                 Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
             },
-            ServerReq::Undo(respond, req) => match self.history_step(&req.path, req.revision, false) {
+            ServerReq::Undo(respond, req) => match self
+                .workspace_lock(&req.path, &req.client)
+                .and_then(|_| self.history_step(&req.path, req.revision, false)) {
                 Ok((revision, step)) => respond(RespUndo {
                     revision: revision,
                     step: step,
                 }),
                 Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
             },
-            ServerReq::Redo(respond, req) => match self.history_step(&req.path, req.revision, true) {
+            ServerReq::Redo(respond, req) => match self
+                .workspace_lock(&req.path, &req.client)
+                .and_then(|_| self.history_step(&req.path, req.revision, true)) {
                 Ok((revision, step)) => respond(RespRedo {
                     revision: revision,
                     step: step,
@@ -987,11 +1017,18 @@ impl Workspace {
             },
             ServerReq::FileWrite(respond, req) => match (|| -> Result<RespFileWrite, loga::Error> {
                 let path = self.doc_path(&req.path)?;
+                self.locks.locks_acquire(&self.events, &display(&path), &req.client).map_err(|holder| {
+                    return loga::err_with(
+                        "Another page is editing this file",
+                        ea!(path = path.display(), holder = holder),
+                    );
+                })?;
                 let bytes =
                     base64::engine::general_purpose::STANDARD
                         .decode(&req.bytes_base64)
                         .context("Error decoding the file's base64")?;
                 std::fs::write(&path, bytes).context_with("Error writing the file", ea!(path = path.display()))?;
+                (self.history.written)(&path);
                 return Ok(RespFileWrite {});
             })() {
                 Ok(v) => respond(v),
@@ -1015,6 +1052,12 @@ impl Workspace {
             },
             ServerReq::DocEdit(respond, req) => match (|| -> Result<RespDocEdit, loga::Error> {
                 let path = self.doc_path(&req.path)?;
+                if self.locks.locks_acquire(&self.events, &display(&path), &req.client).is_err() {
+                    return Ok(RespDocEdit {
+                        accepted: false,
+                        revision: req.revision,
+                    });
+                }
                 let level =
                     base64::engine::general_purpose::STANDARD
                         .decode(&req.level_base64)
@@ -1048,6 +1091,12 @@ impl Workspace {
             },
             ServerReq::DocStep(respond, req) => match (|| -> Result<RespDocStep, loga::Error> {
                 let path = self.doc_path(&req.path)?;
+                self.locks.locks_acquire(&self.events, &display(&path), &req.client).map_err(|holder| {
+                    return loga::err_with(
+                        "Another page is editing this file",
+                        ea!(path = path.display(), holder = holder),
+                    );
+                })?;
                 let history = &self.history;
                 let mut db = history.db.lock().unwrap();
                 let mut docs = history.docs.lock().unwrap();
@@ -1098,6 +1147,12 @@ impl Workspace {
             },
             ServerReq::DocWrite(respond, req) => match (|| -> Result<RespDocWrite, loga::Error> {
                 let path = self.doc_path(&req.path)?;
+                if self.locks.locks_acquire(&self.events, &display(&path), &req.client).is_err() {
+                    return Ok(RespDocWrite {
+                        accepted: false,
+                        revision: req.revision,
+                    });
+                }
                 let contents =
                     base64::engine::general_purpose::STANDARD
                         .decode(&req.contents_base64)
@@ -1147,8 +1202,25 @@ impl Workspace {
                 Ok(v) => respond(v),
                 Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
             },
+            ServerReq::LockAcquire(respond, req) => match self.dir_contains(Path::new(&req.path)) {
+                Ok(path) => match self.locks.locks_acquire(&self.events, &display(&path), &req.client) {
+                    Ok(()) => respond(RespLockAcquire {
+                        granted: true,
+                        holder: None,
+                    }),
+                    Err(holder) => respond(RespLockAcquire {
+                        granted: false,
+                        holder: Some(holder),
+                    }),
+                },
+                Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
+            },
+            ServerReq::LockRelease(respond, req) => {
+                self.locks.locks_release(&self.events, &req.path, &req.client);
+                respond(RespLockRelease {})
+            },
             ServerReq::Flush(respond, req) => match self
-                .dir_contains(Path::new(&req.path))
+                .workspace_lock(&req.path, &req.client)
                 .and_then(|path| self.history.history_write(&path)) {
                 Ok(()) => respond(RespFlush {}),
                 Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
@@ -1209,6 +1281,12 @@ impl Workspace {
     }
 
     pub async fn workspace_shutdown(&self) {
+        self.workspace_flush();
+        langserver::langservers_kill(&self.langservers).await;
+        return;
+    }
+
+    pub fn workspace_flush(&self) {
         let paths: Vec<PathBuf> = self.history.files.lock().unwrap().keys().cloned().collect();
         for path in paths {
             if let Err(e) = self.history.history_write(&path) {
@@ -1221,7 +1299,6 @@ impl Workspace {
                 eprintln!("Error writing {}: {}", path.display(), e);
             }
         }
-        langserver::langservers_kill(&self.langservers).await;
         return;
     }
 }
@@ -1232,6 +1309,7 @@ pub fn workspace_ws(workspace: &Arc<Workspace>, req: &mut Request<Incoming>) -> 
         Err(e) => return response_400(format!("Bad websocket request: {}", e)),
     };
     let events = workspace.events.clone();
+    let locks = workspace.locks.clone();
     tokio::spawn(async move {
         let Ok(mut ws) = websocket.await else {
             return;
@@ -1239,9 +1317,10 @@ pub fn workspace_ws(workspace: &Arc<Workspace>, req: &mut Request<Incoming>) -> 
         let Some(Ok(Message::Text(first))) = ws.next().await else {
             return;
         };
-        let Ok(WsClient { since }) = serde_json::from_str::<WsClient>(&first) else {
+        let Ok(WsClient { client, since }) = serde_json::from_str::<WsClient>(&first) else {
             return;
         };
+        locks.locks_refresh(&client);
         let mut rx = events.tx.subscribe();
         let mut last = since.unwrap_or(0);
         let mut send = vec![];
@@ -1303,8 +1382,7 @@ pub fn workspace_ws(workspace: &Arc<Workspace>, req: &mut Request<Incoming>) -> 
                 },
                 incoming = ws.next() => match incoming {
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
-                    Some(Ok(_)) => {
-                    },
+                    Some(Ok(_)) => locks.locks_refresh(&client),
                 },
             }
         }

@@ -4,6 +4,7 @@ pub mod config;
 pub mod events;
 pub mod history;
 pub mod langserver;
+pub mod locks;
 pub mod workspace;
 
 use {

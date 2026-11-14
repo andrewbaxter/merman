@@ -141,3 +141,9 @@ body {
 .merman_editor_root { flex: 1 1 0; min-height: 0; position: relative; display: flex; overflow: hidden; }
 .merman_editor_status { flex: none; padding: var(--merman-spacing-row_transverse) var(--merman-spacing-panel); opacity: 0.6; white-space: pre-wrap; }
 .merman_editor_status:empty { display: none; }
+
+.merman_panel_menu > .merman_toolbar { padding: var(--merman-spacing-panel) var(--merman-spacing-panel) 0; }
+.merman_menu_detail { padding: var(--merman-spacing-row_transverse) var(--merman-spacing-panel); white-space: pre-wrap; opacity: 0.8; }
+.merman_panel_prompt { padding: var(--merman-spacing-panel); }
+.merman_prompt_title { margin-bottom: var(--merman-spacing-panel); }
+.merman_prompt_input { width: 100%; box-sizing: border-box; font: inherit; color: var(--merman-text-color); background: var(--merman-details-background); border: 1px solid var(--merman-cursor-color); padding: var(--merman-spacing-row_transverse) var(--merman-spacing-row_converse); }
