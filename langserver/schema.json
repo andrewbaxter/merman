@@ -249,6 +249,19 @@
                 }
               }
             },
+            "roots": {
+              "maskoid": {
+                "record": {
+                  "fields": {
+                    "roots": {
+                      "maskoid": {
+                        "list": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "source_read": {
               "maskoid": {
                 "record": {
@@ -311,6 +324,9 @@
               }
             },
             "pause": {
+              "maskoid": "null"
+            },
+            "roots": {
               "maskoid": "null"
             },
             "source_read": {

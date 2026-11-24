@@ -46,6 +46,9 @@ use {
         AiRole,
         AiSessionInfo,
         AiStatus,
+        EditorDefaults,
+        EditorInfo,
+        EditorOutput,
         LangServerFileState,
         LangServerFlush,
         ListEntry,
@@ -65,6 +68,7 @@ use {
         RespFlush,
         RespHistoryStep,
         RespLangExportOpen,
+        RespLangExportRead,
         RespLangFileState,
         RespLangFlush,
         RespLangSourceRead,
@@ -121,6 +125,8 @@ pub struct Workspace {
     pub ai: Arc<ai::Ai>,
     pub config: Arc<config::Config>,
     pub dir: PathBuf,
+    editor_defaults: EditorDefaults,
+    editors: Vec<EditorInfo>,
     pub events: Arc<events::Events>,
     file: Option<PathBuf>,
     pub history: Arc<history::History>,
@@ -212,11 +218,25 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
         events: events.clone(),
         logs: args.langserver_logs,
         paused: std::sync::atomic::AtomicBool::new(false),
-        servers: config.language_servers.iter().map(|(name, command)| (name.clone(), langserver::LangServer {
-            command: command.clone(),
+        servers: config.language_servers.iter().map(|(name, server)| (name.clone(), langserver::LangServer {
+            command: server.command.clone(),
+            roots: server.roots.iter().map(|r| display(&dir.join(r))).collect(),
             state: tokio::sync::Mutex::new(langserver::LangServerState::default()),
         })).collect(),
     });
+    let editors = config.editors.iter().map(|e| EditorInfo {
+        input: e.input.clone(),
+        output: e.output.iter().map(|o| EditorOutput {
+            name: o.name.clone(),
+            source: o.source.as_ref().map(|s| display(&dir.join(s))),
+        }).collect(),
+        root: display(&dir.join(&e.root)),
+        server: e.server.clone(),
+    }).collect::<Vec<_>>();
+    let editor_defaults = EditorDefaults {
+        input: config.editor_defaults.input.iter().map(|(k, v)| (k.clone(), display(&dir.join(v)))).collect(),
+        output: config.editor_defaults.output.iter().map(|(k, v)| (k.clone(), display(&dir.join(v)))).collect(),
+    };
     let ai = Arc::new(ai::Ai {
         api_url: args.api_url,
         configs: config
@@ -285,11 +305,11 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
                             server: name.clone(),
                             running: true,
                         });
-                        if ls.paused.load(std::sync::atomic::Ordering::SeqCst) {
-                            tokio::spawn({
-                                let ls = ls.clone();
-                                let name = name.clone();
-                                async move {
+                        tokio::spawn({
+                            let ls = ls.clone();
+                            let name = name.clone();
+                            async move {
+                                if ls.paused.load(std::sync::atomic::Ordering::SeqCst) {
                                     _ =
                                         langserver::langserver_request(
                                             &ls,
@@ -297,8 +317,17 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
                                             merman_langserver::Request::Pause { paused: true },
                                         ).await;
                                 }
-                            });
-                        }
+                                let roots = ls.servers[&name].roots.clone();
+                                if let Err(e) =
+                                    langserver::langserver_request(
+                                        &ls,
+                                        &name,
+                                        merman_langserver::Request::Roots { roots: roots },
+                                    ).await {
+                                    langserver::langserver_log(&ls, &name, &format!("merman: {}", e));
+                                }
+                            }
+                        });
                         let mut lines = tokio::io::BufReader::new(stdout).lines();
                         while let Ok(Some(line)) = lines.next_line().await {
                             let message = match serde_json::from_str::<merman_langserver::ServerMessage>(&line) {
@@ -364,6 +393,8 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
         theme: serde_json::to_string(&config.theme).unwrap(),
         config: config,
         dir: dir,
+        editor_defaults: editor_defaults,
+        editors: editors,
         file: args.file,
         events: events,
         ai: ai,
@@ -482,6 +513,8 @@ impl Workspace {
             ServerReq::Start(respond, _) => respond(RespStart {
                 dir: display(&self.dir),
                 editable: self.ai.state.lock().await.status == AiStatus::Off,
+                editor_defaults: self.editor_defaults.clone(),
+                editors: self.editors.clone(),
                 file: self.file.as_deref().map(display),
                 keys: self.keys.clone(),
                 locks: self.locks.locks_list(),
@@ -637,6 +670,14 @@ impl Workspace {
                     });
                 }
                 respond(RespLangFileState { servers: servers })
+            },
+            ServerReq::LangExportRead(respond, req) => {
+                match self.export_read(&req.server, req.source, req.import_state, req.path).await {
+                    Ok(bytes) => respond(
+                        RespLangExportRead { bytes_base64: base64::engine::general_purpose::STANDARD.encode(bytes) },
+                    ),
+                    Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
+                }
             },
             ServerReq::LangSourceRead(respond, req) => {
                 let result: Result<RespLangSourceRead, loga::Error> = async {
@@ -1233,6 +1274,30 @@ impl Workspace {
             .unwrap();
     }
 
+    async fn export_read(
+        &self,
+        server: &str,
+        source: merman_langserver::Source,
+        import_state: i64,
+        path: Vec<String>,
+    ) -> Result<Vec<u8>, loga::Error> {
+        let bytes_base64 =
+            match langserver::langserver_request(&self.langservers, server, merman_langserver::Request::ExportRead {
+                source: source,
+                import_state: import_state,
+                path: path,
+            }).await? {
+                merman_langserver::Response::ExportRead { bytes_base64 } => bytes_base64,
+                merman_langserver::Response::Failed { message } => return Err(loga::err(message)),
+                _ => return Err(loga::err("The language server answered with the wrong response")),
+            };
+        return Ok(
+            base64::engine::general_purpose::STANDARD
+                .decode(bytes_base64)
+                .context("Error decoding the export file's base64")?,
+        );
+    }
+
     pub async fn workspace_export(&self, rest: &str) -> Response<Body> {
         let result: Result<Response<Body>, loga::Error> = async {
             let (id, path) =
@@ -1252,24 +1317,7 @@ impl Workspace {
                 Some("css") => "text/css",
                 _ => "application/octet-stream",
             };
-            let bytes_base64 =
-                match langserver::langserver_request(
-                    &self.langservers,
-                    &server,
-                    merman_langserver::Request::ExportRead {
-                        source: source,
-                        import_state: import_state,
-                        path: path,
-                    },
-                ).await? {
-                    merman_langserver::Response::ExportRead { bytes_base64 } => bytes_base64,
-                    merman_langserver::Response::Failed { message } => return Err(loga::err(message)),
-                    _ => return Err(loga::err("The language server answered with the wrong response")),
-                };
-            let bytes =
-                base64::engine::general_purpose::STANDARD
-                    .decode(bytes_base64)
-                    .context("Error decoding the export file's base64")?;
+            let bytes = self.export_read(&server, source, import_state, path).await?;
             return Ok(
                 Response::builder().status(200).header(CONTENT_TYPE, content_type).body(body_full(bytes)).unwrap(),
             );

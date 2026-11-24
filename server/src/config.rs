@@ -25,11 +25,36 @@ use {
 };
 
 pub struct Config {
+    pub editor_defaults: EditorDefaults,
+    pub editors: Vec<Editor>,
     pub extensions: HashMap<String, Mapping>,
     pub keys: SpecKeys,
-    pub language_servers: BTreeMap<String, Vec<String>>,
+    pub language_servers: BTreeMap<String, LanguageServer>,
     pub sources: Vec<PathBuf>,
     pub theme: SpecTheme,
+}
+
+pub struct LanguageServer {
+    pub command: Vec<String>,
+    pub roots: Vec<PathBuf>,
+}
+
+pub struct Editor {
+    pub input: Vec<String>,
+    pub output: Vec<EditorOutput>,
+    pub root: PathBuf,
+    pub server: String,
+}
+
+pub struct EditorOutput {
+    pub name: String,
+    pub source: Option<PathBuf>,
+}
+
+#[derive(Default)]
+pub struct EditorDefaults {
+    pub input: BTreeMap<String, PathBuf>,
+    pub output: BTreeMap<String, PathBuf>,
 }
 
 impl Config {
@@ -87,6 +112,8 @@ fn config_load_files(files: Vec<PathBuf>) -> Result<Config, loga::Error> {
     let mut keys = SpecKeys::default();
     let mut sources = vec![];
     let mut language_servers = BTreeMap::new();
+    let mut editors = vec![];
+    let mut editor_defaults = EditorDefaults::default();
     let mut background = None;
     let mut cursor = None;
     let mut error_mark = None;
@@ -125,7 +152,34 @@ fn config_load_files(files: Vec<PathBuf>) -> Result<Config, loga::Error> {
             }
         }
         for (name, server) in spec.language_servers {
-            language_servers.entry(name).or_insert(server.command);
+            if language_servers.contains_key(&name) {
+                continue;
+            }
+            let mut roots = vec![];
+            for root in server.roots {
+                if !root.input.is_empty() || !root.output.is_empty() {
+                    editors.push(Editor {
+                        input: root.input.iter().map(|ext| normalize_ext(ext)).collect(),
+                        output: root.output.into_iter().map(|o| EditorOutput {
+                            name: o.name,
+                            source: o.source,
+                        }).collect(),
+                        root: root.path.clone(),
+                        server: name.clone(),
+                    });
+                }
+                roots.push(root.path);
+            }
+            language_servers.insert(name, LanguageServer {
+                command: server.command,
+                roots: roots,
+            });
+        }
+        for (ext, root) in spec.editor_defaults.input {
+            editor_defaults.input.entry(normalize_ext(&ext)).or_insert(root);
+        }
+        for (name, root) in spec.editor_defaults.output {
+            editor_defaults.output.entry(name).or_insert(root);
         }
         background = background.or(spec.background);
         cursor = cursor.or(spec.cursor);
@@ -143,7 +197,29 @@ fn config_load_files(files: Vec<PathBuf>) -> Result<Config, loga::Error> {
         }
         sources.push(path);
     }
+    for (ext, root) in &editor_defaults.input {
+        if !editors.iter().any(|e| e.root == *root && e.input.contains(ext)) {
+            return Err(
+                loga::err_with(
+                    "The default editor for an extension is not a registered input editor for it",
+                    ea!(extension = ext, root = root.display()),
+                ),
+            );
+        }
+    }
+    for (name, root) in &editor_defaults.output {
+        if !editors.iter().any(|e| e.root == *root && e.output.iter().any(|o| o.name == *name)) {
+            return Err(
+                loga::err_with(
+                    "The default editor for an export type is not a registered output editor for it",
+                    ea!(type_name = name, root = root.display()),
+                ),
+            );
+        }
+    }
     return Ok(Config {
+        editor_defaults: editor_defaults,
+        editors: editors,
         extensions: extensions,
         keys: keys,
         language_servers: language_servers,
@@ -189,6 +265,8 @@ pub struct SpecConfig {
     pub background: Option<String>,
     pub cursor: Option<SpecObbox>,
     pub details_background: Option<String>,
+    #[serde(default)]
+    pub editor_defaults: SpecEditorDefaults,
     pub error_mark: Option<SpecMark>,
     #[serde(default)]
     pub extensions: HashMap<String, PathBuf>,
@@ -211,4 +289,32 @@ pub struct SpecConfig {
 #[serde(deny_unknown_fields)]
 pub struct SpecLanguageServer {
     pub command: Vec<String>,
+    #[serde(default)]
+    pub roots: Vec<SpecRoot>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpecRoot {
+    #[serde(default)]
+    pub input: Vec<String>,
+    #[serde(default)]
+    pub output: Vec<SpecEditorOutput>,
+    pub path: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpecEditorOutput {
+    pub name: String,
+    pub source: Option<PathBuf>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct SpecEditorDefaults {
+    #[serde(default)]
+    pub input: BTreeMap<String, PathBuf>,
+    #[serde(default)]
+    pub output: BTreeMap<String, PathBuf>,
 }

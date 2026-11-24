@@ -4,6 +4,7 @@ use {
         client::Client,
         lang::{
             Lang,
+            LangEditorOutput,
             lang_source_key,
         },
         panels::{
@@ -15,10 +16,18 @@ use {
                 CodeEdit,
                 CodePanel,
             },
-            editor::EditorPanel,
+            editor::{
+                EditorPanel,
+                EditorTarget,
+            },
             error::ErrorPanel,
             filesystem::FilesystemPanel,
             lang::LangPanel,
+            menu::{
+                MenuPanel,
+                MenuRow,
+                MenuSpec,
+            },
         },
     },
     futures::{
@@ -43,6 +52,8 @@ use {
     },
     merman_api::{
         AiStatus,
+        EditorDefaults,
+        EditorInfo,
         Event,
         Lock,
         ReqLangSourceRead,
@@ -113,7 +124,6 @@ pub struct Host {
     changed: RefCell<Vec<String>>,
     changed_timer: RefCell<Option<Timeout>>,
     child_request: RefCell<Option<Receiver<()>>>,
-    editor_panel: RefCell<Option<(String, Rc<dyn Panel>)>>,
     element: El,
     focus: Cell<usize>,
     focus_next: Cell<bool>,
@@ -158,10 +168,17 @@ struct Shown {
     to: f64,
 }
 
-pub fn host_workspace_new(keys: Keymap, client: Client, dir: String, locks: Vec<Lock>) -> Rc<HostWorkspace> {
+pub fn host_workspace_new(
+    keys: Keymap,
+    client: Client,
+    dir: String,
+    locks: Vec<Lock>,
+    editors: Vec<EditorInfo>,
+    editor_defaults: EditorDefaults,
+) -> Rc<HostWorkspace> {
     return Rc::new(HostWorkspace {
         ai: Ai::ai_new(keys, client.clone()),
-        lang: Lang::lang_new(client.clone()),
+        lang: Lang::lang_new(client.clone(), editors, editor_defaults),
         held: RefCell::new(HashSet::new()),
         locks: RefCell::new(
             locks.into_iter().filter(|l| *l.holder != *client.id).map(|l| (l.path, l.holder)).collect(),
@@ -646,16 +663,19 @@ fn host_status_refresh(host: &Rc<Host>) {
         }
     });
     host.status_panel.ref_push(logs);
-    if workspace.lang.lang_editor(&path).is_some() {
+    if !host_editor_choices(&workspace.lang, &path).is_empty() {
         let button =
-            el("span").classes(&["merman_status_icon"]).attr("title", "Open the file's editor").text("\u{e87b}");
+            el("span")
+                .classes(&["merman_status_icon"])
+                .attr("title", "Choose the file's editor")
+                .text("\u{e87b}");
         button.ref_on("click", {
             let host: Weak<Host> = Rc::downgrade(host);
             move |_| {
                 let Some(host) = host.upgrade() else {
                     return;
                 };
-                host_editor_open(&host, host.focus.get());
+                host_editors_open(&host, host.focus.get());
             }
         });
         host.status_panel.ref_push(button);
@@ -663,36 +683,148 @@ fn host_status_refresh(host: &Rc<Host>) {
     return;
 }
 
-fn host_editor_open(host: &Rc<Host>, index: usize) {
+enum EditorChoice {
+    Input(EditorInfo),
+    Output(LangEditorOutput),
+}
+
+fn host_editor_choices(lang: &Lang, path: &str) -> Vec<EditorChoice> {
+    let mut out = vec![];
+    for editor in lang.lang_editors_input(path) {
+        out.push(EditorChoice::Input(editor));
+    }
+    if let Some(export) = lang.lang_export(path) {
+        for editor in lang.lang_editors_output(&export) {
+            out.push(EditorChoice::Output(editor));
+        }
+    }
+    return out;
+}
+
+fn host_file_name(path: &str) -> &str {
+    return path.rsplit_once('/').map(|(_, name)| name).unwrap_or(path);
+}
+
+fn host_replace(host: &Rc<Host>, index: usize, panel: Rc<dyn Panel>) {
+    let count = host.panels.borrow().len();
+    host_splice(host, index, count - index, vec![panel]);
+    host_focus(host, index);
+    return;
+}
+
+fn host_editors_open(host: &Rc<Host>, index: usize) {
     let Some(workspace) = host_workspace(host) else {
         return;
     };
     let path = host.panels.borrow()[index].panel_path();
-    let Some(export) = workspace.lang.lang_editor(&path) else {
-        return;
-    };
-    let existing = host.editor_panel.borrow().clone();
-    if let Some((shown, panel)) = existing {
-        if shown == path {
-            if let Some(existing) = host_index(host, &panel) {
-                host_focus(host, existing);
-                return;
-            }
-        }
+    let choices = host_editor_choices(&workspace.lang, &path);
+    let mut rows = vec![MenuRow {
+        icon: Some("\u{e86f}"),
+        target: None,
+        text: "Code".to_string(),
+    }];
+    for choice in &choices {
+        rows.push(match choice {
+            EditorChoice::Input(editor) => MenuRow {
+                icon: Some("\u{e3c9}"),
+                target: None,
+                text: host_file_name(&editor.root).to_string(),
+            },
+            EditorChoice::Output(LangEditorOutput::Unique) => MenuRow {
+                icon: Some("\u{e87b}"),
+                target: None,
+                text: "Export: its own editor".to_string(),
+            },
+            EditorChoice::Output(LangEditorOutput::Shared(editor)) => MenuRow {
+                icon: Some("\u{e87b}"),
+                target: None,
+                text: format!("Export: {}", host_file_name(&editor.root)),
+            },
+        });
     }
-    let panel: Rc<dyn Panel> =
-        Rc::new(
-            EditorPanel::editor_new(
-                host.keys.clone(),
-                workspace.lang.clone(),
-                path.clone(),
-                export.server,
-                export.source,
-                export.import_state,
-            ),
-        );
-    *host.editor_panel.borrow_mut() = Some((path, panel.clone()));
-    host_open_child(host, index, panel);
+    let menu: Rc<dyn Panel> = MenuPanel::menu_new(host.keys.clone(), MenuSpec {
+        act: Rc::new({
+            let host: Weak<Host> = Rc::downgrade(host);
+            let path = path.clone();
+            move |_, action, selected| {
+                if action != Action::Enter {
+                    return PanelResult::Unused(action);
+                }
+                let (Some(host), Some(selected)) = (host.upgrade(), selected) else {
+                    return PanelResult::Used;
+                };
+                let Some(workspace) = host_workspace(&host) else {
+                    return PanelResult::Used;
+                };
+                if index >= host.panels.borrow().len() {
+                    return PanelResult::Used;
+                }
+                let Some(choice) = selected.checked_sub(1) else {
+                    let request = spawn_rooted({
+                        let host: Weak<Host> = Rc::downgrade(&host);
+                        let path = path.clone();
+                        async move {
+                            let Some(host_strong) = host.upgrade() else {
+                                return;
+                            };
+                            let panel = host_open_code(&host_strong, &workspace, path, None).await;
+                            drop(host_strong);
+                            let Some(host) = host.upgrade() else {
+                                return;
+                            };
+                            if index >= host.panels.borrow().len() {
+                                return;
+                            }
+                            host_replace(&host, index, panel);
+                        }
+                    });
+                    *host.child_request.borrow_mut() = Some(request);
+                    return PanelResult::Used;
+                };
+                match &choices[choice] {
+                    EditorChoice::Input(editor) => {
+                        let panel: Rc<dyn Panel> =
+                            Rc::new(
+                                EditorPanel::editor_new(
+                                    host.keys.clone(),
+                                    workspace.lang.clone(),
+                                    path.clone(),
+                                    editor.root.clone(),
+                                    EditorTarget::File,
+                                ),
+                            );
+                        host_replace(&host, index, panel);
+                    },
+                    EditorChoice::Output(editor) => {
+                        let (program, target) = match editor {
+                            LangEditorOutput::Unique => (path.clone(), EditorTarget::Module),
+                            LangEditorOutput::Shared(editor) => (editor.root.clone(), EditorTarget::Export),
+                        };
+                        let panel: Rc<dyn Panel> =
+                            Rc::new(
+                                EditorPanel::editor_new(
+                                    host.keys.clone(),
+                                    workspace.lang.clone(),
+                                    path.clone(),
+                                    program,
+                                    target,
+                                ),
+                            );
+                        host_open_child(&host, index, panel);
+                    },
+                }
+                return PanelResult::Used;
+            }
+        }),
+        detail: vec![format!("Editors for {}", host_file_name(&path))],
+        empty: "No editors",
+        path: path.clone(),
+        rows: rows,
+        select: None,
+        toolbar: vec![],
+        watch: vec![],
+    });
+    host_open_child(host, index, menu);
     return;
 }
 
@@ -820,6 +952,20 @@ pub async fn host_open(
     path: String,
     select: Option<String>,
 ) -> Rc<dyn Panel> {
+    if let Some(editor) = workspace.lang.lang_editor_input_default(&path) {
+        return Rc::new(
+            EditorPanel::editor_new(host.keys.clone(), workspace.lang.clone(), path, editor.root, EditorTarget::File),
+        );
+    }
+    return host_open_code(host, workspace, path, select).await;
+}
+
+async fn host_open_code(
+    host: &Rc<Host>,
+    workspace: &HostWorkspace,
+    path: String,
+    select: Option<String>,
+) -> Rc<dyn Panel> {
     let opened = match workspace.client.client_send(ReqOpen { path: path.clone() }).await {
         Ok(opened) => opened,
         Err(e) => return Rc::new(ErrorPanel::error_new(path, false, &e)),
@@ -919,7 +1065,7 @@ pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
             }
         },
         Action::AiOpen => host_ai_open(host, index),
-        Action::EditorOpen => host_editor_open(host, index),
+        Action::EditorOpen => host_editors_open(host, index),
         Action::AiOpenReference => {
             let reference = host.panels.borrow()[index].panel_reference();
             let Some(workspace) = host_workspace(host) else {
@@ -1217,7 +1363,6 @@ pub fn host_new(keys: Keymap, theme: SpecTheme, open: HostOpen) -> Rc<Host> {
         changed: RefCell::new(vec![]),
         changed_timer: RefCell::new(None),
         child_request: RefCell::new(None),
-        editor_panel: RefCell::new(None),
         element: element.clone(),
         focus: Cell::new(0),
         focus_next: Cell::new(false),

@@ -48,6 +48,7 @@ pub struct LangServers {
 
 pub struct LangServer {
     pub command: Vec<String>,
+    pub roots: Vec<String>,
     pub state: Mutex<LangServerState>,
 }
 

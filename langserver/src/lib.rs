@@ -36,6 +36,9 @@ pub enum Request {
         paused: bool,
     },
     Flush,
+    Roots {
+        roots: Vec<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
@@ -64,6 +67,7 @@ pub enum Response {
     Flush {
         compiled: Vec<Compiled>,
     },
+    Roots,
     Failed {
         message: String,
     },
