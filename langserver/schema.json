@@ -278,16 +278,24 @@
                 "record": {
                   "fields": {
                     "import_state": {
-                      "maskoid": "int"
+                      "maskoid": {
+                        "int": {}
+                      }
                     },
                     "path": {
                       "maskoid": {
-                        "list": "string"
+                        "list": {
+                          "element": {
+                            "string": {}
+                          }
+                        }
                       }
                     },
                     "source": {
                       "maskoid": {
-                        "ref": "Source"
+                        "ref": {
+                          "name": "Source"
+                        }
                       }
                     }
                   }
@@ -360,7 +368,11 @@
                   "fields": {
                     "roots": {
                       "maskoid": {
-                        "list": "string"
+                        "list": {
+                          "element": {
+                            "string": {}
+                          }
+                        }
                       }
                     }
                   }
@@ -394,7 +406,11 @@
                   "fields": {
                     "entries": {
                       "maskoid": {
-                        "list": "string"
+                        "list": {
+                          "element": {
+                            "string": {}
+                          }
+                        }
                       }
                     }
                   }
@@ -459,7 +475,9 @@
               }
             },
             "roots": {
-              "maskoid": "null"
+              "maskoid": {
+                "null": {}
+              }
             },
             "source_read": {
               "maskoid": {
