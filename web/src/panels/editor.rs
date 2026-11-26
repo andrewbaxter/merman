@@ -20,6 +20,8 @@ use {
         ReqDocWrite,
         ReqFileRead,
         ReqFileWrite,
+        ReqFlush,
+        ReqLangFlush,
     },
     merman_core::{
         direction::DirectionConvert,
@@ -272,6 +274,31 @@ fn editor_doc_sync(state: &Rc<State>, force: bool) {
     return;
 }
 
+fn editor_flush(state: &Rc<State>, path: String) {
+    wasm_bindgen_futures::spawn_local({
+        let client = state.lang.client.clone();
+        let state: Weak<State> = Rc::downgrade(state);
+        async move {
+            let flushed = client.client_send(ReqFlush {
+                client: client.id.to_string(),
+                path: path,
+            }).await;
+            if let Err(e) = flushed {
+                if let Some(state) = state.upgrade() {
+                    editor_status(&state, &e);
+                }
+                return;
+            }
+            if let Err(e) = client.client_send(ReqLangFlush {}).await {
+                if let Some(state) = state.upgrade() {
+                    editor_status(&state, &e);
+                }
+            }
+        }
+    });
+    return;
+}
+
 fn editor_fs_done(state: &State, req: i32, result: Result<Vec<u8>, String>) {
     let (status, ptr, len) = match result {
         Ok(bytes) if bytes.is_empty() => (0, 0, 0),
@@ -413,11 +440,14 @@ fn editor_refresh(state: &Rc<State>) {
                     let result = client.client_send(ReqFileWrite {
                         client: client.id.to_string(),
                         bytes_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
-                        path: path,
+                        path: path.clone(),
                     }).await;
                     let Some(state) = state.upgrade() else {
                         return;
                     };
+                    if result.is_ok() {
+                        editor_flush(&state, path);
+                    }
                     editor_fs_done(&state, req, result.map(|_| vec![]));
                 }
             });
@@ -515,8 +545,12 @@ fn editor_refresh(state: &Rc<State>) {
                     };
                     match response {
                         Ok(response) if response.accepted => {
-                            if let Some(doc) = state.doc.borrow_mut().as_mut() {
+                            let path = state.doc.borrow_mut().as_mut().map(|doc| {
                                 doc.revision = response.revision;
+                                return doc.path.clone();
+                            });
+                            if let Some(path) = path {
+                                editor_flush(&state, path);
                             }
                         },
                         Ok(_) => editor_doc_sync(&state, true),
@@ -750,8 +784,12 @@ impl Panel for EditorPanel {
                 };
                 match response {
                     Ok(response) if response.accepted => {
-                        if let Some(doc) = state.doc.borrow_mut().as_mut() {
+                        let path = state.doc.borrow_mut().as_mut().map(|doc| {
                             doc.revision = response.revision;
+                            return doc.path.clone();
+                        });
+                        if let Some(path) = path {
+                            editor_flush(&state, path);
                         }
                     },
                     Ok(_) => editor_doc_sync(&state, true),

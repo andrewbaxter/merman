@@ -32,6 +32,11 @@ pub enum Request {
         import_state: i64,
         path: Vec<String>,
     },
+    ExportList {
+        source: Source,
+        import_state: i64,
+        path: Vec<String>,
+    },
     Pause {
         paused: bool,
     },
@@ -62,6 +67,9 @@ pub enum Response {
     },
     ExportRead {
         bytes_base64: String,
+    },
+    ExportList {
+        entries: Vec<String>,
     },
     Pause,
     Flush {

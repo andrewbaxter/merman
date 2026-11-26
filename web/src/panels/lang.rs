@@ -154,6 +154,7 @@ fn lang_fill(s: &mut State) {
     };
     if !file.dirty.is_empty() {
         rows.push(ListRow {
+            marks: vec![],
             icon: Some("\u{e863}"),
             spans: vec![],
             text: format!("Compiling ({})", file.dirty.iter().cloned().collect::<Vec<_>>().join(", ")),
@@ -167,6 +168,7 @@ fn lang_fill(s: &mut State) {
                 .as_string()
                 .unwrap_or_default();
         rows.push(ListRow {
+            marks: vec![],
             icon: None,
             spans: vec![],
             text: format!(
@@ -180,6 +182,7 @@ fn lang_fill(s: &mut State) {
         targets.push(Target::None);
         for log in &compiled.logs {
             rows.push(ListRow {
+                marks: vec![],
                 icon: Some("\u{e0ee}"),
                 spans: vec![],
                 text: log.message.clone(),
@@ -188,6 +191,7 @@ fn lang_fill(s: &mut State) {
         }
         for error in &compiled.errors {
             rows.push(ListRow {
+                marks: vec![],
                 icon: Some("\u{e000}"),
                 spans: vec![],
                 text: format!("{} {}", lang_location_text(&error.location, &s.path), error.message),
@@ -195,6 +199,7 @@ fn lang_fill(s: &mut State) {
             targets.push(lang_target(server, &error.location));
             for related in &error.related {
                 rows.push(ListRow {
+                    marks: vec![],
                     icon: None,
                     spans: vec![],
                     text: format!("    {}: {}", related.description, lang_location_text(&related.location, &s.path)),

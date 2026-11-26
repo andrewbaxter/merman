@@ -1,13 +1,16 @@
 use {
-    crate::panels::{
-        Panel,
-        PanelChange,
-        PanelResult,
-        list::{
-            List,
-            ListRow,
+    crate::{
+        lang::Lang,
+        panels::{
+            Panel,
+            PanelChange,
+            PanelResult,
+            list::{
+                List,
+                ListRow,
+            },
+            panel_path_parent,
         },
-        panel_path_parent,
     },
     gloo_utils::window,
     merman_api::{
@@ -19,7 +22,10 @@ use {
         Keymap,
     },
     rooting::El,
-    std::cell::RefCell,
+    std::{
+        cell::RefCell,
+        rc::Rc,
+    },
     web_sys::{
         KeyboardEvent,
         MouseEvent,
@@ -28,23 +34,48 @@ use {
 
 pub struct FilesystemPanel(RefCell<State>);
 
-impl FilesystemPanel {
-    pub fn filesystem_new(keys: Keymap, listing: RespList, select: Option<String>) -> FilesystemPanel {
-        let selected = select.and_then(|path| listing.entries.iter().position(|e| e.path == path));
-        let rows = listing.entries.iter().map(|entry| ListRow {
+fn filesystem_rows(entries: &[ListEntry], lang: Option<&Lang>) -> Vec<ListRow> {
+    return entries.iter().map(|entry| {
+        let mut marks = vec![];
+        if let Some(lang) = lang {
+            if lang.lang_is_root(&entry.path) {
+                marks.push(("\u{e838}", "A root: the language server builds this file".to_string()));
+            }
+            if lang.lang_is_marked(&entry.path) {
+                marks.push(("\u{e3c9}", match lang.lang_editor(&entry.path) {
+                    Some(editor) => format!("Editor: {}", editor.meta.name),
+                    None => "An editor: built, its export declares no editor yet".to_string(),
+                }));
+            }
+        }
+        return ListRow {
             spans: vec![],
             icon: Some(if entry.dir {
                 "\u{e2c7}"
             } else {
                 ""
             }),
+            marks: marks,
             text: entry.name.clone(),
-        }).collect();
+        };
+    }).collect();
+}
+
+impl FilesystemPanel {
+    pub fn filesystem_new(
+        keys: Keymap,
+        listing: RespList,
+        select: Option<String>,
+        lang: Option<Rc<Lang>>,
+    ) -> FilesystemPanel {
+        let selected = select.and_then(|path| listing.entries.iter().position(|e| e.path == path));
+        let rows = filesystem_rows(&listing.entries, lang.as_deref());
         let state = State {
             list: List::list_new(keys, "merman_panel_filesystem", "empty", rows, selected),
             dir: listing.dir,
-            parent: listing.parent,
             entries: listing.entries,
+            lang: lang,
+            parent: listing.parent,
         };
         return FilesystemPanel(RefCell::new(state));
     }
@@ -74,7 +105,15 @@ impl Panel for FilesystemPanel {
 
     fn panel_editable(&self, _editable: bool) { }
 
-    fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
+    fn panel_lang_errors(&self, path: &str, _errors: &[merman_langserver::CompileError]) {
+        let mut s = self.0.borrow_mut();
+        if s.lang.is_none() || panel_path_parent(path) != Some(s.dir.as_str()) {
+            return;
+        }
+        s.list.rows = filesystem_rows(&s.entries, s.lang.as_deref());
+        s.list.list_draw();
+        return;
+    }
 
     fn panel_focusable(&self) -> bool {
         return true;
@@ -137,6 +176,7 @@ impl Panel for FilesystemPanel {
 struct State {
     dir: String,
     entries: Vec<ListEntry>,
+    lang: Option<Rc<Lang>>,
     list: List,
     parent: Option<String>,
 }

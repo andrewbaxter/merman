@@ -17,7 +17,7 @@ use {
     std::collections::HashMap,
 };
 
-pub const ACTIONS: [(Action, &str); 88] =
+pub const ACTIONS: [(Action, &str); 90] =
     [
         (Action::Undo, "undo"),
         (Action::Redo, "redo"),
@@ -46,6 +46,8 @@ pub const ACTIONS: [(Action, &str); 88] =
         (Action::AiOpen, "ai_open"),
         (Action::AiOpenReference, "ai_open_reference"),
         (Action::EditorOpen, "editor_open"),
+        (Action::RootToggle, "root_toggle"),
+        (Action::EditorToggle, "editor_toggle"),
         (Action::Window, "window"),
         (Action::NextElement, "next_element"),
         (Action::PreviousElement, "previous_element"),
@@ -313,6 +315,7 @@ pub enum Action {
     HistoryBack,
     HistoryForward,
     EditorOpen,
+    EditorToggle,
     InsertAfter,
     InsertBefore,
     JoinLines,
@@ -337,6 +340,7 @@ pub enum Action {
     PreviousWord,
     ProjectNew,
     Redo,
+    RootToggle,
     ReleaseAll,
     ReleaseNext,
     ReleaseNextGlyph,
@@ -469,6 +473,8 @@ impl Keymap {
                     (Action::AiOpen, &[&[plain(KeyName::Char('o'))]]),
                     (Action::AiOpenReference, &[&[shift(KeyName::Char('o'))]]),
                     (Action::EditorOpen, &[&[plain(KeyName::Char('e'))]]),
+                    (Action::RootToggle, &[&[alt(KeyName::Char('r'))]]),
+                    (Action::EditorToggle, &[&[alt(KeyName::Char('e'))]]),
                     (Action::ProjectNew, &[&[alt(KeyName::Char('n'))]]),
                     (Action::FolderNew, &[&[alt(KeyName::Char('f'))]]),
                     (Action::BuildNew, &[&[alt(KeyName::Char('w'))]]),

@@ -29,27 +29,43 @@ fn history(version: &VersionHandle) {
     return;
 }
 
-fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
-    let v0 = Version::new();
-    history(&v0);
-    let v1 = Version::new();
-    history(&v1);
-    let doc = v1.table("doc");
+fn docs(version: &VersionHandle) {
+    let doc = version.table("doc");
     doc.rowid_field(None);
     let doc_path = doc.field("path", field_str().build());
     doc.field("position", field_i64().build());
     doc.field("contents", field_bytes().build());
     doc.unique_index("doc_path", &[&doc_path]);
-    let doc_level = v1.table("doc_level");
+    let doc_level = version.table("doc_level");
     doc_level.rowid_field(None);
     let doc_level_doc = doc_level.field("doc", field_i64().build());
     let doc_seq = doc_level.field("seq", field_i64().build());
     doc_level.field("editor", field_str().build());
     doc_level.field("data", field_bytes().build());
     doc_level.unique_index("doc_level_doc_seq", &[&doc_level_doc, &doc_seq]);
+    return;
+}
+
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    let v0 = Version::new();
+    history(&v0);
+    let v1 = Version::new();
+    history(&v1);
+    docs(&v1);
+    let v2 = Version::new();
+    history(&v2);
+    docs(&v2);
+    let root = v2.table("root");
+    root.rowid_field(None);
+    let root_path = root.field("path", field_str().build());
+    root.unique_index("root_path", &[&root_path]);
+    let editor = v2.table("editor");
+    editor.rowid_field(None);
+    let editor_path = editor.field("path", field_str().build());
+    editor.unique_index("editor_path", &[&editor_path]);
     generate(GenerateArgs {
-        versions: vec![(0usize, v0.build()), (1usize, v1.build())],
+        versions: vec![(0usize, v0.build()), (1usize, v1.build()), (2usize, v2.build())],
         ..Default::default()
     }).unwrap();
 }

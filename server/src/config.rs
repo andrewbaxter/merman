@@ -26,7 +26,6 @@ use {
 
 pub struct Config {
     pub editor_defaults: EditorDefaults,
-    pub editors: Vec<Editor>,
     pub extensions: HashMap<String, Mapping>,
     pub keys: SpecKeys,
     pub language_servers: BTreeMap<String, LanguageServer>,
@@ -36,19 +35,7 @@ pub struct Config {
 
 pub struct LanguageServer {
     pub command: Vec<String>,
-    pub roots: Vec<PathBuf>,
-}
-
-pub struct Editor {
-    pub input: Vec<String>,
-    pub output: Vec<EditorOutput>,
-    pub root: PathBuf,
-    pub server: String,
-}
-
-pub struct EditorOutput {
-    pub name: String,
-    pub source: Option<PathBuf>,
+    pub extensions: Vec<String>,
 }
 
 #[derive(Default)]
@@ -112,7 +99,6 @@ fn config_load_files(files: Vec<PathBuf>) -> Result<Config, loga::Error> {
     let mut keys = SpecKeys::default();
     let mut sources = vec![];
     let mut language_servers = BTreeMap::new();
-    let mut editors = vec![];
     let mut editor_defaults = EditorDefaults::default();
     let mut background = None;
     let mut cursor = None;
@@ -155,24 +141,9 @@ fn config_load_files(files: Vec<PathBuf>) -> Result<Config, loga::Error> {
             if language_servers.contains_key(&name) {
                 continue;
             }
-            let mut roots = vec![];
-            for root in server.roots {
-                if !root.input.is_empty() || !root.output.is_empty() {
-                    editors.push(Editor {
-                        input: root.input.iter().map(|ext| normalize_ext(ext)).collect(),
-                        output: root.output.into_iter().map(|o| EditorOutput {
-                            name: o.name,
-                            source: o.source,
-                        }).collect(),
-                        root: root.path.clone(),
-                        server: name.clone(),
-                    });
-                }
-                roots.push(root.path);
-            }
             language_servers.insert(name, LanguageServer {
                 command: server.command,
-                roots: roots,
+                extensions: server.extensions.iter().map(|ext| normalize_ext(ext)).collect(),
             });
         }
         for (ext, root) in spec.editor_defaults.input {
@@ -197,29 +168,8 @@ fn config_load_files(files: Vec<PathBuf>) -> Result<Config, loga::Error> {
         }
         sources.push(path);
     }
-    for (ext, root) in &editor_defaults.input {
-        if !editors.iter().any(|e| e.root == *root && e.input.contains(ext)) {
-            return Err(
-                loga::err_with(
-                    "The default editor for an extension is not a registered input editor for it",
-                    ea!(extension = ext, root = root.display()),
-                ),
-            );
-        }
-    }
-    for (name, root) in &editor_defaults.output {
-        if !editors.iter().any(|e| e.root == *root && e.output.iter().any(|o| o.name == *name)) {
-            return Err(
-                loga::err_with(
-                    "The default editor for an export type is not a registered output editor for it",
-                    ea!(type_name = name, root = root.display()),
-                ),
-            );
-        }
-    }
     return Ok(Config {
         editor_defaults: editor_defaults,
-        editors: editors,
         extensions: extensions,
         keys: keys,
         language_servers: language_servers,
@@ -289,25 +239,7 @@ pub struct SpecConfig {
 #[serde(deny_unknown_fields)]
 pub struct SpecLanguageServer {
     pub command: Vec<String>,
-    #[serde(default)]
-    pub roots: Vec<SpecRoot>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SpecRoot {
-    #[serde(default)]
-    pub input: Vec<String>,
-    #[serde(default)]
-    pub output: Vec<SpecEditorOutput>,
-    pub path: PathBuf,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SpecEditorOutput {
-    pub name: String,
-    pub source: Option<PathBuf>,
+    pub extensions: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]

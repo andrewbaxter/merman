@@ -36,6 +36,7 @@ pub struct ModelsPanel {
 impl ModelsPanel {
     pub fn models_new(keys: Keymap, ai: Weak<Ai>) -> ModelsPanel {
         let rows = MODELS.iter().map(|(_, name)| ListRow {
+            marks: vec![],
             icon: None,
             spans: vec![],
             text: name.to_string(),

@@ -29,6 +29,7 @@ use {
 
 pub struct ListRow {
     pub icon: Option<&'static str>,
+    pub marks: Vec<(&'static str, String)>,
     pub spans: Vec<(String, String, String)>,
     pub text: String,
 }
@@ -103,6 +104,11 @@ impl List {
                 );
             }
             row.ref_push(el("span").classes(&["merman_name"]).text(&entry.text));
+            for (glyph, title) in &entry.marks {
+                row.ref_push(
+                    el("span").classes(&["merman_icon", "merman_mark"]).attr("title", title).text(glyph),
+                );
+            }
             return row;
         }).collect::<Vec<_>>();
         rows.ref_clear();

@@ -203,6 +203,27 @@
       "Request": {
         "tagged_union": {
           "variants": {
+            "export_list": {
+              "maskoid": {
+                "record": {
+                  "fields": {
+                    "import_state": {
+                      "maskoid": "int"
+                    },
+                    "path": {
+                      "maskoid": {
+                        "list": "string"
+                      }
+                    },
+                    "source": {
+                      "maskoid": {
+                        "ref": "Source"
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "export_read": {
               "maskoid": {
                 "record": {
@@ -281,6 +302,19 @@
       "Response": {
         "tagged_union": {
           "variants": {
+            "export_list": {
+              "maskoid": {
+                "record": {
+                  "fields": {
+                    "entries": {
+                      "maskoid": {
+                        "list": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "export_read": {
               "maskoid": {
                 "record": {

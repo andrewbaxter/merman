@@ -163,7 +163,7 @@ async fn forge_workspace(forge: &Forge, id: &str) -> Result<Rc<HostWorkspace>, S
     let client = Client::client_new(&format!("/build/{}", id));
     let start = client.client_send(ReqStart {}).await?;
     let workspace =
-        host_workspace_new(forge.keys.clone(), client, start.dir, start.locks, start.editors, start.editor_defaults);
+        host_workspace_new(forge.keys.clone(), client, start.dir, start.locks, start.marks, start.editor_defaults);
     forge.builds.borrow_mut().insert(id.to_string(), workspace.clone());
     return Ok(workspace);
 }
@@ -705,7 +705,7 @@ async fn forge_open(
                             dir: path,
                             location: None,
                             parent: None,
-                        }, select));
+                        }, select, None));
                     }.await;
                     inlined
                 };

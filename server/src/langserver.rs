@@ -12,10 +12,14 @@ use {
     std::{
         collections::{
             BTreeMap,
+            BTreeSet,
             HashMap,
         },
         io::Write,
-        path::PathBuf,
+        path::{
+            Path,
+            PathBuf,
+        },
         sync::{
             Arc,
             atomic::{
@@ -43,13 +47,40 @@ pub struct LangServers {
     pub events: Arc<Events>,
     pub logs: PathBuf,
     pub paused: AtomicBool,
+    pub marks: std::sync::Mutex<Marks>,
     pub servers: BTreeMap<String, LangServer>,
 }
 
 pub struct LangServer {
     pub command: Vec<String>,
-    pub roots: Vec<String>,
+    pub extensions: Vec<String>,
     pub state: Mutex<LangServerState>,
+}
+
+#[derive(Default)]
+pub struct Marks {
+    pub editors: BTreeSet<String>,
+    pub roots: BTreeSet<String>,
+}
+
+pub fn marks_api(marks: &Marks) -> merman_api::Marks {
+    return merman_api::Marks {
+        editors: marks.editors.iter().cloned().collect(),
+        roots: marks.roots.iter().cloned().collect(),
+    };
+}
+
+pub fn langserver_roots(ls: &LangServers, name: &str) -> Vec<String> {
+    let server = &ls.servers[name];
+    let marks = ls.marks.lock().unwrap();
+    return marks.roots.union(&marks.editors).filter(|root| langserver_claims(server, root)).cloned().collect();
+}
+
+pub fn langserver_claims(server: &LangServer, path: &str) -> bool {
+    return Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| server.extensions.iter().any(|e| e == &ext.to_lowercase()));
 }
 
 #[derive(Default)]

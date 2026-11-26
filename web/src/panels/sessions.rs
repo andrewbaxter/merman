@@ -82,6 +82,7 @@ impl SessionsPanel {
                             .as_string()
                             .unwrap_or_default();
                     return ListRow {
+                        marks: vec![],
                         spans: vec![],
                         icon: None,
                         text: format!("{} \u{2014} {} ({} messages)", time, first, session.messages),

@@ -78,6 +78,7 @@ impl MenuPanel {
                     |select| targets.iter().position(|t| t.as_ref().is_some_and(|(_, path)| *path == select)),
                 );
         let rows = spec.rows.into_iter().map(|row| ListRow {
+            marks: vec![],
             icon: Some(row.icon.unwrap_or("")),
             spans: vec![],
             text: row.text,
