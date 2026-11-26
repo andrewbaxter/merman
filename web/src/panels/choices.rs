@@ -37,6 +37,7 @@ impl ChoicesPanel {
     pub fn choices_set(&self, choices: &GapChoices) {
         let mut list = self.0.borrow_mut();
         list.rows = choices.choices.iter().map(|c| ListRow {
+            marks: vec![],
             icon: None,
             spans: c.preview.iter().map(|(text, style)| {
                 let style = self.1.syntax_style(style.unwrap_or(0));

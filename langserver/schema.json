@@ -273,6 +273,35 @@
       "Request": {
         "tagged_union": {
           "variants": {
+            "export_list": {
+              "maskoid": {
+                "record": {
+                  "fields": {
+                    "import_state": {
+                      "maskoid": {
+                        "int": {}
+                      }
+                    },
+                    "path": {
+                      "maskoid": {
+                        "list": {
+                          "element": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    },
+                    "source": {
+                      "maskoid": {
+                        "ref": {
+                          "name": "Source"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "export_read": {
               "maskoid": {
                 "record": {
@@ -333,6 +362,23 @@
                 }
               }
             },
+            "roots": {
+              "maskoid": {
+                "record": {
+                  "fields": {
+                    "roots": {
+                      "maskoid": {
+                        "list": {
+                          "element": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "source_read": {
               "maskoid": {
                 "record": {
@@ -354,6 +400,23 @@
       "Response": {
         "tagged_union": {
           "variants": {
+            "export_list": {
+              "maskoid": {
+                "record": {
+                  "fields": {
+                    "entries": {
+                      "maskoid": {
+                        "list": {
+                          "element": {
+                            "string": {}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "export_read": {
               "maskoid": {
                 "record": {
@@ -407,6 +470,11 @@
               }
             },
             "pause": {
+              "maskoid": {
+                "null": {}
+              }
+            },
+            "roots": {
               "maskoid": {
                 "null": {}
               }

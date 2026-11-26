@@ -1,6 +1,12 @@
 use {
     crate::client::Client,
-    merman_api::ReqLangFileState,
+    merman_api::{
+        EditorDefaults,
+        Marks,
+        ReqLangEditorMeta,
+        ReqLangFileState,
+        RespLangEditorMeta,
+    },
     merman_langserver::{
         Announce,
         CompileError,
@@ -11,6 +17,7 @@ use {
         cell::RefCell,
         collections::{
             BTreeMap,
+            BTreeSet,
             HashMap,
             HashSet,
         },
@@ -25,17 +32,37 @@ pub struct LangFile {
     pub compiles: BTreeMap<(String, i64), Compiled>,
 }
 
-pub struct LangEditor {
+#[derive(Clone)]
+pub struct LangExport {
     pub ended_ms: i64,
     pub import_state: i64,
     pub server: String,
     pub source: Source,
+    pub type_name: Option<String>,
+    pub type_source: Option<Source>,
+}
+
+#[derive(Clone)]
+pub struct LangEditor {
+    pub meta: RespLangEditorMeta,
+    pub root: String,
+}
+
+#[derive(Clone)]
+pub enum LangEditorOutput {
+    Shared(LangEditor),
+    Unique,
 }
 
 pub struct Lang {
     pub changed: RefCell<Option<Rc<dyn Fn(&str)>>>,
     pub client: Client,
+    defaults: EditorDefaults,
+    editors: RefCell<HashMap<String, (i64, RespLangEditorMeta)>>,
+    fetching: RefCell<HashMap<String, i64>>,
     files: RefCell<HashMap<String, LangFile>>,
+    marked: RefCell<BTreeSet<String>>,
+    roots: RefCell<BTreeSet<String>>,
     servers: RefCell<BTreeMap<String, bool>>,
 }
 
@@ -46,14 +73,28 @@ pub fn lang_source_key(source: &Source) -> &str {
     }
 }
 
+fn lang_ext(path: &str) -> Option<String> {
+    return Path::new(path).extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase());
+}
+
 impl Lang {
-    pub fn lang_new(client: Client) -> Rc<Lang> {
-        return Rc::new(Lang {
+    pub fn lang_new(client: Client, marks: Marks, defaults: EditorDefaults) -> Rc<Lang> {
+        let lang = Rc::new(Lang {
             client: client,
             changed: RefCell::new(None),
+            defaults: defaults,
+            editors: RefCell::new(HashMap::new()),
+            fetching: RefCell::new(HashMap::new()),
             files: RefCell::new(HashMap::new()),
+            marked: RefCell::new(marks.editors.into_iter().collect()),
+            roots: RefCell::new(marks.roots.into_iter().collect()),
             servers: RefCell::new(BTreeMap::new()),
         });
+        let built = lang.lang_built();
+        for path in built {
+            lang.lang_load(path);
+        }
+        return lang;
     }
 
     fn lang_notify(&self, path: &str) {
@@ -64,7 +105,7 @@ impl Lang {
         return;
     }
 
-    pub fn lang_announce(&self, server: &str, announce: Announce) {
+    pub fn lang_announce(self: &Rc<Self>, server: &str, announce: Announce) {
         let path = {
             let mut files = self.files.borrow_mut();
             match announce {
@@ -95,12 +136,108 @@ impl Lang {
                             files.remove(&path);
                         }
                     }
+                    self.editors.borrow_mut().remove(&path);
                     path
                 },
             }
         };
+        self.lang_editor_refresh(&path);
         self.lang_notify(&path);
         return;
+    }
+
+    fn lang_built(&self) -> Vec<String> {
+        return self.roots.borrow().union(&self.marked.borrow()).cloned().collect();
+    }
+
+    fn lang_editor_refresh(self: &Rc<Self>, path: &str) {
+        if !self.marked.borrow().contains(path) {
+            self.editors.borrow_mut().remove(path);
+            return;
+        }
+        let Some(export) = self.lang_export(path) else {
+            return;
+        };
+        if export.type_name.as_deref() != Some("editor") {
+            self.editors.borrow_mut().remove(path);
+            return;
+        }
+        if self.editors.borrow().get(path).is_some_and(|(ended_ms, _)| *ended_ms == export.ended_ms) {
+            return;
+        }
+        if self.fetching.borrow().get(path) == Some(&export.ended_ms) {
+            return;
+        }
+        self.fetching.borrow_mut().insert(path.to_string(), export.ended_ms);
+        wasm_bindgen_futures::spawn_local({
+            let lang = self.clone();
+            let path = path.to_string();
+            async move {
+                let response = lang.client.client_send(ReqLangEditorMeta {
+                    import_state: export.import_state,
+                    server: export.server,
+                    source: export.source,
+                }).await;
+                if lang.fetching.borrow().get(&path) != Some(&export.ended_ms) {
+                    return;
+                }
+                lang.fetching.borrow_mut().remove(&path);
+                match response {
+                    Ok(meta) => {
+                        lang.editors.borrow_mut().insert(path.clone(), (export.ended_ms, meta));
+                    },
+                    Err(e) => {
+                        web_sys::console::error_1(
+                            &wasm_bindgen::JsValue::from_str(&format!("Reading the editor {}: {}", path, e)),
+                        );
+                        lang.editors.borrow_mut().remove(&path);
+                    },
+                }
+                lang.lang_notify(&path);
+            }
+        });
+        return;
+    }
+
+    pub fn lang_marks_set(self: &Rc<Self>, marks: Marks) {
+        let previous = self.lang_built().into_iter().collect::<BTreeSet<_>>();
+        let changed = {
+            let roots = marks.roots.into_iter().collect::<BTreeSet<_>>();
+            let marked = marks.editors.into_iter().collect::<BTreeSet<_>>();
+            let mut changed = BTreeSet::new();
+            changed.extend(self.roots.borrow().symmetric_difference(&roots).cloned());
+            changed.extend(self.marked.borrow().symmetric_difference(&marked).cloned());
+            *self.roots.borrow_mut() = roots;
+            *self.marked.borrow_mut() = marked;
+            changed
+        };
+        let next = self.lang_built().into_iter().collect::<BTreeSet<_>>();
+        for path in &changed {
+            if !self.marked.borrow().contains(path) {
+                self.editors.borrow_mut().remove(path);
+            }
+            if next.contains(path) && !previous.contains(path) {
+                self.lang_load(path.clone());
+            }
+            self.lang_editor_refresh(path);
+            self.lang_notify(path);
+        }
+        return;
+    }
+
+    pub fn lang_is_root(&self, path: &str) -> bool {
+        return self.roots.borrow().contains(path);
+    }
+
+    pub fn lang_is_marked(&self, path: &str) -> bool {
+        return self.marked.borrow().contains(path);
+    }
+
+    pub fn lang_editor(&self, root: &str) -> Option<LangEditor> {
+        return self.editors.borrow().get(root).map(|(_, meta)| LangEditor {
+            meta: meta.clone(),
+            root: root.to_string(),
+        });
     }
 
     pub fn lang_status(&self, server: &str, running: bool) {
@@ -141,6 +278,7 @@ impl Lang {
                         }
                     }
                 }
+                lang.lang_editor_refresh(&path);
                 lang.lang_notify(&path);
             }
         });
@@ -151,24 +289,79 @@ impl Lang {
         return self.files.borrow().get(path).cloned();
     }
 
-    pub fn lang_editor(&self, path: &str) -> Option<LangEditor> {
+    pub fn lang_export(&self, path: &str) -> Option<LangExport> {
         let files = self.files.borrow();
         let file = files.get(path)?;
         for ((server, import_state), compiled) in &file.compiles {
             let Some(export) = &compiled.export else {
                 continue;
             };
-            if export.type_name.as_deref() != Some("editor") {
-                continue;
-            }
-            return Some(LangEditor {
+            return Some(LangExport {
                 ended_ms: compiled.ended_ms,
                 import_state: *import_state,
                 server: server.clone(),
                 source: compiled.source.clone(),
+                type_name: export.type_name.clone(),
+                type_source: export.type_source.clone(),
             });
         }
         return None;
+    }
+
+    fn lang_editors(&self) -> Vec<LangEditor> {
+        let mut out = self.editors.borrow().iter().map(|(root, (_, meta))| LangEditor {
+            meta: meta.clone(),
+            root: root.clone(),
+        }).collect::<Vec<_>>();
+        out.sort_by(|a, b| (&a.meta.name, &a.root).cmp(&(&b.meta.name, &b.root)));
+        return out;
+    }
+
+    pub fn lang_editors_input(&self, path: &str) -> Vec<LangEditor> {
+        let Some(ext) = lang_ext(path) else {
+            return vec![];
+        };
+        let mut out = self.lang_editors().into_iter().filter(|e| e.meta.input.contains(&ext)).collect::<Vec<_>>();
+        if let Some(default) = self.defaults.input.get(&ext) {
+            if let Some(index) = out.iter().position(|e| e.root == *default) {
+                out[..index + 1].rotate_right(1);
+            }
+        }
+        return out;
+    }
+
+    pub fn lang_editor_input_default(&self, path: &str) -> Option<LangEditor> {
+        let ext = lang_ext(path)?;
+        let root = self.defaults.input.get(&ext)?;
+        return self.lang_editor(root).filter(|e| e.meta.input.contains(&ext));
+    }
+
+    pub fn lang_editors_output(&self, export: &LangExport) -> Vec<LangEditorOutput> {
+        let Some(type_name) = &export.type_name else {
+            return vec![];
+        };
+        let type_source = export.type_source.as_ref().map(|s| lang_source_key(s).to_string());
+        let mut out = vec![];
+        if type_name == "editor" {
+            out.push(LangEditorOutput::Unique);
+        }
+        for editor in self.lang_editors() {
+            let matched = editor.meta.output.iter().any(|o| {
+                return o.name == *type_name && o.source.as_ref().is_none_or(|s| Some(s) == type_source.as_ref());
+            });
+            if matched {
+                out.push(LangEditorOutput::Shared(editor));
+            }
+        }
+        if let Some(default) = self.defaults.output.get(type_name) {
+            if let Some(index) = out.iter().position(|e| match e {
+                LangEditorOutput::Shared(editor) => editor.root == *default,
+                LangEditorOutput::Unique => false,
+            }) {
+                out[..index + 1].rotate_right(1);
+            }
+        }
+        return out;
     }
 
     pub fn lang_errors(&self, path: &str) -> Vec<CompileError> {

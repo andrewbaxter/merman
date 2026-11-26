@@ -32,10 +32,18 @@ pub enum Request {
         import_state: i64,
         path: Vec<String>,
     },
+    ExportList {
+        source: Source,
+        import_state: i64,
+        path: Vec<String>,
+    },
     Pause {
         paused: bool,
     },
     Flush,
+    Roots {
+        roots: Vec<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
@@ -60,10 +68,14 @@ pub enum Response {
     ExportRead {
         bytes_base64: String,
     },
+    ExportList {
+        entries: Vec<String>,
+    },
     Pause,
     Flush {
         compiled: Vec<Compiled>,
     },
+    Roots,
     Failed {
         message: String,
     },

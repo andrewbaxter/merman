@@ -29,10 +29,12 @@ impl ConflictPanel {
     pub fn conflict_new(keys: Keymap, resolve: Box<dyn Fn(bool)>) -> ConflictPanel {
         return ConflictPanel {
             list: RefCell::new(List::list_new(keys, "merman_panel_conflict", "", vec![ListRow {
+                marks: vec![],
                 spans: vec![],
                 icon: Some("\u{e161}"),
                 text: "Keep my changes (overwrite the file)".to_string(),
             }, ListRow {
+                marks: vec![],
                 spans: vec![],
                 icon: Some("\u{e5d5}"),
                 text: "Discard my changes (reload the file)".to_string(),

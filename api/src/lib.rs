@@ -10,6 +10,7 @@ use {
         Deserialize,
         Serialize,
     },
+    std::collections::BTreeMap,
 };
 
 glove::reqresp!(pub api {
@@ -30,6 +31,9 @@ glove::reqresp!(pub api {
     LangFileState(ReqLangFileState) => RespLangFileState,
     LangSourceRead(ReqLangSourceRead) => RespLangSourceRead,
     LangExportOpen(ReqLangExportOpen) => RespLangExportOpen,
+    LangExportRead(ReqLangExportRead) => RespLangExportRead,
+    LangEditorMeta(ReqLangEditorMeta) => RespLangEditorMeta,
+    MarkSet(ReqMarkSet) => RespMarkSet,
     FileRead(ReqFileRead) => RespFileRead,
     FileWrite(ReqFileWrite) => RespFileWrite,
     DocOpen(ReqDocOpen) => RespDocOpen,
@@ -105,6 +109,9 @@ pub enum Event {
         holder: String,
         held: bool,
     },
+    Marks {
+        marks: Marks,
+    },
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
@@ -164,6 +171,77 @@ pub struct ReqLangExportOpen {
     pub import_state: i64,
     pub server: String,
     pub source: Source,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqLangExportRead {
+    pub import_state: i64,
+    pub path: Vec<String>,
+    pub server: String,
+    pub source: Source,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespLangExportRead {
+    pub bytes_base64: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqLangEditorMeta {
+    pub import_state: i64,
+    pub server: String,
+    pub source: Source,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct RespLangEditorMeta {
+    pub input: Vec<String>,
+    pub name: String,
+    pub output: Vec<EditorOutput>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqMarkSet {
+    pub mark: Mark,
+    pub on: bool,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespMarkSet {}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Mark {
+    Editor,
+    Root,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Marks {
+    pub editors: Vec<String>,
+    pub roots: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct EditorOutput {
+    pub name: String,
+    pub source: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct EditorDefaults {
+    pub input: BTreeMap<String, String>,
+    pub output: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -486,9 +564,11 @@ pub struct RespRedo {
 pub struct RespStart {
     pub dir: String,
     pub editable: bool,
+    pub editor_defaults: EditorDefaults,
     pub file: Option<String>,
     pub keys: String,
     pub locks: Vec<Lock>,
+    pub marks: Marks,
     pub theme: String,
 }
 

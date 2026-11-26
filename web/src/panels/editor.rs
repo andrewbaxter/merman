@@ -12,6 +12,7 @@ use {
     merman_api::{
         EXPORT_PATH,
         ReqLangExportOpen,
+        ReqLangExportRead,
         ReqDocEdit,
         ReqDocOpen,
         ReqDocStep,
@@ -19,6 +20,8 @@ use {
         ReqDocWrite,
         ReqFileRead,
         ReqFileWrite,
+        ReqFlush,
+        ReqLangFlush,
     },
     merman_core::{
         direction::DirectionConvert,
@@ -30,10 +33,7 @@ use {
         },
         spec::SpecDirection,
     },
-    merman_langserver::{
-        CompileError,
-        Source,
-    },
+    merman_langserver::CompileError,
     rooting::{
         El,
         el,
@@ -63,21 +63,27 @@ use {
 
 pub struct EditorPanel(Rc<State>);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EditorTarget {
+    Export,
+    File,
+    Module,
+}
+
 struct State {
     closures: RefCell<Vec<Box<dyn Any>>>,
     doc: RefCell<Option<Doc>>,
     element: El,
-    import_state: i64,
     instance: RefCell<Option<Instance>>,
     keys: Keymap,
     lang: Rc<Lang>,
-    loaded: Cell<Option<i64>>,
+    loaded: Cell<Option<(i64, i64)>>,
     path: String,
     pending: RefCell<Vec<KeyStroke>>,
+    program: String,
     root: El,
-    server: String,
-    source: Source,
     status: El,
+    target: EditorTarget,
 }
 
 struct Instance {
@@ -96,29 +102,29 @@ impl EditorPanel {
         keys: Keymap,
         lang: Rc<Lang>,
         path: String,
-        server: String,
-        source: Source,
-        import_state: i64,
+        program: String,
+        target: EditorTarget,
     ) -> EditorPanel {
         let root = el("div").classes(&["merman_editor_root"]);
         let status = el("div").classes(&["merman_editor_status"]).text("Loading");
         let element = el("div").classes(&["merman_editor"]).push(root.clone()).push(status.clone());
-        return EditorPanel(Rc::new(State {
+        let state = Rc::new(State {
             closures: RefCell::new(vec![]),
             doc: RefCell::new(None),
             element: element,
-            import_state: import_state,
             instance: RefCell::new(None),
             keys: keys,
             lang: lang,
             loaded: Cell::new(None),
             path: path,
             pending: RefCell::new(vec![]),
+            program: program,
             root: root,
-            server: server,
-            source: source,
             status: status,
-        }));
+            target: target,
+        });
+        editor_refresh(&state);
+        return EditorPanel(state);
     }
 }
 
@@ -193,9 +199,9 @@ fn editor_memory_read(state: &State, ptr: i32, len: i32) -> Option<Vec<u8>> {
 
 /// The path of the file `name` beside the editor's module; a name reaching outside
 /// the module's directory (a path separator, `.`, `..`) is reported and none.
-fn editor_module_file(state: &State, name: &str) -> Option<String> {
+fn editor_target_file(state: &State, name: &str) -> Option<String> {
     if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
-        editor_status(state, &format!("The editor named a file outside its module's directory: {}", name));
+        editor_status(state, &format!("The editor named a file outside its working directory: {}", name));
         return None;
     }
     let parent = state.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
@@ -268,6 +274,31 @@ fn editor_doc_sync(state: &Rc<State>, force: bool) {
     return;
 }
 
+fn editor_flush(state: &Rc<State>, path: String) {
+    wasm_bindgen_futures::spawn_local({
+        let client = state.lang.client.clone();
+        let state: Weak<State> = Rc::downgrade(state);
+        async move {
+            let flushed = client.client_send(ReqFlush {
+                client: client.id.to_string(),
+                path: path,
+            }).await;
+            if let Err(e) = flushed {
+                if let Some(state) = state.upgrade() {
+                    editor_status(&state, &e);
+                }
+                return;
+            }
+            if let Err(e) = client.client_send(ReqLangFlush {}).await {
+                if let Some(state) = state.upgrade() {
+                    editor_status(&state, &e);
+                }
+            }
+        }
+    });
+    return;
+}
+
 fn editor_fs_done(state: &State, req: i32, result: Result<Vec<u8>, String>) {
     let (status, ptr, len) = match result {
         Ok(bytes) if bytes.is_empty() => (0, 0, 0),
@@ -287,6 +318,354 @@ fn editor_fs_done(state: &State, req: i32, result: Result<Vec<u8>, String>) {
             JsValue::from_f64(len as f64),
         ],
     );
+    return;
+}
+
+fn editor_refresh(state: &Rc<State>) {
+    let Some(program) = state.lang.lang_export(&state.program) else {
+        if state.loaded.get().is_none() {
+            editor_status(state, "Waiting for the editor's build");
+        }
+        return;
+    };
+    let target_ended_ms = match state.target {
+        EditorTarget::Export => match state.lang.lang_export(&state.path) {
+            Some(export) => export.ended_ms,
+            None => {
+                if state.loaded.get().is_none() {
+                    editor_status(state, "Waiting for the export's build");
+                }
+                return;
+            },
+        },
+        EditorTarget::File | EditorTarget::Module => 0,
+    };
+    let loaded = (program.ended_ms, target_ended_ms);
+    if state.loaded.get() == Some(loaded) {
+        return;
+    }
+    state.loaded.set(Some(loaded));
+    editor_stop(state);
+    editor_status(state, "Loading");
+    let open = ReqLangExportOpen {
+        server: program.server,
+        import_state: program.import_state,
+        source: program.source,
+    };
+    let imports = js_sys::Object::new();
+    let mut closures: Vec<Box<dyn Any>> = vec![];
+    let define = |name: &str, function: &JsValue| {
+        js_sys::Reflect::set(&imports, &JsValue::from_str(name), function).unwrap();
+    };
+    {
+        let state: Weak<State> = Rc::downgrade(state);
+        let closure = Closure::wrap(Box::new(move |req: i32, ptr: i32, len: i32| {
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+            if state.target == EditorTarget::Export {
+                let Some((name, export)) =
+                    editor_string(&state, ptr, len).zip(state.lang.lang_export(&state.path)) else {
+                        editor_fs_done(&state, req, Err("bad path".to_string()));
+                        return;
+                    };
+                wasm_bindgen_futures::spawn_local({
+                    let client = state.lang.client.clone();
+                    let state: Weak<State> = Rc::downgrade(&state);
+                    async move {
+                        let result = match client.client_send(ReqLangExportRead {
+                            import_state: export.import_state,
+                            path: name.split('/').map(|s| s.to_string()).collect(),
+                            server: export.server,
+                            source: export.source,
+                        }).await {
+                            Ok(resp) => base64::engine::general_purpose::STANDARD
+                                .decode(resp.bytes_base64)
+                                .map_err(|e| format!("Error decoding the export file's base64: {}", e)),
+                            Err(e) => Err(e),
+                        };
+                        let Some(state) = state.upgrade() else {
+                            return;
+                        };
+                        editor_fs_done(&state, req, result);
+                    }
+                });
+                return;
+            }
+            let Some(path) = editor_string(&state, ptr, len).and_then(|n| editor_target_file(&state, &n)) else {
+                editor_fs_done(&state, req, Err("bad path".to_string()));
+                return;
+            };
+            wasm_bindgen_futures::spawn_local({
+                let client = state.lang.client.clone();
+                let state: Weak<State> = Rc::downgrade(&state);
+                async move {
+                    let result = match client.client_send(ReqFileRead { path: path }).await {
+                        Ok(resp) => base64::engine::general_purpose::STANDARD
+                            .decode(resp.bytes_base64)
+                            .map_err(|e| format!("Error decoding the file's base64: {}", e)),
+                        Err(e) => Err(e),
+                    };
+                    let Some(state) = state.upgrade() else {
+                        return;
+                    };
+                    editor_fs_done(&state, req, result);
+                }
+            });
+        }) as Box<dyn FnMut(i32, i32, i32)>);
+        define("fs_read", closure.as_ref());
+        closures.push(Box::new(closure));
+    }
+    {
+        let state: Weak<State> = Rc::downgrade(state);
+        let closure = Closure::wrap(Box::new(move |req: i32, path_ptr: i32, path_len: i32, ptr: i32, len: i32| {
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+            if state.target == EditorTarget::Export {
+                editor_fs_done(&state, req, Err("an export is read only".to_string()));
+                return;
+            }
+            let Some((path, bytes)) =
+                editor_string(&state, path_ptr, path_len)
+                    .and_then(|n| editor_target_file(&state, &n))
+                    .and_then(|path| Some((path, editor_memory_read(&state, ptr, len)?))) else {
+                    editor_fs_done(&state, req, Err("bad path".to_string()));
+                    return;
+                };
+            wasm_bindgen_futures::spawn_local({
+                let client = state.lang.client.clone();
+                let state: Weak<State> = Rc::downgrade(&state);
+                async move {
+                    let result = client.client_send(ReqFileWrite {
+                        client: client.id.to_string(),
+                        bytes_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                        path: path.clone(),
+                    }).await;
+                    let Some(state) = state.upgrade() else {
+                        return;
+                    };
+                    if result.is_ok() {
+                        editor_flush(&state, path);
+                    }
+                    editor_fs_done(&state, req, result.map(|_| vec![]));
+                }
+            });
+        }) as Box<dyn FnMut(i32, i32, i32, i32, i32)>);
+        define("fs_write", closure.as_ref());
+        closures.push(Box::new(closure));
+    }
+    {
+        let state: Weak<State> = Rc::downgrade(state);
+        let closure = Closure::wrap(Box::new(move |name_ptr: i32, name_len: i32, key_ptr: i32, key_len: i32| {
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+            let Some((path, key)) =
+                editor_string(&state, name_ptr, name_len).and_then(|n| if state.target == EditorTarget::File {
+                    Some(state.path.clone())
+                } else {
+                    editor_target_file(&state, &n)
+                }).and_then(|path| Some((path, editor_string(&state, key_ptr, key_len)?))) else {
+                    return;
+                };
+            let request = ReqDocOpen {
+                editor: format!("{}#{}", state.program, key),
+                path: path,
+            };
+            wasm_bindgen_futures::spawn_local({
+                let client = state.lang.client.clone();
+                let state: Weak<State> = Rc::downgrade(&state);
+                async move {
+                    let (editor, path) = (request.editor.clone(), request.path.clone());
+                    let response = client.client_send(request).await;
+                    let Some(state) = state.upgrade() else {
+                        return;
+                    };
+                    let response = match response {
+                        Ok(response) => response,
+                        Err(e) => {
+                            editor_status(&state, &e);
+                            return;
+                        },
+                    };
+                    *state.doc.borrow_mut() = Some(Doc {
+                        editor: editor,
+                        path: path,
+                        revision: response.revision,
+                    });
+                    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(response.contents_base64) else {
+                        editor_status(&state, "Error decoding the document's base64");
+                        return;
+                    };
+                    let Some(ptr) = editor_deliver(&state, &bytes) else {
+                        return;
+                    };
+                    editor_call(
+                        &state,
+                        "on_doc",
+                        &[JsValue::from_f64(ptr as f64), JsValue::from_f64(bytes.len() as f64)],
+                    );
+                }
+            });
+        }) as Box<dyn FnMut(i32, i32, i32, i32)>);
+        define("doc_open", closure.as_ref());
+        closures.push(Box::new(closure));
+    }
+    {
+        let state: Weak<State> = Rc::downgrade(state);
+        let closure = Closure::wrap(Box::new(move |ptr: i32, len: i32| {
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+            let Some(level) = editor_memory_read(&state, ptr, len) else {
+                return;
+            };
+            let Some(contents) = editor_doc_contents(&state) else {
+                return;
+            };
+            let Some(request) = state.doc.borrow().as_ref().map(|doc| ReqDocEdit {
+                client: state.lang.client.id.to_string(),
+                contents_base64: base64::engine::general_purpose::STANDARD.encode(contents),
+                editor: doc.editor.clone(),
+                level_base64: base64::engine::general_purpose::STANDARD.encode(level),
+                path: doc.path.clone(),
+                revision: doc.revision,
+            }) else {
+                editor_status(&state, "The editor edited a document before opening one");
+                return;
+            };
+            wasm_bindgen_futures::spawn_local({
+                let client = state.lang.client.clone();
+                let state: Weak<State> = Rc::downgrade(&state);
+                async move {
+                    let response = client.client_send(request).await;
+                    let Some(state) = state.upgrade() else {
+                        return;
+                    };
+                    match response {
+                        Ok(response) if response.accepted => {
+                            let path = state.doc.borrow_mut().as_mut().map(|doc| {
+                                doc.revision = response.revision;
+                                return doc.path.clone();
+                            });
+                            if let Some(path) = path {
+                                editor_flush(&state, path);
+                            }
+                        },
+                        Ok(_) => editor_doc_sync(&state, true),
+                        Err(e) => editor_status(&state, &e),
+                    }
+                }
+            });
+        }) as Box<dyn FnMut(i32, i32)>);
+        define("doc_edit", closure.as_ref());
+        closures.push(Box::new(closure));
+    }
+    {
+        let state: Weak<State> = Rc::downgrade(state);
+        let closure = Closure::wrap(Box::new(move |ptr: i32, len: i32| {
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+            let Some(text) = editor_string(&state, ptr, len) else {
+                return;
+            };
+            web_sys::console::log_1(&JsValue::from_str(&text));
+        }) as Box<dyn FnMut(i32, i32)>);
+        define("log", closure.as_ref());
+        closures.push(Box::new(closure));
+    }
+    let host = js_sys::Object::new();
+    js_sys::Reflect::set(&host, &JsValue::from_str("imports"), &imports).unwrap();
+    {
+        let state: Weak<State> = Rc::downgrade(state);
+        let closure = Closure::wrap(Box::new(move |instance: JsValue| {
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+
+            // a wasm instance's exports object has a null prototype, so `dyn_into::<Object>`
+            // (an `instanceof` check) refuses it: it is an object all the same
+            let Ok(exports) = js_sys::Reflect::get(&instance, &JsValue::from_str("exports")) else {
+                editor_status(&state, "The editor's wasm instance has no exports");
+                return;
+            };
+            let exports: js_sys::Object = exports.unchecked_into();
+            let Some(memory) =
+                js_sys::Reflect::get(&exports, &JsValue::from_str("memory"))
+                    .ok()
+                    .and_then(|m| m.dyn_into::<js_sys::WebAssembly::Memory>().ok()) else {
+                    editor_status(&state, "The editor's wasm doesn't export its memory");
+                    return;
+                };
+            *state.instance.borrow_mut() = Some(Instance {
+                exports: exports,
+                memory: memory,
+            });
+        }) as Box<dyn FnMut(JsValue)>);
+        js_sys::Reflect::set(&host, &JsValue::from_str("attach"), closure.as_ref()).unwrap();
+        closures.push(Box::new(closure));
+    }
+    *state.closures.borrow_mut() = closures;
+    let opts = js_sys::Object::new();
+    js_sys::Reflect::set(&opts, &JsValue::from_str("root"), &state.root.raw()).unwrap();
+    js_sys::Reflect::set(&opts, &JsValue::from_str("host"), &host).unwrap();
+    wasm_bindgen_futures::spawn_local({
+        let client = state.lang.client.clone();
+        let state: Weak<State> = Rc::downgrade(state);
+        async move {
+            let started: Result<(), String> = async {
+                // the export's files are served under an id the server mints for this open
+                let base = format!("{}{}/files/", client.client_url(EXPORT_PATH), client.client_send(open).await?.id);
+                js_sys::Reflect::set(
+                    &opts,
+                    &JsValue::from_str("wasm"),
+                    &JsValue::from_str(&format!("{}main.wasm", base)),
+                ).unwrap();
+
+                // `import()` is syntax, not a function wasm-bindgen can bind: a JS function
+                // wrapping it
+                let import = js_sys::Function::new_with_args("url", "return import(url);");
+                let module =
+                    JsFuture::from(
+                        import
+                            .call1(&JsValue::NULL, &JsValue::from_str(&format!("{}main.js", base)))
+                            .map_err(|e| format!("Error importing the editor: {:?}", e))?
+                            .dyn_into::<js_sys::Promise>()
+                            .map_err(|e| format!("Error importing the editor: {:?}", e))?,
+                    )
+                        .await
+                        .map_err(|e| format!("Error importing the editor: {:?}", e))?;
+                let start =
+                    js_sys::Reflect::get(&module, &JsValue::from_str("start"))
+                        .ok()
+                        .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+                        .ok_or_else(|| "The editor's main.js doesn't export start".to_string())?;
+                JsFuture::from(
+                    start
+                        .call1(&JsValue::NULL, &opts)
+                        .map_err(|e| format!("Error starting the editor: {:?}", e))?
+                        .dyn_into::<js_sys::Promise>()
+                        .map_err(|e| format!("Error starting the editor: {:?}", e))?,
+                )
+                    .await
+                    .map_err(|e| format!("Error starting the editor: {:?}", e))?;
+                return Ok(());
+            }.await;
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+            if state.loaded.get() != Some(loaded) {
+                // a newer export's load replaced this one
+                return;
+            }
+            match started {
+                Ok(()) => editor_status(&state, ""),
+                Err(e) => editor_status(&state, &e),
+            }
+        }
+    });
     return;
 }
 
@@ -405,8 +784,12 @@ impl Panel for EditorPanel {
                 };
                 match response {
                     Ok(response) if response.accepted => {
-                        if let Some(doc) = state.doc.borrow_mut().as_mut() {
+                        let path = state.doc.borrow_mut().as_mut().map(|doc| {
                             doc.revision = response.revision;
+                            return doc.path.clone();
+                        });
+                        if let Some(path) = path {
+                            editor_flush(&state, path);
                         }
                     },
                     Ok(_) => editor_doc_sync(&state, true),
@@ -419,298 +802,9 @@ impl Panel for EditorPanel {
 
     fn panel_lang_errors(&self, path: &str, _errors: &[CompileError]) {
         let state = &self.0;
-        if path != state.path {
-            return;
+        if path == state.program || (state.target == EditorTarget::Export && path == state.path) {
+            editor_refresh(state);
         }
-        let Some(export) = state.lang.lang_editor(path) else {
-            return;
-        };
-        let ended_ms = export.ended_ms;
-        if state.loaded.get() == Some(ended_ms) {
-            return;
-        }
-        state.loaded.set(Some(ended_ms));
-        editor_stop(state);
-        editor_status(state, "Loading");
-        let open = ReqLangExportOpen {
-            server: state.server.clone(),
-            import_state: state.import_state,
-            source: state.source.clone(),
-        };
-        let imports = js_sys::Object::new();
-        let mut closures: Vec<Box<dyn Any>> = vec![];
-        let define = |name: &str, function: &JsValue| {
-            js_sys::Reflect::set(&imports, &JsValue::from_str(name), function).unwrap();
-        };
-        {
-            let state: Weak<State> = Rc::downgrade(state);
-            let closure = Closure::wrap(Box::new(move |req: i32, ptr: i32, len: i32| {
-                let Some(state) = state.upgrade() else {
-                    return;
-                };
-                let Some(path) =
-                    editor_string(&state, ptr, len).and_then(|n| editor_module_file(&state, &n)) else {
-                        editor_fs_done(&state, req, Err("bad path".to_string()));
-                        return;
-                    };
-                wasm_bindgen_futures::spawn_local({
-                    let client = state.lang.client.clone();
-                    let state: Weak<State> = Rc::downgrade(&state);
-                    async move {
-                        let result = match client.client_send(ReqFileRead { path: path }).await {
-                            Ok(resp) => base64::engine::general_purpose::STANDARD
-                                .decode(resp.bytes_base64)
-                                .map_err(|e| format!("Error decoding the file's base64: {}", e)),
-                            Err(e) => Err(e),
-                        };
-                        let Some(state) = state.upgrade() else {
-                            return;
-                        };
-                        editor_fs_done(&state, req, result);
-                    }
-                });
-            }) as Box<dyn FnMut(i32, i32, i32)>);
-            define("fs_read", closure.as_ref());
-            closures.push(Box::new(closure));
-        }
-        {
-            let state: Weak<State> = Rc::downgrade(state);
-            let closure = Closure::wrap(Box::new(move |req: i32, path_ptr: i32, path_len: i32, ptr: i32, len: i32| {
-                let Some(state) = state.upgrade() else {
-                    return;
-                };
-                let Some((path, bytes)) =
-                    editor_string(&state, path_ptr, path_len)
-                        .and_then(|n| editor_module_file(&state, &n))
-                        .and_then(|path| Some((path, editor_memory_read(&state, ptr, len)?))) else {
-                        editor_fs_done(&state, req, Err("bad path".to_string()));
-                        return;
-                    };
-                wasm_bindgen_futures::spawn_local({
-                    let client = state.lang.client.clone();
-                    let state: Weak<State> = Rc::downgrade(&state);
-                    async move {
-                        let result = client.client_send(ReqFileWrite {
-                            client: client.id.to_string(),
-                            bytes_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
-                            path: path,
-                        }).await;
-                        let Some(state) = state.upgrade() else {
-                            return;
-                        };
-                        editor_fs_done(&state, req, result.map(|_| vec![]));
-                    }
-                });
-            }) as Box<dyn FnMut(i32, i32, i32, i32, i32)>);
-            define("fs_write", closure.as_ref());
-            closures.push(Box::new(closure));
-        }
-        {
-            let state: Weak<State> = Rc::downgrade(state);
-            let closure = Closure::wrap(Box::new(move |name_ptr: i32, name_len: i32, key_ptr: i32, key_len: i32| {
-                let Some(state) = state.upgrade() else {
-                    return;
-                };
-                let Some((path, key)) =
-                    editor_string(&state, name_ptr, name_len)
-                        .and_then(|n| editor_module_file(&state, &n))
-                        .and_then(|path| Some((path, editor_string(&state, key_ptr, key_len)?))) else {
-                        return;
-                    };
-                let request = ReqDocOpen {
-                    editor: format!("{}#{}", state.path, key),
-                    path: path,
-                };
-                wasm_bindgen_futures::spawn_local({
-                    let client = state.lang.client.clone();
-                    let state: Weak<State> = Rc::downgrade(&state);
-                    async move {
-                        let (editor, path) = (request.editor.clone(), request.path.clone());
-                        let response = client.client_send(request).await;
-                        let Some(state) = state.upgrade() else {
-                            return;
-                        };
-                        let response = match response {
-                            Ok(response) => response,
-                            Err(e) => {
-                                editor_status(&state, &e);
-                                return;
-                            },
-                        };
-                        *state.doc.borrow_mut() = Some(Doc {
-                            editor: editor,
-                            path: path,
-                            revision: response.revision,
-                        });
-                        let Ok(bytes) =
-                            base64::engine::general_purpose::STANDARD.decode(response.contents_base64) else {
-                                editor_status(&state, "Error decoding the document's base64");
-                                return;
-                            };
-                        let Some(ptr) = editor_deliver(&state, &bytes) else {
-                            return;
-                        };
-                        editor_call(
-                            &state,
-                            "on_doc",
-                            &[JsValue::from_f64(ptr as f64), JsValue::from_f64(bytes.len() as f64)],
-                        );
-                    }
-                });
-            }) as Box<dyn FnMut(i32, i32, i32, i32)>);
-            define("doc_open", closure.as_ref());
-            closures.push(Box::new(closure));
-        }
-        {
-            let state: Weak<State> = Rc::downgrade(state);
-            let closure = Closure::wrap(Box::new(move |ptr: i32, len: i32| {
-                let Some(state) = state.upgrade() else {
-                    return;
-                };
-                let Some(level) = editor_memory_read(&state, ptr, len) else {
-                    return;
-                };
-                let Some(contents) = editor_doc_contents(&state) else {
-                    return;
-                };
-                let Some(request) = state.doc.borrow().as_ref().map(|doc| ReqDocEdit {
-                    client: state.lang.client.id.to_string(),
-                    contents_base64: base64::engine::general_purpose::STANDARD.encode(contents),
-                    editor: doc.editor.clone(),
-                    level_base64: base64::engine::general_purpose::STANDARD.encode(level),
-                    path: doc.path.clone(),
-                    revision: doc.revision,
-                }) else {
-                    editor_status(&state, "The editor edited a document before opening one");
-                    return;
-                };
-                wasm_bindgen_futures::spawn_local({
-                    let client = state.lang.client.clone();
-                    let state: Weak<State> = Rc::downgrade(&state);
-                    async move {
-                        let response = client.client_send(request).await;
-                        let Some(state) = state.upgrade() else {
-                            return;
-                        };
-                        match response {
-                            Ok(response) if response.accepted => {
-                                if let Some(doc) = state.doc.borrow_mut().as_mut() {
-                                    doc.revision = response.revision;
-                                }
-                            },
-                            Ok(_) => editor_doc_sync(&state, true),
-                            Err(e) => editor_status(&state, &e),
-                        }
-                    }
-                });
-            }) as Box<dyn FnMut(i32, i32)>);
-            define("doc_edit", closure.as_ref());
-            closures.push(Box::new(closure));
-        }
-        {
-            let state: Weak<State> = Rc::downgrade(state);
-            let closure = Closure::wrap(Box::new(move |ptr: i32, len: i32| {
-                let Some(state) = state.upgrade() else {
-                    return;
-                };
-                let Some(text) = editor_string(&state, ptr, len) else {
-                    return;
-                };
-                web_sys::console::log_1(&JsValue::from_str(&text));
-            }) as Box<dyn FnMut(i32, i32)>);
-            define("log", closure.as_ref());
-            closures.push(Box::new(closure));
-        }
-        let host = js_sys::Object::new();
-        js_sys::Reflect::set(&host, &JsValue::from_str("imports"), &imports).unwrap();
-        {
-            let state: Weak<State> = Rc::downgrade(state);
-            let closure = Closure::wrap(Box::new(move |instance: JsValue| {
-                let Some(state) = state.upgrade() else {
-                    return;
-                };
-
-                // a wasm instance's exports object has a null prototype, so `dyn_into::<Object>`
-                // (an `instanceof` check) refuses it: it is an object all the same
-                let Ok(exports) = js_sys::Reflect::get(&instance, &JsValue::from_str("exports")) else {
-                    editor_status(&state, "The editor's wasm instance has no exports");
-                    return;
-                };
-                let exports: js_sys::Object = exports.unchecked_into();
-                let Some(memory) =
-                    js_sys::Reflect::get(&exports, &JsValue::from_str("memory"))
-                        .ok()
-                        .and_then(|m| m.dyn_into::<js_sys::WebAssembly::Memory>().ok()) else {
-                        editor_status(&state, "The editor's wasm doesn't export its memory");
-                        return;
-                    };
-                *state.instance.borrow_mut() = Some(Instance {
-                    exports: exports,
-                    memory: memory,
-                });
-            }) as Box<dyn FnMut(JsValue)>);
-            js_sys::Reflect::set(&host, &JsValue::from_str("attach"), closure.as_ref()).unwrap();
-            closures.push(Box::new(closure));
-        }
-        *state.closures.borrow_mut() = closures;
-        let opts = js_sys::Object::new();
-        js_sys::Reflect::set(&opts, &JsValue::from_str("root"), &state.root.raw()).unwrap();
-        js_sys::Reflect::set(&opts, &JsValue::from_str("host"), &host).unwrap();
-        wasm_bindgen_futures::spawn_local({
-            let client = state.lang.client.clone();
-            let state: Weak<State> = Rc::downgrade(state);
-            async move {
-                let started: Result<(), String> = async {
-                    // the export's files are served under an id the server mints for this open
-                    let base = format!("{}{}/files/", client.client_url(EXPORT_PATH), client.client_send(open).await?.id);
-                    js_sys::Reflect::set(
-                        &opts,
-                        &JsValue::from_str("wasm"),
-                        &JsValue::from_str(&format!("{}main.wasm", base)),
-                    ).unwrap();
-
-                    // `import()` is syntax, not a function wasm-bindgen can bind: a JS function
-                    // wrapping it
-                    let import = js_sys::Function::new_with_args("url", "return import(url);");
-                    let module =
-                        JsFuture::from(
-                            import
-                                .call1(&JsValue::NULL, &JsValue::from_str(&format!("{}main.js", base)))
-                                .map_err(|e| format!("Error importing the editor: {:?}", e))?
-                                .dyn_into::<js_sys::Promise>()
-                                .map_err(|e| format!("Error importing the editor: {:?}", e))?,
-                        )
-                            .await
-                            .map_err(|e| format!("Error importing the editor: {:?}", e))?;
-                    let start =
-                        js_sys::Reflect::get(&module, &JsValue::from_str("start"))
-                            .ok()
-                            .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
-                            .ok_or_else(|| "The editor's main.js doesn't export start".to_string())?;
-                    JsFuture::from(
-                        start
-                            .call1(&JsValue::NULL, &opts)
-                            .map_err(|e| format!("Error starting the editor: {:?}", e))?
-                            .dyn_into::<js_sys::Promise>()
-                            .map_err(|e| format!("Error starting the editor: {:?}", e))?,
-                    )
-                        .await
-                        .map_err(|e| format!("Error starting the editor: {:?}", e))?;
-                    return Ok(());
-                }.await;
-                let Some(state) = state.upgrade() else {
-                    return;
-                };
-                if state.loaded.get() != Some(ended_ms) {
-                    // a newer export's load replaced this one
-                    return;
-                }
-                match started {
-                    Ok(()) => editor_status(&state, ""),
-                    Err(e) => editor_status(&state, &e),
-                }
-            }
-        });
         return;
     }
 
