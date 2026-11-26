@@ -5,8 +5,8 @@ version.workspace = true
 
 [dependencies]
 schemars = "1"
-schemask_core = "0.1.6"
-schemask_derive = "0.1.6"
+schemask_core = "0.2.1"
+schemask_derive = "0.2.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
