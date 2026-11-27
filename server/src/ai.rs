@@ -242,24 +242,35 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
         None => None,
     };
     let mut prompt = "The user is editing this project's syntax tree files in the merman editor and refers to \
-            places in them as FILE#REF. REF is the id of the nearest enclosing element that has one \
-            (every element's id is at `id` in the file), then a jq path below that element, e.g. \
-            `a.atz#16.variant.bind.value`; without an id the jq path starts from the file's root, e.g. \
-            `a.atz#.v1[0]`. A trailing jq slice selects a range: `#16.variant.seq[1:3]` is elements \
-            1 and 2, `#17.variant.literal.str[0:3]` the first three characters. The files are single-line JSON, \
-            zstd-compressed when the syntax says so, so use `merman-tool` (REF is from the `#` on) rather than text \
-            tools: `merman-tool get FILE REF` \
-            prints the canonical reference, the element id and the JSON there (`--up N` goes N jq levels up from REF \
-            first, a slice counting as one, to see what encloses it; `--depth N` elides what's nested deeper than \
-            N); `merman-tool find FILE PATTERN \
-            [--within REF] [--regex] [--depth N]` prints the same for every value matching a JSON pattern (an \
-            object matches objects having at least its keys, e.g. `'{\"bind\":{\"name\":\"x\"}}'`); \
-            `merman-tool set FILE REF` replaces the JSON at REF with the JSON on stdin (a slice takes an array \
-            or string to splice in, so `[i:i]` inserts); `merman-tool delete FILE REF` removes it. Edits are \
-            checked against the syntax before the file is written. Give new elements an id of -1 and it is \
-            assigned; ids copied from elsewhere in the file are reassigned too. The editor's language servers \
-            don't compile on their own while you run: after editing, run `merman-tool compile` to compile \
-            everything that changed and see the errors (each with FILE#REF locations).".to_string();
+            places in them as FILE#REF. REF is an id, naming the JSON object whose `id` it is, then a jq path \
+            below that object, e.g. `a.atz#16.variant.bind.value`; without an id the jq path starts from the \
+            file's root, e.g. `a.atz#.v1[0]`. A trailing jq slice selects a range: `#16.variant.seq[1:3]` is \
+            elements 1 and 2, `#17.variant.literal.str[0:3]` the first three characters. The files are \
+            single-line JSON, zstd-compressed when the syntax says so, so use `merman-tool` (REF is from the `#` \
+            on) rather than text tools; every command prints JSON. Reading: `merman-tool get FILE REF [--up N] \
+            [--depth N]` prints the canonical reference, the id and the JSON there (`--up` goes N jq levels up, \
+            `--depth` elides deeper nesting); `context FILE REF` lists the enclosing elements from the root down \
+            (reference, syntax type, field, the names each holds); `defs FILE` the top-level expressions; \
+            `names FILE REF` the strings under REF with counts; `imports FILE|DIR`; `find FILE PATTERN \
+            [--within REF] [--regex] [--depth N]` every value matching a JSON pattern (an object matches objects \
+            having at least its keys, e.g. `'{\"bind\":{\"name\":{\"variant\":{\"literal\":{\"str\":\"x\"}}}}}'`; \
+            syntactic, so it can over-match); `check FILE` syntax and id uniqueness; `dups FILE` repeated \
+            subtrees; `diff A B [--expect-same]` an id-insensitive structural diff. Editing (each checks the \
+            result against the syntax before writing, `--out OTHER` writes a copy instead): `set FILE REF` \
+            replaces the JSON at REF with the JSON on stdin (a slice takes an array or string to splice in); \
+            `delete FILE REF`; `insert FILE REF before|after|into [--index N]` (stdin; `into` takes an array \
+            reference); `replace FILE PATTERN TEMPLATE [--within REF] [--all]` (a `\"$name\"` string in the \
+            pattern binds whatever is there and is substituted in the template; `{\"id\":\"$i\"}` keeps an id); \
+            `delete-matching FILE PATTERN [--within REF] [--all]`; `copy FILE FROM REF before|after|into \
+            [--from-file F]`; `move FILE FROM REF before|after|into`; `extract FILE REF NAME [--all]` binds the \
+            expression to NAME before its statement and uses the name (with `--all` also at its equal copies \
+            later in that statement list); `batch FILE` applies a JSON array of these operations from stdin \
+            (`{\"op\":\"set\",\"reference\":R,\"value\":V}`, ops `set delete insert replace delete_matching \
+            copy move extract`, fields named like the flags) in memory and writes once, all or nothing. An edit \
+            matching more than once fails unless `--all`. Give new elements an id of -1 and it is assigned; \
+            ids copied from elsewhere in the file are reassigned too. The editor's language servers don't \
+            compile on their own while you run: after editing, run `merman-tool compile` to compile everything \
+            that changed and see the errors (each with FILE#REF locations)".to_string();
     prompt.push_str(&ai.sandbox.prompt);
     cmd.args(
         [
