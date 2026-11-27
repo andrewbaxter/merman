@@ -9,6 +9,7 @@ use {
     },
     merman_api::api::ReqTrait,
     merman_core::spec::{
+        SpecBack,
         SpecCompression,
         SpecSyntax,
     },
@@ -25,10 +26,17 @@ use {
     merman_core::{
         back::{
             back_atom_segments,
+            back_id_locate,
+            back_id_refine,
             back_locate,
+            back_reference,
         },
         cursor::Located,
-        document::Document,
+        document::{
+            AtomId,
+            Document,
+            Field,
+        },
         merge::merge_documents,
         matcher::{
             match_document,
@@ -43,7 +51,6 @@ use {
     },
     serde_json::Value,
     std::{
-        collections::HashSet,
         io::Read,
         path::{
             Path,
@@ -51,6 +58,10 @@ use {
         },
     },
 };
+
+mod dups;
+mod edit;
+mod diff;
 
 #[derive(Aargvark)]
 struct Args {
@@ -78,6 +89,144 @@ enum Command {
     Compile,
     Show(Show),
     Merge(Merge),
+    Check(Check),
+    Dups(Dups),
+    Context(Context),
+    Names(Names),
+    Defs(Defs),
+    Imports(Imports),
+    Errors,
+    Insert(Insert),
+    Replace(Replace),
+    DeleteMatching(DeleteMatching),
+    Copy(CopyArgs),
+    Move(MoveArgs),
+    Extract(Extract),
+    Batch(Batch),
+    Diff(Diff),
+}
+
+#[derive(Aargvark, Clone, Copy)]
+enum PlaceArg {
+    Before,
+    After,
+    Into,
+}
+
+impl PlaceArg {
+    fn place(self) -> edit::Place {
+        return match self {
+            PlaceArg::Before => edit::Place::Before,
+            PlaceArg::After => edit::Place::After,
+            PlaceArg::Into => edit::Place::Into,
+        };
+    }
+}
+
+#[derive(Aargvark)]
+struct Insert {
+    file: PathBuf,
+    reference: String,
+    place: PlaceArg,
+    index: Option<usize>,
+    out: Option<PathBuf>,
+}
+
+#[derive(Aargvark)]
+struct Replace {
+    file: PathBuf,
+    pattern: String,
+    template: String,
+    within: Option<String>,
+    all: Option<()>,
+    out: Option<PathBuf>,
+}
+
+#[derive(Aargvark)]
+struct DeleteMatching {
+    file: PathBuf,
+    pattern: String,
+    within: Option<String>,
+    all: Option<()>,
+    out: Option<PathBuf>,
+}
+
+#[derive(Aargvark)]
+struct CopyArgs {
+    file: PathBuf,
+    from: String,
+    reference: String,
+    place: PlaceArg,
+    from_file: Option<PathBuf>,
+    index: Option<usize>,
+    out: Option<PathBuf>,
+}
+
+#[derive(Aargvark)]
+struct MoveArgs {
+    file: PathBuf,
+    from: String,
+    reference: String,
+    place: PlaceArg,
+    index: Option<usize>,
+    out: Option<PathBuf>,
+}
+
+#[derive(Aargvark)]
+struct Extract {
+    file: PathBuf,
+    reference: String,
+    name: String,
+    all: Option<()>,
+    out: Option<PathBuf>,
+}
+
+#[derive(Aargvark)]
+struct Batch {
+    file: PathBuf,
+    out: Option<PathBuf>,
+}
+
+#[derive(Aargvark)]
+struct Diff {
+    a: PathBuf,
+    b: PathBuf,
+    expect_same: Option<()>,
+}
+
+#[derive(Aargvark)]
+struct Context {
+    file: PathBuf,
+    reference: String,
+}
+
+#[derive(Aargvark)]
+struct Names {
+    file: PathBuf,
+    reference: String,
+}
+
+#[derive(Aargvark)]
+struct Defs {
+    file: PathBuf,
+}
+
+#[derive(Aargvark)]
+struct Imports {
+    files: Vec<PathBuf>,
+}
+
+#[derive(Aargvark)]
+struct Check {
+    files: Vec<PathBuf>,
+}
+
+#[derive(Aargvark)]
+struct Dups {
+    files: Vec<PathBuf>,
+    min: Option<usize>,
+    top: Option<usize>,
+    budget: Option<()>,
 }
 
 #[derive(Aargvark)]
@@ -101,12 +250,14 @@ struct Find {
 struct Set {
     file: PathBuf,
     reference: String,
+    out: Option<PathBuf>,
 }
 
 #[derive(Aargvark)]
 struct Delete {
     file: PathBuf,
     reference: String,
+    out: Option<PathBuf>,
 }
 
 #[derive(Aargvark)]
@@ -151,6 +302,88 @@ fn load(file: &Path) -> Result<Loaded, loga::Error> {
     });
 }
 
+fn files_expand(files: &[PathBuf]) -> Result<Vec<PathBuf>, loga::Error> {
+    let mut out = vec![];
+    for file in files {
+        if !file.is_dir() {
+            out.push(file.clone());
+            continue;
+        }
+        let config = config_near(&file.join("x"))?;
+        let mut stack = vec![file.clone()];
+        let mut found = vec![];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).context_with("Error reading directory", ea!(dir = dir.display()))? {
+                let path = entry.context_with("Error reading directory", ea!(dir = dir.display()))?.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if config.config_mapping(&path).is_some() {
+                    found.push(path);
+                }
+            }
+        }
+        found.sort();
+        out.extend(found);
+    }
+    return Ok(out);
+}
+
+fn atom_line(loaded: &Loaded, atom: AtomId) -> Value {
+    let a = loaded.document.document_atom(atom);
+    let reference = back_reference(&loaded.syntax, &loaded.document, &Located::Atom(atom), None).reference_format();
+    let mut ids = vec![];
+    let mut stack = vec![&loaded.syntax.syntax_type(a.type_).back];
+    while let Some(spec) = stack.pop() {
+        match spec {
+            SpecBack::String(f) | SpecBack::Number(f) | SpecBack::Literal(f) => ids.push(f.id.clone()),
+            SpecBack::FixedRecord(entries) => stack.extend(entries.iter().rev().filter_map(|e| e.value.as_ref())),
+            SpecBack::FixedArray(elems) | SpecBack::FixedSubArray(elems) => stack.extend(elems.iter().rev()),
+            SpecBack::Pair(pair) => {
+                stack.push(&pair.value);
+                stack.push(&pair.key);
+            },
+            _ => { },
+        }
+    }
+    let names = ids.into_iter().filter_map(|id| match a.fields.get(&id) {
+        Some(Field::Primitive(text)) => Some(text.clone()),
+        _ => None,
+    }).collect::<Vec<_>>();
+    return serde_json::json!({
+        "reference": reference,
+        "type": loaded.syntax.syntax_type(a.type_).id,
+        "field": a.parent.as_ref().map(|p| p.field.clone()),
+        "names": names
+    });
+}
+
+fn lines_print(lines: &[Value]) {
+    if lines.is_empty() {
+        println!("[]");
+        return;
+    }
+    println!("[");
+    for (i, line) in lines.iter().enumerate() {
+        println!("  {}{}", line, if i + 1 < lines.len() {
+            ","
+        } else {
+            ""
+        });
+    }
+    println!("]");
+}
+
+fn atom_at(loaded: &Loaded, path: &[Segment]) -> AtomId {
+    let target = back_locate(&loaded.syntax, &loaded.document, &Reference {
+        id: None,
+        path: path.to_vec(),
+        range: None,
+    }).unwrap();
+    match target.located {
+        Located::Atom(a) | Located::Field(a, _) => return a,
+    }
+}
+
 fn root_serialize(loaded: &Loaded) -> Value {
     return serialize_atom(&loaded.syntax, &loaded.document, loaded.document.root);
 }
@@ -169,20 +402,67 @@ fn reference_path(
         reference,
     ).context_with("Nothing is at this reference", ea!(reference = reference.reference_format()))?;
     let mut path = match reference.id {
-        Some(id) => back_atom_segments(
-            &loaded.syntax,
-            &loaded.document,
-            loaded
-                .document
-                .atoms
-                .iter()
-                .position(|a| a.unique_id == Some(id) || a.back_ids.contains(&id))
-                .unwrap(),
-        ),
+        Some(id) => {
+            let (atom, holder) = back_id_locate(&loaded.syntax, &loaded.document, id).unwrap();
+            let mut path = back_atom_segments(&loaded.syntax, &loaded.document, atom);
+            path.extend(holder);
+            path
+        },
         None => vec![],
     };
     path.extend(reference.path.iter().cloned());
     return Ok((path, reference.range));
+}
+
+enum ImportSource {
+    Local(String),
+    Other(Value),
+}
+
+fn literal_str(value: &Value) -> Option<&str> {
+    return value.get("variant")?.get("literal")?.get("str")?.as_str();
+}
+
+fn imports_walk(value: &Value, out: &mut Vec<(i64, String, String, ImportSource)>) {
+    match value {
+        Value::Object(o) => {
+            if let (Some(id), Some(Value::Object(variant))) =
+                (o.get("id").and_then(|i| i.as_i64()), o.get("variant")) {
+                for kind in ["import", "import_override"] {
+                    let Some(entries) =
+                        variant
+                            .get(kind)
+                            .and_then(|r| r.get("variant"))
+                            .and_then(|r| r.get("record"))
+                            .and_then(|r| r.as_array()) else {
+                            continue;
+                        };
+                    for entry in entries {
+                        let name = entry.get("key").and_then(literal_str).unwrap_or("").to_string();
+                        let source_value = entry.get("value").cloned().unwrap_or(Value::Null);
+                        let local = source_value.get("variant").and_then(|v| v.get("call")).filter(|call| {
+                            let func =
+                                call.get("func").and_then(|f| f.get("variant")).and_then(|f| f.get("field"));
+                            return func.and_then(|f| f.get("key")).and_then(literal_str) == Some("local");
+                        }).and_then(|call| call.get("arg")).and_then(literal_str).map(|s| s.to_string());
+                        out.push((id, kind.to_string(), name, match local {
+                            Some(path) => ImportSource::Local(path),
+                            None => ImportSource::Other(source_value),
+                        }));
+                    }
+                }
+            }
+            for v in o.values() {
+                imports_walk(v, out);
+            }
+        },
+        Value::Array(a) => {
+            for v in a {
+                imports_walk(v, out);
+            }
+        },
+        _ => { },
+    }
 }
 
 fn value_walk<'a>(value: &'a mut Value, path: &[Segment]) -> &'a mut Value {
@@ -218,6 +498,7 @@ fn locate_json(
         if let Some(id) = atom.unique_id {
             reference.id = Some(id);
             reference.path.drain(..back_atom_segments(syntax, document, a).len());
+            back_id_refine(syntax, document, a, &mut reference);
             break;
         }
         at = atom.parent.as_ref().map(|p| p.atom);
@@ -300,71 +581,37 @@ fn find_walk(
     }
 }
 
-fn write(
-    loaded: &Loaded,
-    root: &Value,
-    path: &[Segment],
-    slice: Option<(usize, usize)>,
-) -> Result<(), loga::Error> {
-    let mut document = match match_document(&loaded.syntax, root) {
-        Ok(d) => d,
-        Err(e) => {
-            return Err(
-                loga::err_with(
-                    format!("The edited file doesn't match the syntax, so it wasn't written:\n{}", e.mismatch_format()),
-                    ea!(file = loaded.file.display()),
-                ),
-            );
-        },
-    };
-    let mut inside = vec![];
-    let mut seen = HashSet::new();
-    let mut next = 1;
-    for (index, atom) in document.atoms.iter().enumerate() {
-        let atom_path = back_atom_segments(&loaded.syntax, &document, index);
-        let in_region = atom_path.starts_with(path) && match slice {
-            None => true,
-            Some((begin, count)) => match atom_path.get(path.len()) {
-                Some(Segment::Index(i)) => (begin .. begin + count).contains(i),
-                _ => false,
-            },
-        };
-        if in_region {
-            inside.push(index);
-        } else {
-            seen.extend(atom.back_ids.iter().copied());
-        }
-        for id in &atom.back_ids {
-            next = next.max(id + 1);
-        }
+fn stdin_json() -> Result<Value, loga::Error> {
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text).context("Error reading stdin")?;
+    return source_parse(&text).context("stdin isn't valid JSON");
+}
+
+fn json_arg(text: &str) -> Result<Value, loga::Error> {
+    return serde_json::from_str::<Value>(text).context_with("An argument isn't valid JSON", ea!(argument = text));
+}
+
+fn edit_run(file: &Path, out: Option<&Path>, ops: Vec<edit::Op>) -> Result<(), loga::Error> {
+    let mut loaded = load(file)?;
+    let mut reports = vec![];
+    for (index, op) in ops.iter().enumerate() {
+        reports.push(
+            edit::op_apply(&mut loaded, op).context_with("An edit failed; nothing was written", ea!(op = index))?,
+        );
     }
-    for index in inside {
-        let atom = &mut document.atoms[index];
-        for i in 0 .. atom.back_ids.len() {
-            let id = atom.back_ids[i];
-            if id >= 0 && seen.insert(id) {
-                continue;
-            }
-            atom.back_ids[i] = next;
-            if atom.unique_id == Some(id) {
-                atom.unique_id = Some(next);
-            }
-            next += 1;
-        }
+    {
+        let dest = out.unwrap_or(&loaded.file);
+        let text = format_document(&root_serialize(&loaded));
+        let bytes = encode_document(&text, loaded.compression)?;
+        let temp = dest.with_extension("merman_tool_tmp");
+        std::fs::write(&temp, bytes).context_with("Error writing the edited file", ea!(path = temp.display()))?;
+        std::fs::rename(&temp, dest).context_with("Error replacing the file", ea!(path = dest.display()))?;
     }
-    let text = format_document(&serialize_atom(&loaded.syntax, &document, document.root));
-    let bytes = encode_document(&text, loaded.compression)?;
-    let temp = loaded.file.with_extension("merman_tool_tmp");
-    std::fs::write(&temp, bytes).context_with("Error writing the edited file", ea!(path = temp.display()))?;
-    std::fs::rename(
-        &temp,
-        &loaded.file,
-    ).context_with("Error replacing the file", ea!(path = loaded.file.display()))?;
-    let (reference, id) = locate_json(&loaded.syntax, &document, path, None);
-    println!("{}", serde_json::to_string_pretty(&serde_json::json!({
-        "reference": reference,
-        "id": id
-    })).unwrap());
+    if reports.len() == 1 {
+        println!("{}", serde_json::to_string_pretty(&reports[0]).unwrap());
+    } else {
+        lines_print(&reports);
+    }
     return Ok(());
 }
 
@@ -447,85 +694,133 @@ fn main() {
                 return Ok(());
             },
             Command::Set(set) => {
-                let loaded = load(&set.file)?;
-                let reference = reference_parse(&set.reference)?;
-                let (path, range) = reference_path(&loaded, &reference)?;
-                let mut text = String::new();
-                std::io::stdin().read_to_string(&mut text).context("Error reading the new value from stdin")?;
-                let new = source_parse(&text).context("The new value on stdin isn't valid JSON")?;
-                let mut root = root_serialize(&loaded);
-                let at = value_walk(&mut root, &path);
-                let mut slice = None;
-                match range {
-                    None => *at = new,
-                    Some((begin, end)) => match (at, new) {
-                        (Value::Array(elements), Value::Array(new)) => {
-                            let end = end.min(elements.len());
-                            let begin = begin.min(end);
-                            slice = Some((begin, new.len()));
-                            elements.splice(begin .. end, new);
-                        },
-                        (Value::String(text), Value::String(new)) => {
-                            let end = end.min(text.chars().count());
-                            let begin = begin.min(end);
-                            let byte =
-                                |i: usize| text.char_indices().nth(i).map(|(b, _)| b).unwrap_or(text.len());
-                            text.replace_range(byte(begin) .. byte(end), &new);
-                        },
-                        (at, new) => {
-                            return Err(
-                                loga::err_with(
-                                    "A slice can only be replaced by an array in an array or a string in a string",
-                                    ea!(at = at, new = new),
-                                ),
-                            );
-                        },
-                    },
-                }
-                return write(&loaded, &root, &path, slice);
+                let value = stdin_json()?;
+                return edit_run(&set.file, set.out.as_deref(), vec![edit::Op::Set {
+                    reference: set.reference,
+                    value: value,
+                }]);
             },
             Command::Delete(delete) => {
-                let loaded = load(&delete.file)?;
-                let reference = reference_parse(&delete.reference)?;
-                let (mut path, range) = reference_path(&loaded, &reference)?;
-                let mut root = root_serialize(&loaded);
-                if let Some((begin, end)) = range {
-                    match value_walk(&mut root, &path) {
-                        Value::Array(elements) => {
-                            let end = end.min(elements.len());
-                            elements.drain(begin.min(end) .. end);
-                        },
-                        Value::String(text) => {
-                            let end = end.min(text.chars().count());
-                            let begin = begin.min(end);
-                            let byte =
-                                |i: usize| text.char_indices().nth(i).map(|(b, _)| b).unwrap_or(text.len());
-                            text.replace_range(byte(begin) .. byte(end), "");
-                        },
-                        other => {
-                            return Err(
-                                loga::err_with(
-                                    "Only array elements and string characters can be sliced out",
-                                    ea!(at = other),
-                                ),
-                            );
-                        },
-                    }
-                } else {
-                    let Some(last) = path.pop() else {
-                        return Err(loga::err("The root of the file can't be deleted"));
+                return edit_run(
+                    &delete.file,
+                    delete.out.as_deref(),
+                    vec![edit::Op::Delete { reference: delete.reference }],
+                );
+            },
+            Command::Insert(insert) => {
+                let value = stdin_json()?;
+                return edit_run(&insert.file, insert.out.as_deref(), vec![edit::Op::Insert {
+                    reference: insert.reference,
+                    place: insert.place.place(),
+                    index: insert.index,
+                    value: value,
+                }]);
+            },
+            Command::Replace(replace) => {
+                return edit_run(&replace.file, replace.out.as_deref(), vec![edit::Op::Replace {
+                    pattern: json_arg(&replace.pattern)?,
+                    template: json_arg(&replace.template)?,
+                    within: replace.within,
+                    all: replace.all.is_some(),
+                }]);
+            },
+            Command::DeleteMatching(delete) => {
+                return edit_run(&delete.file, delete.out.as_deref(), vec![edit::Op::DeleteMatching {
+                    pattern: json_arg(&delete.pattern)?,
+                    within: delete.within,
+                    all: delete.all.is_some(),
+                }]);
+            },
+            Command::Copy(copy) => {
+                return edit_run(&copy.file, copy.out.as_deref(), vec![edit::Op::Copy {
+                    from_file: copy.from_file,
+                    from: copy.from,
+                    reference: copy.reference,
+                    place: copy.place.place(),
+                    index: copy.index,
+                }]);
+            },
+            Command::Move(m) => {
+                return edit_run(&m.file, m.out.as_deref(), vec![edit::Op::Move {
+                    from: m.from,
+                    reference: m.reference,
+                    place: m.place.place(),
+                    index: m.index,
+                }]);
+            },
+            Command::Extract(extract) => {
+                return edit_run(&extract.file, extract.out.as_deref(), vec![edit::Op::Extract {
+                    reference: extract.reference,
+                    name: extract.name,
+                    all: extract.all.is_some(),
+                }]);
+            },
+            Command::Batch(batch) => {
+                let ops =
+                    serde_json::from_value::<Vec<edit::Op>>(
+                        stdin_json()?,
+                    ).context("stdin isn't a JSON array of edit operations")?;
+                return edit_run(&batch.file, batch.out.as_deref(), ops);
+            },
+            Command::Diff(d) => {
+                let a = load(&d.a)?;
+                let b = load(&d.b)?;
+                let changes = {
+                    let ra = root_serialize(&a);
+                    let rb = root_serialize(&b);
+                    let mut shapes = diff::Shapes {
+                        hasher: std::hash::RandomState::new(),
+                        hashes: std::collections::HashMap::new(),
                     };
-                    match (value_walk(&mut root, &path), &last) {
-                        (Value::Array(elements), Segment::Index(index)) => {
-                            elements.remove(*index);
-                        },
-                        (Value::Object(entries), Segment::Key(key)) => {
-                            entries.shift_remove(key);
-                        },
-                        _ => unreachable!(),
+                    diff::shape_hash(&mut shapes, &ra);
+                    diff::shape_hash(&mut shapes, &rb);
+                    let mut out = vec![];
+                    diff::diff_walk(&shapes, &ra, &rb, &mut diff::Side {
+                        loaded: &a,
+                        path: vec![],
+                    }, &mut diff::Side {
+                        loaded: &b,
+                        path: vec![],
+                    }, &mut out);
+                    let mut added = std::collections::HashMap::<String, Vec<usize>>::new();
+                    for (i, change) in out.iter().enumerate() {
+                        if change["change"] == "added" {
+                            added.entry(change["hash"].as_str().unwrap().to_string()).or_default().push(i);
+                        }
                     }
+                    let mut moved = std::collections::HashMap::new();
+                    for (i, change) in out.iter().enumerate() {
+                        if change["change"] != "removed" {
+                            continue;
+                        }
+                        if let Some(candidates) = added.get_mut(change["hash"].as_str().unwrap()) {
+                            if !candidates.is_empty() {
+                                moved.insert(candidates.remove(0), i);
+                            }
+                        }
+                    }
+                    let mut result = vec![];
+                    let removed_moved = moved.values().copied().collect::<std::collections::HashSet<_>>();
+                    for (i, change) in out.iter().enumerate() {
+                        if removed_moved.contains(&i) {
+                            continue;
+                        }
+                        let mut change = change.clone();
+                        let object = change.as_object_mut().unwrap();
+                        object.shift_remove("hash");
+                        if let Some(from) = moved.get(&i) {
+                            object.insert("change".to_string(), Value::String("moved".to_string()));
+                            object.insert("a".to_string(), out[*from]["a"].clone());
+                        }
+                        result.push(change);
+                    }
+                    result
+                };
+                lines_print(&changes);
+                if d.expect_same.is_some() && !changes.is_empty() {
+                    std::process::exit(1);
                 }
-                return write(&loaded, &root, &path, Some((0, 0)));
+                return Ok(());
             },
             Command::Compile => {
                 let api_url =
@@ -616,6 +911,354 @@ fn main() {
                 let text = read_document(&show.file, compression)?;
                 let value = source_parse(&text).context_with("Error parsing file", ea!(file = show.file.display()))?;
                 println!("{}", serde_json::to_string_pretty(&value).unwrap());
+                return Ok(());
+            },
+            Command::Check(check) => {
+                let mut failed = false;
+                for file in files_expand(&check.files)? {
+                    let loaded = load(&file)?;
+                    let mut counts = std::collections::BTreeMap::<i64, usize>::new();
+                    for atom in &loaded.document.atoms {
+                        for id in &atom.back_ids {
+                            *counts.entry(*id).or_insert(0) += 1;
+                        }
+                    }
+                    let duplicate =
+                        counts
+                            .iter()
+                            .filter(|(id, n)| **id >= 0 && **n > 1)
+                            .map(|(id, _)| *id)
+                            .collect::<Vec<_>>();
+                    let unassigned = counts.iter().filter(|(id, _)| **id < 0).map(|(_, n)| *n).sum::<usize>();
+                    let ok = duplicate.is_empty() && unassigned == 0;
+                    failed |= !ok;
+                    println!("{}", serde_json::json!({
+                        "file": file.display().to_string(),
+                        "ok": ok,
+                        "duplicate_ids": duplicate,
+                        "unassigned_ids": unassigned
+                    }));
+                }
+                if failed {
+                    std::process::exit(1);
+                }
+                return Ok(());
+            },
+            Command::Dups(d) => {
+                let mut failed = false;
+                for file in files_expand(&d.files)? {
+                    let config = config_near(&file)?;
+                    let (_, compression) = syntax_load(&config, &file)?;
+                    let root =
+                        source_parse(
+                            &read_document(&file, compression)?,
+                        ).context_with("Error parsing file", ea!(file = file.display()))?;
+                    let min = d.min.unwrap_or(20);
+                    let top = d.top.unwrap_or(10);
+                    let mut shapes = dups::Shapes {
+                        hasher: std::hash::RandomState::new(),
+                        nodes: std::collections::HashMap::new(),
+                        classes: std::collections::HashMap::new(),
+                    };
+                    let (_, total) = dups::shape_walk(&mut shapes, &root);
+                    let mut occurrences = std::collections::HashMap::new();
+                    let mut examples = std::collections::HashMap::new();
+                    dups::maximal_walk(&shapes, &root, min, &mut occurrences, &mut examples);
+                    let mut repeats = occurrences.iter().filter(|(_, n)| **n >= 2).map(|(hash, n)| {
+                        let class = &shapes.classes[hash];
+                        return (class.size * (n - 1), *n, class.size, class.example, *hash);
+                    }).collect::<Vec<_>>();
+                    repeats.sort_by(|a, b| b.0.cmp(&a.0).then(b.2.cmp(&a.2)).then(a.3.cmp(&b.3)));
+                    let redundant = repeats.iter().map(|r| r.0).sum::<usize>();
+                    let largest_repeat = repeats.iter().map(|r| r.2).max().unwrap_or(0);
+                    let tops = {
+                        let mut at = &root;
+                        loop {
+                            match at {
+                                Value::Array(a) => break a.iter().collect::<Vec<_>>(),
+                                Value::Object(o) if o.len() == 1 && dups::node_id(at).is_none() => at =
+                                    o.values().next().unwrap(),
+                                _ => break vec![&root],
+                            }
+                        }
+                    };
+                    let mut largest_top = (0usize, None, vec![]);
+                    for t in &tops {
+                        let size = shapes.nodes.get(&(*t as *const Value as usize)).map(|s| s.size).unwrap_or(0);
+                        if size > largest_top.0 {
+                            let mut names = vec![];
+                            dups::strings_collect(t, &mut names, 3);
+                            largest_top = (size, dups::node_id(t), names);
+                        }
+                    }
+                    let share = if total == 0 {
+                        0.
+                    } else {
+                        redundant as f64 / total as f64
+                    };
+                    let mut over_budget = vec![];
+                    if share > dups::BUDGET_SHARE {
+                        over_budget.push(
+                            format!(
+                                "{:.1}% of nodes are copies (budget {:.0}%)",
+                                share * 100.,
+                                dups::BUDGET_SHARE * 100.
+                            ),
+                        );
+                    }
+                    if largest_repeat >= dups::BUDGET_REPEAT {
+                        over_budget.push(
+                            format!("a {}-node subtree repeats (budget < {})", largest_repeat, dups::BUDGET_REPEAT),
+                        );
+                    }
+                    if largest_top.0 > dups::BUDGET_TOP {
+                        over_budget.push(
+                            format!("a top-level expression has {} nodes (budget {})", largest_top.0, dups::BUDGET_TOP),
+                        );
+                    }
+                    let mut json = serde_json::Map::new();
+                    json.insert("file".to_string(), Value::String(file.display().to_string()));
+                    json.insert("nodes".to_string(), total.into());
+                    json.insert("top_level".to_string(), tops.len().into());
+                    json.insert("largest_top_level".to_string(), serde_json::json!({
+                        "reference": largest_top.1.map(|i| format!("#{}", i)),
+                        "nodes": largest_top.0,
+                        "names": largest_top.2
+                    }));
+                    json.insert("copies_share".to_string(), serde_json::json!((share * 1000.).round() / 1000.));
+                    json.insert("largest_repeat".to_string(), largest_repeat.into());
+                    json.insert(
+                        "repeats".to_string(),
+                        Value::Array(repeats.iter().take(top).map(|(red, n, size, example, hash)| {
+                            let mut names = vec![];
+                            dups::strings_collect(examples[hash], &mut names, 12);
+                            return serde_json::json!({
+                                "reference": format !("#{}", example),
+                                "count": n,
+                                "nodes": size,
+                                "copied_nodes": red,
+                                "names": names
+                            });
+                        }).collect()),
+                    );
+                    if d.budget.is_some() && over_budget.is_empty() {
+                        continue;
+                    }
+                    failed |= !over_budget.is_empty();
+                    json.insert("over_budget".to_string(), over_budget.into());
+                    println!("{}", Value::Object(json));
+                }
+                if failed && d.budget.is_some() {
+                    std::process::exit(1);
+                }
+                return Ok(());
+            },
+            Command::Context(c) => {
+                let loaded = load(&c.file)?;
+                let (path, _) = reference_path(&loaded, &reference_parse(&c.reference)?)?;
+                let mut chain = vec![];
+                let mut at = Some(atom_at(&loaded, &path));
+                while let Some(a) = at {
+                    chain.push(atom_line(&loaded, a));
+                    at = loaded.document.document_atom(a).parent.as_ref().map(|p| p.atom);
+                }
+                chain.reverse();
+                lines_print(&chain);
+                return Ok(());
+            },
+            Command::Names(n) => {
+                let loaded = load(&n.file)?;
+                let (path, _) = reference_path(&loaded, &reference_parse(&n.reference)?)?;
+                let mut root = root_serialize(&loaded);
+                let value = value_walk(&mut root, &path).take();
+                let mut counts: Vec<(String, usize)> = {
+                    let mut order = vec![];
+                    let mut counts = std::collections::HashMap::<String, usize>::new();
+                    let mut stack = vec![&value];
+                    while let Some(v) = stack.pop() {
+                        match v {
+                            Value::String(s) => {
+                                let n = counts.entry(s.clone()).or_insert(0);
+                                if *n == 0 {
+                                    order.push(s.clone());
+                                }
+                                *n += 1;
+                            },
+                            Value::Object(o) => stack.extend(o.values().rev()),
+                            Value::Array(a) => stack.extend(a.iter().rev()),
+                            _ => { },
+                        }
+                    }
+                    order.into_iter().map(|s| {
+                        let n = counts[&s];
+                        return (s, n);
+                    }).collect()
+                };
+                counts.sort_by(|a, b| b.1.cmp(&a.1));
+                lines_print(
+                    &counts.into_iter().map(|(name, n)| serde_json::json!([name, n])).collect::<Vec<_>>(),
+                );
+                return Ok(());
+            },
+            Command::Defs(d) => {
+                let loaded = load(&d.file)?;
+                let root = loaded.document.root;
+                let mut lines = vec![];
+                let mut stack = vec![root];
+                while let Some(a) = stack.pop() {
+                    let atom = loaded.document.document_atom(a);
+                    let children = atom.fields.values().find_map(|f| match f {
+                        Field::Array(children) => Some(children.clone()),
+                        _ => None,
+                    });
+                    match children {
+                        Some(children) if a == root || atom.unique_id.is_none() => {
+                            stack.extend(children.into_iter().rev());
+                        },
+                        _ => {
+                            let mut line = atom_line(&loaded, a);
+                            let mut size = 0;
+                            let mut sizes = vec![a];
+                            while let Some(s) = sizes.pop() {
+                                size += 1;
+                                for f in loaded.document.document_atom(s).fields.values() {
+                                    match f {
+                                        Field::Array(c) => sizes.extend(c.iter().copied()),
+                                        Field::Atom(c) => sizes.push(*c),
+                                        Field::Primitive(_) => { },
+                                    }
+                                }
+                            }
+                            line["elements"] = size.into();
+                            line.as_object_mut().unwrap().remove("field");
+                            lines.push(line);
+                        },
+                    }
+                }
+                lines_print(&lines);
+                return Ok(());
+            },
+            Command::Imports(i) => {
+                let mut lines = vec![];
+                for file in files_expand(&i.files)? {
+                    let config = config_near(&file)?;
+                    let (_, compression) = syntax_load(&config, &file)?;
+                    let root =
+                        source_parse(
+                            &read_document(&file, compression)?,
+                        ).context_with("Error parsing file", ea!(file = file.display()))?;
+                    let mut found = vec![];
+                    imports_walk(&root, &mut found);
+                    for (id, kind, name, source) in found {
+                        let source = match source {
+                            ImportSource::Local(path) => {
+                                let resolved = file.parent().unwrap().join(&path);
+                                serde_json::json!({
+                                    "local": path,
+                                    "path": std:: fs:: canonicalize(
+                                        &resolved
+                                    ).map(|p| p.display().to_string()).unwrap_or(resolved.display().to_string()),
+                                    "exists": resolved.is_file()
+                                })
+                            },
+                            ImportSource::Other(value) => serde_json::json!({
+                                "expression": value
+                            }),
+                        };
+                        lines.push(serde_json::json!({
+                            "file": file.display().to_string(),
+                            "reference": format !("#{}", id),
+                            "kind": kind,
+                            "name": name,
+                            "source": source
+                        }));
+                    }
+                }
+                lines_print(&lines);
+                return Ok(());
+            },
+            Command::Errors => {
+                let mut text = String::new();
+                std::io::stdin().read_to_string(&mut text).context("Error reading `at build` output from stdin")?;
+                let build =
+                    serde_json::from_str::<Value>(text.trim()).context("stdin isn't the JSON `at build` prints")?;
+                let Some(errors) = build.get("errors").and_then(|e| e.as_array()) else {
+                    println!("[]");
+                    return Ok(());
+                };
+                let mut modules =
+                    std::collections::HashMap::<String, Option<Result<(Loaded, Option<Value>), String>>>::new();
+                let mut lines = vec![];
+                for error in errors {
+                    let mut locations = vec![];
+                    let mut at = Some(error);
+                    while let Some(loc) = at {
+                        let Some(source) = loc.get("source").and_then(|s| s.as_str()) else {
+                            break;
+                        };
+                        let expr = loc.get("expr").and_then(|e| e.as_i64());
+                        let module = modules.entry(source.to_string()).or_insert_with(|| {
+                            let path = Path::new(source);
+                            if !path.is_file() {
+                                return None;
+                            }
+                            return Some((|| {
+                                let loaded = load(path).map_err(|e| e.to_string())?;
+                                let provenance_path = format!("{}.prov", source);
+                                if !Path::new(&provenance_path).is_file() {
+                                    return Ok((loaded, None));
+                                }
+                                let provenance =
+                                    std::fs::read_to_string(&provenance_path)
+                                        .map_err(|e| e.to_string())
+                                        .and_then(
+                                            |t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()),
+                                        )
+                                        .map_err(|e| format!("Error reading {}: {}", provenance_path, e))?;
+                                return Ok((loaded, Some(provenance)));
+                            })());
+                        });
+                        let mut location = serde_json::Map::new();
+                        location.insert("reference".to_string(), Value::String(match expr {
+                            Some(id) => format!("{}#{}", source, id),
+                            None => source.to_string(),
+                        }));
+                        if let Some(Err(e)) = module.as_ref() {
+                            location.insert("error".to_string(), Value::String(e.clone()));
+                        }
+                        if let (Some(Ok((loaded, provenance))), Some(id)) = (module.as_ref(), expr) {
+                            if let Some((atom, holder)) = back_id_locate(&loaded.syntax, &loaded.document, id) {
+                                let mut path = back_atom_segments(&loaded.syntax, &loaded.document, atom);
+                                path.extend(holder);
+                                let mut chain = vec![];
+                                let mut up = Some(atom_at(loaded, &path));
+                                while let Some(a) = up {
+                                    chain.push(a);
+                                    up = loaded.document.document_atom(a).parent.as_ref().map(|p| p.atom);
+                                }
+                                let builder = provenance.as_ref().and_then(|p| chain.iter().find_map(|a| {
+                                    let id = loaded.document.document_atom(*a).unique_id?;
+                                    return p.get(id.to_string()).cloned();
+                                }));
+                                chain.reverse();
+                                location.insert(
+                                    "context".to_string(),
+                                    Value::Array(chain.iter().map(|a| atom_line(loaded, *a)).collect()),
+                                );
+                                if let Some(builder) = builder {
+                                    location.insert("builder".to_string(), builder);
+                                }
+                            }
+                        }
+                        locations.push(Value::Object(location));
+                        at = loc.get("site");
+                    }
+                    lines.push(serde_json::json!({
+                        "messages": error.get("messages").cloned().unwrap_or(Value::Array(vec![])),
+                        "locations": locations
+                    }));
+                }
+                lines_print(&lines);
                 return Ok(());
             },
             Command::Merge(merge) => {

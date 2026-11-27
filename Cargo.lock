@@ -3257,6 +3257,7 @@ dependencies = [
  "merman_langserver",
  "merman_server",
  "regex",
+ "serde",
  "serde_json",
  "tokio",
 ]

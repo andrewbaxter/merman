@@ -29,16 +29,123 @@ pub fn back_atom_segments(syntax: &Syntax, document: &Document, atom: AtomId) ->
     return out;
 }
 
-pub fn back_locate(syntax: &Syntax, document: &Document, reference: &Reference) -> Option<Target> {
-    let start = match reference.id {
-        Some(id) => document
+pub fn back_id_locate(syntax: &Syntax, document: &Document, id: i64) -> Option<(AtomId, Vec<Segment>)> {
+    let atom =
+        document
             .atoms
             .iter()
             .position(|a| a.unique_id == Some(id))
-            .or_else(|| document.atoms.iter().position(|a| a.back_ids.contains(&id)))?,
-        None => document.root,
+            .or_else(|| document.atoms.iter().position(|a| a.back_ids.contains(&id)))?;
+    let target = document.document_atom(atom).back_ids.iter().position(|i| *i == id)?;
+    return Some((atom, id_holder(syntax, document, atom, target)?));
+}
+
+fn id_holder(syntax: &Syntax, document: &Document, atom: AtomId, target: usize) -> Option<Vec<Segment>> {
+    let mut next_id = 0;
+    let mut path = vec![];
+    if !id_walk(
+        document,
+        atom,
+        &syntax.syntax_type(document.document_atom(atom).type_).back,
+        target,
+        &mut next_id,
+        &mut path,
+    ) {
+        return None;
+    }
+    path.pop();
+    return Some(path);
+}
+
+fn id_walk(
+    document: &Document,
+    atom: AtomId,
+    spec: &SpecBack,
+    target: usize,
+    next_id: &mut usize,
+    path: &mut Vec<Segment>,
+) -> bool {
+    match spec {
+        SpecBack::Id(_) => {
+            let found = *next_id == target;
+            *next_id += 1;
+            return found;
+        },
+        SpecBack::FixedRecord(entries) => {
+            for e in entries {
+                let Some(value) = &e.value else {
+                    continue;
+                };
+                path.push(Segment::Key(e.key.clone()));
+                if id_walk(document, atom, value, target, next_id, path) {
+                    return true;
+                }
+                path.pop();
+            }
+            return false;
+        },
+        SpecBack::FixedArray(elems) => {
+            let mut flat = vec![];
+            flatten(elems, &mut flat);
+            let mut at = 0;
+            for e in flat {
+                if let SpecBack::SubArray(f) = e {
+                    at += field_len(document, atom, &f.id);
+                    continue;
+                }
+                path.push(Segment::Index(at));
+                if id_walk(document, atom, e, target, next_id, path) {
+                    return true;
+                }
+                path.pop();
+                at += 1;
+            }
+            return false;
+        },
+        SpecBack::Pair(pair) => {
+            let mut key_path = vec![];
+            if id_walk(document, atom, &pair.key, target, next_id, &mut key_path) {
+                return false;
+            }
+            return id_walk(document, atom, &pair.value, target, next_id, path);
+        },
+        SpecBack::Array(_) |
+        SpecBack::Atom(_) |
+        SpecBack::FixedLiteral(_) |
+        SpecBack::FixedString(_) |
+        SpecBack::FixedSubArray(_) |
+        SpecBack::Literal(_) |
+        SpecBack::Number(_) |
+        SpecBack::Optional(_) |
+        SpecBack::Record(_) |
+        SpecBack::String(_) |
+        SpecBack::SubArray(_) => return false,
+    }
+}
+
+pub fn back_id_refine(syntax: &Syntax, document: &Document, atom: AtomId, reference: &mut Reference) {
+    let mut best: Option<(i64, Vec<Segment>)> = None;
+    for (index, id) in document.document_atom(atom).back_ids.iter().enumerate() {
+        let Some(holder) = id_holder(syntax, document, atom, index) else {
+            continue;
+        };
+        if reference.path.starts_with(&holder) && best.as_ref().is_none_or(|(_, b)| holder.len() > b.len()) {
+            best = Some((*id, holder));
+        }
+    }
+    if let Some((id, holder)) = best {
+        reference.id = Some(id);
+        reference.path.drain(..holder.len());
+    }
+}
+
+pub fn back_locate(syntax: &Syntax, document: &Document, reference: &Reference) -> Option<Target> {
+    let (start, mut path) = match reference.id {
+        Some(id) => back_id_locate(syntax, document, id)?,
+        None => (document.root, vec![]),
     };
-    let (located, units) = walk_atom(syntax, document, start, &reference.path, reference.range.is_some())?;
+    path.extend(reference.path.iter().cloned());
+    let (located, units) = walk_atom(syntax, document, start, &path, reference.range.is_some())?;
     let range = match (reference.range, units) {
         (None, _) => None,
         (Some((begin, end)), Units::Elements(offset)) => {
@@ -87,7 +194,13 @@ pub fn back_reference(
             id = Some(found);
             let above = back_atom_segments(syntax, document, a).len();
             path.drain(..above);
-            break;
+            let mut reference = Reference {
+                id: id,
+                path: path,
+                range: range,
+            };
+            back_id_refine(syntax, document, a, &mut reference);
+            return reference;
         }
         at = atom.parent.as_ref().map(|p| p.atom);
     }
@@ -363,7 +476,6 @@ fn locations_spec(
         SpecBack::FixedLiteral(_) |
         SpecBack::SubArray(_) |
         SpecBack::FixedSubArray(_) => {
-
         },
     }
 }
