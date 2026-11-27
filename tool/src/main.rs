@@ -59,6 +59,20 @@ use {
     },
 };
 
+macro_rules! out{
+    ($($arg: tt) *) => {
+        {
+            use std::io::Write;
+
+            if let Err(e) = writeln!(std::io::stdout(), $($arg) *) {
+                if e.kind() == std::io::ErrorKind::BrokenPipe {
+                    std::process::exit(0);
+                }
+                panic!("Error writing to stdout: {}", e);
+            }
+        }
+    };
+}
 mod dups;
 mod edit;
 mod diff;
@@ -359,18 +373,18 @@ fn atom_line(loaded: &Loaded, atom: AtomId) -> Value {
 
 fn lines_print(lines: &[Value]) {
     if lines.is_empty() {
-        println!("[]");
+        out!("[]");
         return;
     }
-    println!("[");
+    out!("[");
     for (i, line) in lines.iter().enumerate() {
-        println!("  {}{}", line, if i + 1 < lines.len() {
+        out!("  {}{}", line, if i + 1 < lines.len() {
             ","
         } else {
             ""
         });
     }
-    println!("]");
+    out!("]");
 }
 
 fn atom_at(loaded: &Loaded, path: &[Segment]) -> AtomId {
@@ -608,7 +622,7 @@ fn edit_run(file: &Path, out: Option<&Path>, ops: Vec<edit::Op>) -> Result<(), l
         std::fs::rename(&temp, dest).context_with("Error replacing the file", ea!(path = dest.display()))?;
     }
     if reports.len() == 1 {
-        println!("{}", serde_json::to_string_pretty(&reports[0]).unwrap());
+        out!("{}", serde_json::to_string_pretty(&reports[0]).unwrap());
     } else {
         lines_print(&reports);
     }
@@ -646,7 +660,7 @@ fn main() {
                     value = value_truncate(&value, depth);
                 }
                 let (reference, id) = locate_json(&loaded.syntax, &loaded.document, &path, range);
-                println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                out!("{}", serde_json::to_string_pretty(&serde_json::json!({
                     "reference": reference,
                     "id": id,
                     "value": value
@@ -690,7 +704,7 @@ fn main() {
                     &value,
                     &mut out,
                 );
-                println!("{}", serde_json::to_string_pretty(&Value::Array(out)).unwrap());
+                out!("{}", serde_json::to_string_pretty(&Value::Array(out)).unwrap());
                 return Ok(());
             },
             Command::Set(set) => {
@@ -899,7 +913,7 @@ fn main() {
                     }
                     out.insert(server.server, Value::Array(units));
                 }
-                println!("{}", serde_json::to_string_pretty(&Value::Object(out)).unwrap());
+                out!("{}", serde_json::to_string_pretty(&Value::Object(out)).unwrap());
                 if failed {
                     std::process::exit(1);
                 }
@@ -910,7 +924,7 @@ fn main() {
                 let (_, compression) = syntax_load(&config, &show.file)?;
                 let text = read_document(&show.file, compression)?;
                 let value = source_parse(&text).context_with("Error parsing file", ea!(file = show.file.display()))?;
-                println!("{}", serde_json::to_string_pretty(&value).unwrap());
+                out!("{}", serde_json::to_string_pretty(&value).unwrap());
                 return Ok(());
             },
             Command::Check(check) => {
@@ -932,7 +946,7 @@ fn main() {
                     let unassigned = counts.iter().filter(|(id, _)| **id < 0).map(|(_, n)| *n).sum::<usize>();
                     let ok = duplicate.is_empty() && unassigned == 0;
                     failed |= !ok;
-                    println!("{}", serde_json::json!({
+                    out!("{}", serde_json::json!({
                         "file": file.display().to_string(),
                         "ok": ok,
                         "duplicate_ids": duplicate,
@@ -1046,7 +1060,7 @@ fn main() {
                     }
                     failed |= !over_budget.is_empty();
                     json.insert("over_budget".to_string(), over_budget.into());
-                    println!("{}", Value::Object(json));
+                    out!("{}", Value::Object(json));
                 }
                 if failed && d.budget.is_some() {
                     std::process::exit(1);
@@ -1183,7 +1197,7 @@ fn main() {
                 let build =
                     serde_json::from_str::<Value>(text.trim()).context("stdin isn't the JSON `at build` prints")?;
                 let Some(errors) = build.get("errors").and_then(|e| e.as_array()) else {
-                    println!("[]");
+                    out!("[]");
                     return Ok(());
                 };
                 let mut modules =
