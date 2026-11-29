@@ -78,6 +78,50 @@ mod edit;
 mod pattern;
 mod diff;
 
+/// A path argument. An argument starting with `--` is a flag, never a path, so a
+/// file list stops at the first flag and an unknown flag is reported as unrecognized.
+#[derive(Clone)]
+struct ArgPath(PathBuf);
+
+impl aargvark::traits_impls::AargvarkFromStr for ArgPath {
+    fn build_completer(arg: &str) -> aargvark::traits::AargvarkCompleter {
+        return <PathBuf as aargvark::traits_impls::AargvarkFromStr>::build_completer(arg);
+    }
+
+    fn build_help_pattern(state: &mut aargvark::help::HelpState) -> aargvark::help::HelpPattern {
+        return <PathBuf as aargvark::traits_impls::AargvarkFromStr>::build_help_pattern(state);
+    }
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        if s.starts_with("--") {
+            return Err(format!("[{}] is a flag, not a path", s));
+        }
+        return Ok(ArgPath(<PathBuf as aargvark::traits_impls::AargvarkFromStr>::from_str(s)?));
+    }
+}
+
+/// A text argument (reference, pattern, template, name). An argument starting with
+/// `--` is a flag, never text; JSON text never starts with `--`.
+#[derive(Clone)]
+struct ArgText(String);
+
+impl aargvark::traits_impls::AargvarkFromStr for ArgText {
+    fn build_completer(arg: &str) -> aargvark::traits::AargvarkCompleter {
+        return <String as aargvark::traits_impls::AargvarkFromStr>::build_completer(arg);
+    }
+
+    fn build_help_pattern(state: &mut aargvark::help::HelpState) -> aargvark::help::HelpPattern {
+        return <String as aargvark::traits_impls::AargvarkFromStr>::build_help_pattern(state);
+    }
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        if s.starts_with("--") {
+            return Err(format!("[{}] is a flag, not a value", s));
+        }
+        return Ok(ArgText(<String as aargvark::traits_impls::AargvarkFromStr>::from_str(s)?));
+    }
+}
+
 #[derive(Aargvark)]
 struct Args {
     command: Command,
@@ -140,105 +184,105 @@ impl PlaceArg {
 
 #[derive(Aargvark)]
 struct Insert {
-    file: PathBuf,
-    reference: String,
+    file: ArgPath,
+    reference: ArgText,
     place: PlaceArg,
     index: Option<usize>,
-    out: Option<PathBuf>,
+    out: Option<ArgPath>,
 }
 
 #[derive(Aargvark)]
 struct Replace {
-    file: PathBuf,
-    pattern: String,
-    template: String,
-    within: Option<String>,
+    file: ArgPath,
+    pattern: ArgText,
+    template: ArgText,
+    within: Option<ArgText>,
     all: Option<()>,
-    out: Option<PathBuf>,
+    out: Option<ArgPath>,
 }
 
 #[derive(Aargvark)]
 struct DeleteMatching {
-    file: PathBuf,
-    pattern: String,
-    within: Option<String>,
+    file: ArgPath,
+    pattern: ArgText,
+    within: Option<ArgText>,
     all: Option<()>,
-    out: Option<PathBuf>,
+    out: Option<ArgPath>,
 }
 
 #[derive(Aargvark)]
 struct CopyArgs {
-    file: PathBuf,
-    from: String,
-    reference: String,
+    file: ArgPath,
+    from: ArgText,
+    reference: ArgText,
     place: PlaceArg,
-    from_file: Option<PathBuf>,
+    from_file: Option<ArgPath>,
     index: Option<usize>,
-    out: Option<PathBuf>,
+    out: Option<ArgPath>,
 }
 
 #[derive(Aargvark)]
 struct MoveArgs {
-    file: PathBuf,
-    from: String,
-    reference: String,
+    file: ArgPath,
+    from: ArgText,
+    reference: ArgText,
     place: PlaceArg,
     index: Option<usize>,
-    out: Option<PathBuf>,
+    out: Option<ArgPath>,
 }
 
 #[derive(Aargvark)]
 struct Extract {
-    file: PathBuf,
-    reference: String,
-    name: String,
+    file: ArgPath,
+    reference: ArgText,
+    name: ArgText,
     all: Option<()>,
-    out: Option<PathBuf>,
+    out: Option<ArgPath>,
 }
 
 #[derive(Aargvark)]
 struct Batch {
-    file: PathBuf,
-    out: Option<PathBuf>,
+    file: ArgPath,
+    out: Option<ArgPath>,
 }
 
 #[derive(Aargvark)]
 struct Diff {
-    a: PathBuf,
-    b: PathBuf,
+    a: ArgPath,
+    b: ArgPath,
     expect_same: Option<()>,
 }
 
 #[derive(Aargvark)]
 struct Context {
-    file: PathBuf,
-    reference: String,
+    file: ArgPath,
+    reference: ArgText,
 }
 
 #[derive(Aargvark)]
 struct Names {
-    file: PathBuf,
-    reference: String,
+    file: ArgPath,
+    reference: ArgText,
 }
 
 #[derive(Aargvark)]
 struct Defs {
-    file: PathBuf,
+    file: ArgPath,
 }
 
 #[derive(Aargvark)]
 struct Imports {
-    files: Vec<PathBuf>,
+    files: Vec<ArgPath>,
 }
 
 #[derive(Aargvark)]
 struct Check {
-    files: Vec<PathBuf>,
+    files: Vec<ArgPath>,
 }
 
 #[derive(Aargvark)]
 struct Dups {
-    files: Vec<PathBuf>,
+    files: Vec<ArgPath>,
     min: Option<usize>,
     top: Option<usize>,
     budget: Option<()>,
@@ -246,46 +290,46 @@ struct Dups {
 
 #[derive(Aargvark)]
 struct Get {
-    file: PathBuf,
-    reference: String,
+    file: ArgPath,
+    reference: ArgText,
     up: Option<usize>,
     depth: Option<usize>,
 }
 
 #[derive(Aargvark)]
 struct Find {
-    file: PathBuf,
-    pattern: String,
-    within: Option<String>,
+    file: ArgPath,
+    pattern: ArgText,
+    within: Option<ArgText>,
     regex: Option<()>,
     depth: Option<usize>,
 }
 
 #[derive(Aargvark)]
 struct Set {
-    file: PathBuf,
-    reference: String,
-    out: Option<PathBuf>,
+    file: ArgPath,
+    reference: ArgText,
+    out: Option<ArgPath>,
 }
 
 #[derive(Aargvark)]
 struct Delete {
-    file: PathBuf,
-    reference: String,
-    out: Option<PathBuf>,
+    file: ArgPath,
+    reference: ArgText,
+    out: Option<ArgPath>,
 }
 
 #[derive(Aargvark)]
 struct Show {
-    file: PathBuf,
+    file: ArgPath,
 }
 
 #[derive(Aargvark)]
 struct Merge {
-    base: PathBuf,
-    ours: PathBuf,
-    theirs: PathBuf,
-    path: PathBuf,
+    base: ArgPath,
+    ours: ArgPath,
+    theirs: ArgPath,
+    path: ArgPath,
 }
 
 struct Loaded {
@@ -317,9 +361,9 @@ fn load(file: &Path) -> Result<Loaded, loga::Error> {
     });
 }
 
-fn files_expand(files: &[PathBuf]) -> Result<Vec<PathBuf>, loga::Error> {
+fn files_expand(files: &[ArgPath]) -> Result<Vec<PathBuf>, loga::Error> {
     let mut out = vec![];
-    for file in files {
+    for ArgPath(file) in files {
         if !file.is_dir() {
             out.push(file.clone());
             continue;
@@ -636,8 +680,8 @@ fn main() {
         let args = vark::<Args>();
         match args.command {
             Command::Get(get) => {
-                let loaded = load(&get.file)?;
-                let reference = reference_parse(&get.reference)?;
+                let loaded = load(&get.file.0)?;
+                let reference = reference_parse(&get.reference.0)?;
                 let (mut path, mut range) = reference_path(&loaded, &reference)?;
                 if let Some(up) = get.up.filter(|up| *up > 0) {
                     path.truncate(path.len().saturating_sub(up - range.is_some() as usize));
@@ -670,14 +714,14 @@ fn main() {
                 return Ok(());
             },
             Command::Find(find) => {
-                let loaded = load(&find.file)?;
+                let loaded = load(&find.file.0)?;
                 let pattern =
                     serde_json::from_str::<Value>(
-                        &find.pattern,
-                    ).context_with("The pattern isn't valid JSON", ea!(pattern = find.pattern))?;
+                        &find.pattern.0,
+                    ).context_with("The pattern isn't valid JSON", ea!(pattern = find.pattern.0))?;
                 pattern::pattern_validate(&pattern, find.regex.is_some())?;
                 let mut path = match &find.within {
-                    Some(within) => reference_path(&loaded, &reference_parse(within)?)?.0,
+                    Some(within) => reference_path(&loaded, &reference_parse(&within.0)?)?.0,
                     None => vec![],
                 };
                 let mut root = root_serialize(&loaded);
@@ -697,63 +741,63 @@ fn main() {
             },
             Command::Set(set) => {
                 let value = stdin_json()?;
-                return edit_run(&set.file, set.out.as_deref(), vec![edit::Op::Set {
-                    reference: set.reference,
+                return edit_run(&set.file.0, set.out.as_ref().map(|o| o.0.as_path()), vec![edit::Op::Set {
+                    reference: set.reference.0,
                     value: value,
                 }]);
             },
             Command::Delete(delete) => {
                 return edit_run(
-                    &delete.file,
-                    delete.out.as_deref(),
-                    vec![edit::Op::Delete { reference: delete.reference }],
+                    &delete.file.0,
+                    delete.out.as_ref().map(|o| o.0.as_path()),
+                    vec![edit::Op::Delete { reference: delete.reference.0 }],
                 );
             },
             Command::Insert(insert) => {
                 let value = stdin_json()?;
-                return edit_run(&insert.file, insert.out.as_deref(), vec![edit::Op::Insert {
-                    reference: insert.reference,
+                return edit_run(&insert.file.0, insert.out.as_ref().map(|o| o.0.as_path()), vec![edit::Op::Insert {
+                    reference: insert.reference.0,
                     place: insert.place.place(),
                     index: insert.index,
                     value: value,
                 }]);
             },
             Command::Replace(replace) => {
-                return edit_run(&replace.file, replace.out.as_deref(), vec![edit::Op::Replace {
-                    pattern: json_arg(&replace.pattern)?,
-                    template: json_arg(&replace.template)?,
-                    within: replace.within,
+                return edit_run(&replace.file.0, replace.out.as_ref().map(|o| o.0.as_path()), vec![edit::Op::Replace {
+                    pattern: json_arg(&replace.pattern.0)?,
+                    template: json_arg(&replace.template.0)?,
+                    within: replace.within.map(|w| w.0),
                     all: replace.all.is_some(),
                 }]);
             },
             Command::DeleteMatching(delete) => {
-                return edit_run(&delete.file, delete.out.as_deref(), vec![edit::Op::DeleteMatching {
-                    pattern: json_arg(&delete.pattern)?,
-                    within: delete.within,
+                return edit_run(&delete.file.0, delete.out.as_ref().map(|o| o.0.as_path()), vec![edit::Op::DeleteMatching {
+                    pattern: json_arg(&delete.pattern.0)?,
+                    within: delete.within.map(|w| w.0),
                     all: delete.all.is_some(),
                 }]);
             },
             Command::Copy(copy) => {
-                return edit_run(&copy.file, copy.out.as_deref(), vec![edit::Op::Copy {
-                    from_file: copy.from_file,
-                    from: copy.from,
-                    reference: copy.reference,
+                return edit_run(&copy.file.0, copy.out.as_ref().map(|o| o.0.as_path()), vec![edit::Op::Copy {
+                    from_file: copy.from_file.map(|f| f.0),
+                    from: copy.from.0,
+                    reference: copy.reference.0,
                     place: copy.place.place(),
                     index: copy.index,
                 }]);
             },
             Command::Move(m) => {
-                return edit_run(&m.file, m.out.as_deref(), vec![edit::Op::Move {
-                    from: m.from,
-                    reference: m.reference,
+                return edit_run(&m.file.0, m.out.as_ref().map(|o| o.0.as_path()), vec![edit::Op::Move {
+                    from: m.from.0,
+                    reference: m.reference.0,
                     place: m.place.place(),
                     index: m.index,
                 }]);
             },
             Command::Extract(extract) => {
-                return edit_run(&extract.file, extract.out.as_deref(), vec![edit::Op::Extract {
-                    reference: extract.reference,
-                    name: extract.name,
+                return edit_run(&extract.file.0, extract.out.as_ref().map(|o| o.0.as_path()), vec![edit::Op::Extract {
+                    reference: extract.reference.0,
+                    name: extract.name.0,
                     all: extract.all.is_some(),
                 }]);
             },
@@ -762,11 +806,11 @@ fn main() {
                     serde_json::from_value::<Vec<edit::Op>>(
                         stdin_json()?,
                     ).context("stdin isn't a JSON array of edit operations")?;
-                return edit_run(&batch.file, batch.out.as_deref(), ops);
+                return edit_run(&batch.file.0, batch.out.as_ref().map(|o| o.0.as_path()), ops);
             },
             Command::Diff(d) => {
-                let a = load(&d.a)?;
-                let b = load(&d.b)?;
+                let a = load(&d.a.0)?;
+                let b = load(&d.b.0)?;
                 let changes = {
                     let ra = root_serialize(&a);
                     let rb = root_serialize(&b);
@@ -908,10 +952,10 @@ fn main() {
                 return Ok(());
             },
             Command::Show(show) => {
-                let config = config_near(&show.file)?;
-                let (_, compression) = syntax_load(&config, &show.file)?;
-                let text = read_document(&show.file, compression)?;
-                let value = source_parse(&text).context_with("Error parsing file", ea!(file = show.file.display()))?;
+                let config = config_near(&show.file.0)?;
+                let (_, compression) = syntax_load(&config, &show.file.0)?;
+                let text = read_document(&show.file.0, compression)?;
+                let value = source_parse(&text).context_with("Error parsing file", ea!(file = show.file.0.display()))?;
                 out!("{}", serde_json::to_string_pretty(&value).unwrap());
                 return Ok(());
             },
@@ -1058,8 +1102,8 @@ fn main() {
                 return Ok(());
             },
             Command::Context(c) => {
-                let loaded = load(&c.file)?;
-                let (path, _) = reference_path(&loaded, &reference_parse(&c.reference)?)?;
+                let loaded = load(&c.file.0)?;
+                let (path, _) = reference_path(&loaded, &reference_parse(&c.reference.0)?)?;
                 let mut chain = vec![];
                 let mut at = Some(atom_at(&loaded, &path));
                 while let Some(a) = at {
@@ -1071,8 +1115,8 @@ fn main() {
                 return Ok(());
             },
             Command::Names(n) => {
-                let loaded = load(&n.file)?;
-                let (path, _) = reference_path(&loaded, &reference_parse(&n.reference)?)?;
+                let loaded = load(&n.file.0)?;
+                let (path, _) = reference_path(&loaded, &reference_parse(&n.reference.0)?)?;
                 let mut root = root_serialize(&loaded);
                 let value = value_walk(&mut root, &path).take();
                 let mut counts: Vec<(String, usize)> = {
@@ -1105,7 +1149,7 @@ fn main() {
                 return Ok(());
             },
             Command::Defs(d) => {
-                let loaded = load(&d.file)?;
+                let loaded = load(&d.file.0)?;
                 let root = loaded.document.root;
                 let mut lines = vec![];
                 let mut stack = vec![root];
@@ -1266,8 +1310,8 @@ fn main() {
                 return Ok(());
             },
             Command::Merge(merge) => {
-                let config = config_near(&merge.path)?;
-                let (syntax_text, compression) = syntax_load(&config, &merge.path)?;
+                let config = config_near(&merge.path.0)?;
+                let (syntax_text, compression) = syntax_load(&config, &merge.path.0)?;
                 let syntax =
                     match Syntax::syntax_resolve(
                         serde_json::from_str::<SpecSyntax>(&syntax_text).unwrap(),
@@ -1279,7 +1323,7 @@ fn main() {
                                 loga::agg_err_with(
                                     "Errors in syntax",
                                     errors.0.into_iter().map(|e| loga::err(e.to_string())).collect(),
-                                    ea!(path = merge.path.display()),
+                                    ea!(path = merge.path.0.display()),
                                 ),
                             );
                         },
@@ -1290,20 +1334,20 @@ fn main() {
                         &text,
                     ).context_with(
                         "Error parsing merge input",
-                        ea!(file = file.display(), path = merge.path.display()),
+                        ea!(file = file.display(), path = merge.path.0.display()),
                     );
                 };
-                let base = parse(&merge.base)?;
-                let ours = parse(&merge.ours)?;
-                let theirs = parse(&merge.theirs)?;
+                let base = parse(&merge.base.0)?;
+                let ours = parse(&merge.ours.0)?;
+                let theirs = parse(&merge.theirs.0)?;
                 let conflicts = match merge_documents(&base, &ours, &theirs) {
                     Ok(merged) => match match_document(&syntax, &merged) {
                         Ok(_) => {
                             let bytes = encode_document(&format_document(&merged), compression)?;
                             std::fs::write(
-                                &merge.ours,
+                                &merge.ours.0,
                                 bytes,
-                            ).context_with("Error writing the merged file", ea!(path = merge.ours.display()))?;
+                            ).context_with("Error writing the merged file", ea!(path = merge.ours.0.display()))?;
                             return Ok(());
                         },
                         Err(e) => vec![serde_json::json!({
@@ -1322,7 +1366,7 @@ fn main() {
                         "theirs": c.theirs
                     })).collect(),
                 };
-                let mut conflict_path = merge.path.clone().into_os_string();
+                let mut conflict_path = merge.path.0.clone().into_os_string();
                 conflict_path.push(".merman-conflict.json");
                 let conflict_path = PathBuf::from(conflict_path);
                 std::fs::write(&conflict_path, serde_json::to_string_pretty(&serde_json::json!({
@@ -1331,7 +1375,7 @@ fn main() {
                 eprintln!(
                     "{} merge conflicts in {}, details in {}",
                     conflicts.len(),
-                    merge.path.display(),
+                    merge.path.0.display(),
                     conflict_path.display()
                 );
                 std::process::exit(1);
