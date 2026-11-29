@@ -75,6 +75,7 @@ macro_rules! out{
 }
 mod dups;
 mod edit;
+mod pattern;
 mod diff;
 
 #[derive(Aargvark)]
@@ -342,11 +343,11 @@ fn files_expand(files: &[PathBuf]) -> Result<Vec<PathBuf>, loga::Error> {
     return Ok(out);
 }
 
-fn atom_line(loaded: &Loaded, atom: AtomId) -> Value {
-    let a = loaded.document.document_atom(atom);
-    let reference = back_reference(&loaded.syntax, &loaded.document, &Located::Atom(atom), None).reference_format();
+fn atom_line(syntax: &Syntax, document: &Document, atom: AtomId) -> Value {
+    let a = document.document_atom(atom);
+    let reference = back_reference(syntax, document, &Located::Atom(atom), None).reference_format();
     let mut ids = vec![];
-    let mut stack = vec![&loaded.syntax.syntax_type(a.type_).back];
+    let mut stack = vec![&syntax.syntax_type(a.type_).back];
     while let Some(spec) = stack.pop() {
         match spec {
             SpecBack::String(f) | SpecBack::Number(f) | SpecBack::Literal(f) => ids.push(f.id.clone()),
@@ -365,10 +366,29 @@ fn atom_line(loaded: &Loaded, atom: AtomId) -> Value {
     }).collect::<Vec<_>>();
     return serde_json::json!({
         "reference": reference,
-        "type": loaded.syntax.syntax_type(a.type_).id,
+        "type": syntax.syntax_type(a.type_).id,
         "field": a.parent.as_ref().map(|p| p.field.clone()),
         "names": names
     });
+}
+
+/// One line per atom that matched no type of the syntax (see `Document::document_unmatched`).
+fn unmatched_lines(syntax: &Syntax, document: &Document) -> Vec<Value> {
+    return document.document_unmatched(syntax).into_iter().map(|atom| atom_line(syntax, document, atom)).collect();
+}
+
+/// Fails with `message` and the unmatched atoms when `document` has any.
+fn unmatched_check(syntax: &Syntax, document: &Document, message: &str) -> Result<(), loga::Error> {
+    let lines = unmatched_lines(syntax, document);
+    if lines.is_empty() {
+        return Ok(());
+    }
+    return Err(
+        loga::err_with(
+            message,
+            ea!(unmatched = lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")),
+        ),
+    );
 }
 
 fn lines_print(lines: &[Value]) {
@@ -523,24 +543,6 @@ fn locate_json(
     return (reference.reference_format(), reference.id);
 }
 
-fn pattern_match(pattern: &Value, value: &Value, regex: bool) -> bool {
-    match (pattern, value) {
-        (Value::Object(p), Value::Object(v)) => {
-            return p.iter().all(|(k, pv)| v.get(k).is_some_and(|vv| pattern_match(pv, vv, regex)));
-        },
-        (Value::Array(p), Value::Array(v)) => {
-            return p.len() == v.len() && p.iter().zip(v).all(|(pv, vv)| pattern_match(pv, vv, regex));
-        },
-        (Value::String(p), Value::String(v)) => {
-            if regex {
-                return regex::Regex::new(p).is_ok_and(|r| r.is_match(v));
-            }
-            return p == v;
-        },
-        _ => return pattern == value,
-    }
-}
-
 fn value_truncate(value: &Value, depth: usize) -> Value {
     match value {
         Value::Object(o) => {
@@ -568,7 +570,7 @@ fn find_walk(
     value: &Value,
     out: &mut Vec<Value>,
 ) {
-    if pattern_match(pattern, value, regex) {
+    if pattern::pattern_match(pattern, value, regex, &mut std::collections::HashMap::new()) {
         let (reference, id) = locate_json(&loaded.syntax, &loaded.document, path, None);
         out.push(serde_json::json!({
             "reference": reference,
@@ -673,21 +675,7 @@ fn main() {
                     serde_json::from_str::<Value>(
                         &find.pattern,
                     ).context_with("The pattern isn't valid JSON", ea!(pattern = find.pattern))?;
-                if find.regex.is_some() {
-                    let mut stack = vec![&pattern];
-                    while let Some(v) = stack.pop() {
-                        match v {
-                            Value::String(p) => {
-                                regex::Regex::new(
-                                    p,
-                                ).context_with("Bad regular expression in the pattern", ea!(pattern = p))?;
-                            },
-                            Value::Object(o) => stack.extend(o.values()),
-                            Value::Array(a) => stack.extend(a),
-                            _ => { },
-                        }
-                    }
-                }
+                pattern::pattern_validate(&pattern, find.regex.is_some())?;
                 let mut path = match &find.within {
                     Some(within) => reference_path(&loaded, &reference_parse(within)?)?.0,
                     None => vec![],
@@ -944,13 +932,15 @@ fn main() {
                             .map(|(id, _)| *id)
                             .collect::<Vec<_>>();
                     let unassigned = counts.iter().filter(|(id, _)| **id < 0).map(|(_, n)| *n).sum::<usize>();
-                    let ok = duplicate.is_empty() && unassigned == 0;
+                    let unmatched = unmatched_lines(&loaded.syntax, &loaded.document);
+                    let ok = duplicate.is_empty() && unassigned == 0 && unmatched.is_empty();
                     failed |= !ok;
                     out!("{}", serde_json::json!({
                         "file": file.display().to_string(),
                         "ok": ok,
                         "duplicate_ids": duplicate,
-                        "unassigned_ids": unassigned
+                        "unassigned_ids": unassigned,
+                        "unmatched": unmatched
                     }));
                 }
                 if failed {
@@ -1073,7 +1063,7 @@ fn main() {
                 let mut chain = vec![];
                 let mut at = Some(atom_at(&loaded, &path));
                 while let Some(a) = at {
-                    chain.push(atom_line(&loaded, a));
+                    chain.push(atom_line(&loaded.syntax, &loaded.document, a));
                     at = loaded.document.document_atom(a).parent.as_ref().map(|p| p.atom);
                 }
                 chain.reverse();
@@ -1130,7 +1120,7 @@ fn main() {
                             stack.extend(children.into_iter().rev());
                         },
                         _ => {
-                            let mut line = atom_line(&loaded, a);
+                            let mut line = atom_line(&loaded.syntax, &loaded.document, a);
                             let mut size = 0;
                             let mut sizes = vec![a];
                             while let Some(s) = sizes.pop() {
@@ -1257,7 +1247,7 @@ fn main() {
                                 chain.reverse();
                                 location.insert(
                                     "context".to_string(),
-                                    Value::Array(chain.iter().map(|a| atom_line(loaded, *a)).collect()),
+                                    Value::Array(chain.iter().map(|a| atom_line(&loaded.syntax, &loaded.document, *a)).collect()),
                                 );
                                 if let Some(builder) = builder {
                                     location.insert("builder".to_string(), builder);

@@ -3,9 +3,17 @@ use {
         Loaded,
         load,
         locate_json,
+        pattern::{
+            pattern_match,
+            pattern_validate,
+            strip_ids,
+            template_fill,
+            template_validate,
+        },
         reference_parse,
         reference_path,
         root_serialize,
+        unmatched_check,
         value_walk,
     },
     loga::ea,
@@ -107,6 +115,7 @@ pub fn rematch(loaded: &mut Loaded, root: &Value, regions: &[Region]) -> Result<
             );
         },
     };
+    unmatched_check(&loaded.syntax, &document, "The edited file has JSON that matches no type of the syntax, so it wasn't written")?;
     let mut containing = vec![];
     let mut inside = vec![];
     let mut seen = HashSet::new();
@@ -150,66 +159,6 @@ pub fn rematch(loaded: &mut Loaded, root: &Value, regions: &[Region]) -> Result<
     return Ok(());
 }
 
-fn strip_ids(value: &Value) -> Value {
-    match value {
-        Value::Object(o) => return Value::Object(
-            o
-                .iter()
-                .filter(|(k, v)| !(*k == "id" && v.is_i64()))
-                .map(|(k, v)| (k.clone(), strip_ids(v)))
-                .collect(),
-        ),
-        Value::Array(a) => return Value::Array(a.iter().map(strip_ids).collect()),
-        other => return other.clone(),
-    }
-}
-
-fn hole_match(pattern: &Value, value: &Value, bindings: &mut HashMap<String, Value>) -> bool {
-    match (pattern, value) {
-        (Value::String(p), _) if p.starts_with('$') && !p.starts_with("$$") => {
-            let name = p[1..].to_string();
-            match bindings.get(&name) {
-                Some(bound) => return strip_ids(bound) == strip_ids(value),
-                None => {
-                    bindings.insert(name, value.clone());
-                    return true;
-                },
-            }
-        },
-        (Value::String(p), Value::String(v)) if p.starts_with("$$") => return p[1..] == *v,
-        (Value::Object(p), Value::Object(v)) => {
-            return p.iter().all(|(k, pv)| v.get(k).is_some_and(|vv| hole_match(pv, vv, bindings)));
-        },
-        (Value::Array(p), Value::Array(v)) => {
-            return p.len() == v.len() && p.iter().zip(v).all(|(pv, vv)| hole_match(pv, vv, bindings));
-        },
-        _ => return pattern == value,
-    }
-}
-
-fn template_fill(template: &Value, bindings: &HashMap<String, Value>) -> Result<Value, loga::Error> {
-    match template {
-        Value::String(t) if t.starts_with("$$") => return Ok(Value::String(t[1..].to_string())),
-        Value::String(t) if t.starts_with('$') => {
-            return bindings
-                .get(&t[1..])
-                .cloned()
-                .ok_or_else(|| loga::err_with("The template uses a hole the pattern doesn't bind", ea!(hole = t)));
-        },
-        Value::Object(o) => {
-            let mut out = serde_json::Map::new();
-            for (k, v) in o {
-                out.insert(k.clone(), template_fill(v, bindings)?);
-            }
-            return Ok(Value::Object(out));
-        },
-        Value::Array(a) => return Ok(
-            Value::Array(a.iter().map(|v| template_fill(v, bindings)).collect::<Result<_, _>>()?),
-        ),
-        other => return Ok(other.clone()),
-    }
-}
-
 fn matches_collect(
     pattern: &Value,
     value: &Value,
@@ -217,7 +166,7 @@ fn matches_collect(
     out: &mut Vec<(Vec<Segment>, HashMap<String, Value>)>,
 ) {
     let mut bindings = HashMap::new();
-    if hole_match(pattern, value, &mut bindings) {
+    if pattern_match(pattern, value, false, &mut bindings) {
         out.push((path.clone(), bindings));
         return;
     }
@@ -247,6 +196,7 @@ fn matches_find(
     within: &Option<String>,
     all: bool,
 ) -> Result<Vec<(Vec<Segment>, HashMap<String, Value>)>, loga::Error> {
+    pattern_validate(pattern, false)?;
     let mut path = match within {
         Some(w) => reference_path(loaded, &reference_parse(w)?)?.0,
         None => vec![],
@@ -430,6 +380,7 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
             });
         },
         Op::Replace { pattern, template, within, all } => {
+            template_validate(template)?;
             let found = matches_find(loaded, &root, pattern, within, *all)?;
             for (path, bindings) in found {
                 *value_walk(&mut root, &path) = template_fill(template, &bindings)?;

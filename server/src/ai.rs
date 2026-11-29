@@ -254,13 +254,15 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
             `names FILE REF` the strings under REF with counts; `imports FILE|DIR`; `find FILE PATTERN \
             [--within REF] [--regex] [--depth N]` every value matching a JSON pattern (an object matches objects \
             having at least its keys, e.g. `'{\"bind\":{\"name\":{\"variant\":{\"literal\":{\"str\":\"x\"}}}}}'`; \
-            syntactic, so it can over-match); `check FILE` syntax and id uniqueness; `dups FILE` repeated \
+            syntactic, so it can over-match); `check FILE` every element matches a type of the syntax, ids unique and assigned; `dups FILE` repeated \
             subtrees; `diff A B [--expect-same]` an id-insensitive structural diff. Editing (each checks the \
             result against the syntax before writing, `--out OTHER` writes a copy instead): `set FILE REF` \
             replaces the JSON at REF with the JSON on stdin (a slice takes an array or string to splice in); \
             `delete FILE REF`; `insert FILE REF before|after|into [--index N]` (stdin; `into` takes an array \
-            reference); `replace FILE PATTERN TEMPLATE [--within REF] [--all]` (a `\"$name\"` string in the \
-            pattern binds whatever is there and is substituted in the template; `{\"id\":\"$i\"}` keeps an id); \
+            reference); `replace FILE PATTERN TEMPLATE [--within REF] [--all]` (`{\"$hole\":\"name\"}` in the \
+            pattern binds whatever is there and is substituted in the template, so `{\"id\":{\"$hole\":\"i\"}}` \
+            keeps an id; `{\"$literal\":V}` is V uninterpreted; every other JSON is structural and no other `$` \
+            key is allowed, the same in `find`); \
             `delete-matching FILE PATTERN [--within REF] [--all]`; `copy FILE FROM REF before|after|into \
             [--from-file F]`; `move FILE FROM REF before|after|into`; `extract FILE REF NAME [--all]` binds the \
             expression to NAME before its statement and uses the name (with `--all` also at its equal copies \
