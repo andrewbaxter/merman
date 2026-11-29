@@ -266,9 +266,18 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
             `delete-matching FILE PATTERN [--within REF] [--all]`; `copy FILE FROM REF before|after|into \
             [--from-file F]`; `move FILE FROM REF before|after|into`; `extract FILE REF NAME [--all]` binds the \
             expression to NAME before its statement and uses the name (with `--all` also at its equal copies \
-            later in that statement list); `batch FILE` applies a JSON array of these operations from stdin \
-            (`{\"op\":\"set\",\"reference\":R,\"value\":V}`, ops `set delete insert replace delete_matching \
-            copy move extract`, fields named like the flags) in memory and writes once, all or nothing. An edit \
+            later in that statement list); `batch FILE` applies a JSON array of operations from stdin in order, each to the result of \
+            the ones before, in memory, and writes once, all or nothing; each operation is an object with `op` and \
+            its fields (unknown keys are errors, `?` marks optional ones, R is a REF, PLACE is \
+            `\"before\"|\"after\"|\"into\"`): `{\"op\":\"set\",\"reference\":R,\"value\":V}`, \
+            `{\"op\":\"delete\",\"reference\":R}`, \
+            `{\"op\":\"insert\",\"reference\":R,\"place\":PLACE,\"index\"?:N,\"value\":V}`, \
+            `{\"op\":\"replace\",\"pattern\":P,\"template\":T,\"within\"?:R,\"all\"?:BOOL}`, \
+            `{\"op\":\"delete_matching\",\"pattern\":P,\"within\"?:R,\"all\"?:BOOL}`, \
+            `{\"op\":\"copy\",\"from\":R,\"reference\":R,\"place\":PLACE,\"from_file\"?:PATH,\"index\"?:N}`, \
+            `{\"op\":\"move\",\"from\":R,\"reference\":R,\"place\":PLACE,\"index\"?:N}`, \
+            `{\"op\":\"extract\",\"reference\":R,\"name\":NAME,\"all\"?:BOOL}` (`index` is only used by \
+            `into`, default the end; `all` defaults to false; P and T are patterns as in `replace`). An edit \
             matching more than once fails unless `--all`. Give new elements an id of -1 and it is assigned; \
             ids copied from elsewhere in the file are reassigned too. The editor's language servers don't \
             compile on their own while you run: after editing, run `merman-tool compile` to compile everything \
