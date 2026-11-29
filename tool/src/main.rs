@@ -13,7 +13,7 @@ use {
         SpecCompression,
         SpecSyntax,
     },
-    merman_server::{
+    merman_files::{
         compress::{
             encode_document,
             format_document,

@@ -40,8 +40,8 @@ use {
         good_query,
         good_query_opt,
     },
+    merman_files::config::config_load_file,
     merman_server::{
-        config::config_load_file,
         history::history_open,
         locations_open,
         workspace::Workspace,
@@ -67,7 +67,7 @@ struct Args {
 
 pub struct Forge {
     pub auth: auth::Auth,
-    pub editor: Arc<merman_server::config::Config>,
+    pub editor: Arc<merman_files::config::Config>,
     pub editor_path: PathBuf,
     pub events: broadcast::Sender<ForgeEvent>,
     pub git: git::Git,
@@ -168,7 +168,7 @@ fn main() {
             format!("http://127.0.0.1:{}", listener.local_addr().context("Error getting the listen address")?.port());
         rt.block_on(async {
             let store: &Store = &store;
-            let editor: &merman_server::config::Config = &editor;
+            let editor: &merman_files::config::Config = &editor;
             let inlined: Result<(), loga::Error> = async {
                 let mut extensions = editor.extensions.keys().cloned().collect::<Vec<_>>();
                 extensions.sort();

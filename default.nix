@@ -57,6 +57,7 @@ let
     cp ${./Cargo.lock} $out/Cargo.lock
     cp -r ${./core} $out/core
     cp -r ${./api} $out/api
+    cp -r ${./files} $out/files
     cp -r ${./langserver} $out/langserver
     cp -r ${./web} $out/web
     mkdir -p $out/server/static

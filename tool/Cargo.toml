@@ -11,7 +11,7 @@ path = "src/main.rs"
 merman_core = { path = "../core" }
 merman_api = { path = "../api" }
 merman_langserver = { path = "../langserver" }
-merman_server = { path = "../server" }
+merman_files = { path = "../files" }
 aargvark = "0.12"
 glove = "0.5"
 serde = { version = "1", features = ["derive"] }

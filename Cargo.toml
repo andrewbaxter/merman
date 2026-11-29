@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "api", "web", "server", "cli", "tool", "forge", "langserver"]
+members = ["core", "api", "files", "web", "server", "cli", "tool", "forge", "langserver"]
 
 [workspace.package]
 edition = "2021"
