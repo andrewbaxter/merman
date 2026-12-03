@@ -1,17 +1,17 @@
-//! Patterns and templates: JSON where an object with the single key `$hole` or `$literal` is an operator and every
-//! other value is structural. `{"$hole": NAME}` in a pattern binds the value there (a second use must equal the first,
-//! ids aside) and in a template substitutes it; `{"$literal": V}` is V itself, uninterpreted. An object matches objects
-//! having at least its keys, an array matches arrays of the same length, a scalar matches an equal scalar (with
-//! `regex`, a string matches strings the regular expression matches). Any other `$` key is an error, so nothing in the
-//! file's own JSON can be read as an operator.
+//! Patterns and templates: JSON where an object with the single key `$hole` or
+//! `$literal` is an operator and every other value is structural.
+//! `{"$hole": NAME}` in a pattern binds the value there (a second use must equal
+//! the first, ids aside) and in a template substitutes it; `{"$literal": V}` is V
+//! itself, uninterpreted. An object matches objects having at least its keys, an
+//! array matches arrays of the same length, a scalar matches an equal scalar (with
+//! `regex`, a string matches strings the regular expression matches). Any other
+//! `$` key is an error, so nothing in the file's own JSON can be read as an
+//! operator.
 use {
     loga::ea,
     serde_json::Value,
     std::collections::HashMap,
 };
-
-const KEY_HOLE: &str = "$hole";
-const KEY_LITERAL: &str = "$literal";
 
 enum Node<'a> {
     Hole(&'a str),
@@ -36,13 +36,15 @@ fn node<'a>(value: &'a Value, what: &str) -> Result<Node<'a>, loga::Error> {
         );
     }
     let (key, inner) = o.iter().next().unwrap();
-    if key == KEY_HOLE {
+    if key == "$hole" {
         let Value::String(name) = inner else {
-            return Err(loga::err_with(format!("`$hole` in the {} names the hole with a string", what), ea!(value = inner)));
+            return Err(
+                loga::err_with(format!("`$hole` in the {} names the hole with a string", what), ea!(value = inner)),
+            );
         };
         return Ok(Node::Hole(name));
     }
-    if key == KEY_LITERAL {
+    if key == "$literal" {
         return Ok(Node::Literal(inner));
     }
     return Err(
@@ -53,7 +55,8 @@ fn node<'a>(value: &'a Value, what: &str) -> Result<Node<'a>, loga::Error> {
     );
 }
 
-/// Every operator object well formed and, with `regex`, every plain string a valid regular expression.
+/// Every operator object well formed and, with `regex`, every plain string a valid
+/// regular expression.
 pub fn pattern_validate(pattern: &Value, regex: bool) -> Result<(), loga::Error> {
     match node(pattern, "pattern")? {
         Node::Hole(_) | Node::Literal(_) => return Ok(()),
@@ -68,7 +71,9 @@ pub fn pattern_validate(pattern: &Value, regex: bool) -> Result<(), loga::Error>
             }
         },
         Node::Plain(Value::String(p)) if regex => {
-            regex::Regex::new(p).map_err(|e| loga::err_with("Bad regular expression in the pattern", ea!(pattern = p, err = e)))?;
+            regex::Regex::new(
+                p,
+            ).map_err(|e| loga::err_with("Bad regular expression in the pattern", ea!(pattern = p, err = e)))?;
         },
         Node::Plain(_) => { },
     }
@@ -94,25 +99,30 @@ pub fn template_validate(template: &Value) -> Result<(), loga::Error> {
     return Ok(());
 }
 
-pub fn strip_ids(value: &Value) -> Value {
+pub fn strip_ids(id_key: Option<&str>, value: &Value) -> Value {
     match value {
         Value::Object(o) => return Value::Object(
             o
                 .iter()
-                .filter(|(k, v)| !(*k == "id" && v.is_i64()))
-                .map(|(k, v)| (k.clone(), strip_ids(v)))
+                .filter(|(k, _)| id_key != Some(k.as_str()))
+                .map(|(k, v)| (k.clone(), strip_ids(id_key, v)))
                 .collect(),
         ),
-        Value::Array(a) => return Value::Array(a.iter().map(strip_ids).collect()),
+        Value::Array(a) => return Value::Array(a.iter().map(|v| strip_ids(id_key, v)).collect()),
         other => return other.clone(),
     }
 }
 
-/// `pattern` (validated) against `value`, binding holes into `bindings`.
-pub fn pattern_match(pattern: &Value, value: &Value, regex: bool, bindings: &mut HashMap<String, Value>) -> bool {
+pub fn pattern_match(
+    id_key: Option<&str>,
+    pattern: &Value,
+    value: &Value,
+    regex: bool,
+    bindings: &mut HashMap<String, Value>,
+) -> bool {
     match node(pattern, "pattern").unwrap() {
         Node::Hole(name) => match bindings.get(name) {
-            Some(bound) => return strip_ids(bound) == strip_ids(value),
+            Some(bound) => return strip_ids(id_key, bound) == strip_ids(id_key, value),
             None => {
                 bindings.insert(name.to_string(), value.clone());
                 return true;
@@ -121,11 +131,13 @@ pub fn pattern_match(pattern: &Value, value: &Value, regex: bool, bindings: &mut
         Node::Literal(literal) => return literal == value,
         Node::Plain(pattern) => match (pattern, value) {
             (Value::Object(p), Value::Object(v)) => {
-                return p.iter().all(|(k, pv)| v.get(k).is_some_and(|vv| pattern_match(pv, vv, regex, bindings)));
+                return p
+                    .iter()
+                    .all(|(k, pv)| v.get(k).is_some_and(|vv| pattern_match(id_key, pv, vv, regex, bindings)));
             },
             (Value::Array(p), Value::Array(v)) => {
                 return p.len() == v.len() &&
-                    p.iter().zip(v).all(|(pv, vv)| pattern_match(pv, vv, regex, bindings));
+                    p.iter().zip(v).all(|(pv, vv)| pattern_match(id_key, pv, vv, regex, bindings));
             },
             (Value::String(p), Value::String(v)) if regex => return regex::Regex::new(p).unwrap().is_match(v),
             _ => return pattern == value,

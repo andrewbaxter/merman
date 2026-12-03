@@ -1,8 +1,9 @@
 use {
     crate::{
         Loaded,
-        locate_json,
+        reference_at,
     },
+    loga::ea,
     merman_core::reference::Segment,
     serde_json::Value,
     std::{
@@ -17,18 +18,27 @@ use {
 
 const DIFF_SHALLOW: usize = 4;
 
-pub struct Shapes {
-    pub hasher: std::hash::RandomState,
-    pub hashes: HashMap<usize, u64>,
+struct Shapes<'k> {
+    hasher: std::hash::RandomState,
+    hashes: HashMap<usize, u64>,
+    id_key: Option<&'k str>,
 }
 
-pub fn shape_hash(shapes: &mut Shapes, value: &Value) -> u64 {
+fn is_id(shapes: &Shapes, key: &str) -> bool {
+    return shapes.id_key == Some(key);
+}
+
+fn node_id(shapes: &Shapes, value: &Value) -> Option<i64> {
+    return value.as_object()?.get(shapes.id_key?)?.as_i64();
+}
+
+fn shape_hash(shapes: &mut Shapes, value: &Value) -> u64 {
     let mut hasher = shapes.hasher.build_hasher();
     match value {
         Value::Object(o) => {
             0u8.hash(&mut hasher);
             for (k, v) in o {
-                if k == "id" && v.is_i64() {
+                if is_id(shapes, k) {
                     continue;
                 }
                 k.hash(&mut hasher);
@@ -57,7 +67,7 @@ fn shallow_hash(shapes: &Shapes, value: &Value, depth: usize) -> u64 {
         Value::Object(o) => {
             0u8.hash(&mut hasher);
             for (k, v) in o {
-                if k == "id" && v.is_i64() {
+                if is_id(shapes, k) {
                     continue;
                 }
                 k.hash(&mut hasher);
@@ -86,16 +96,35 @@ fn shallow_hash(shapes: &Shapes, value: &Value, depth: usize) -> u64 {
     return hasher.finish();
 }
 
-pub struct Side<'a> {
-    pub loaded: &'a Loaded,
-    pub path: Vec<Segment>,
+#[derive(Clone)]
+struct Place {
+    path: Vec<Segment>,
+    range: Option<(usize, usize)>,
 }
 
-fn reference(side: &Side, path: &[Segment], range: Option<(usize, usize)>) -> Value {
-    return Value::String(locate_json(&side.loaded.syntax, &side.loaded.document, path, range).0);
+enum Change<'a> {
+    Removed(Place, &'a Value),
+    Added(Place, &'a Value),
+    Changed(Place, Place),
+    Moved(Place, Place),
 }
 
-pub fn diff_walk(shapes: &Shapes, a: &Value, b: &Value, sa: &mut Side, sb: &mut Side, out: &mut Vec<Value>) {
+struct Walk<'v, 's, 'k> {
+    shapes: &'s Shapes<'k>,
+    out: Vec<Change<'v>>,
+}
+
+fn place(path: &[Segment], range: Option<(usize, usize)>) -> Place {
+    return Place {
+        path: path.to_vec(),
+        range: range,
+    };
+}
+
+fn diff_walk<
+    'v,
+>(walk: &mut Walk<'v, '_, '_>, a: &'v Value, b: &'v Value, pa: &mut Vec<Segment>, pb: &mut Vec<Segment>) {
+    let shapes = walk.shapes;
     let hash = |v: &Value| shapes.hashes[&(v as *const Value as usize)];
     if hash(a) == hash(b) {
         return;
@@ -103,28 +132,23 @@ pub fn diff_walk(shapes: &Shapes, a: &Value, b: &Value, sa: &mut Side, sb: &mut 
     match (a, b) {
         (Value::Object(oa), Value::Object(ob)) if {
             let keys = |o: &serde_json::Map<String, Value>| {
-                return o
-                    .iter()
-                    .filter(|(k, v)| !(*k == "id" && v.is_i64()))
-                    .map(|(k, _)| k.clone())
-                    .collect::<Vec<_>>();
+                return o.keys().filter(|k| !is_id(shapes, k)).cloned().collect::<Vec<_>>();
             };
             keys(oa) == keys(ob)
         } => {
             for (k, va) in oa {
-                if k == "id" && va.is_i64() {
+                if is_id(shapes, k) {
                     continue;
                 }
-                sa.path.push(Segment::Key(k.clone()));
-                sb.path.push(Segment::Key(k.clone()));
-                diff_walk(shapes, va, &ob[k.as_str()], sa, sb, out);
-                sa.path.pop();
-                sb.path.pop();
+                pa.push(Segment::Key(k.clone()));
+                pb.push(Segment::Key(k.clone()));
+                diff_walk(walk, va, &ob[k.as_str()], pa, pb);
+                pa.pop();
+                pb.pop();
             }
         },
         (Value::Array(xa), Value::Array(xb)) => {
-            let ids =
-                |x: &Vec<Value>| x.iter().map(|v| v.get("id").and_then(|i| i.as_i64())).collect::<Vec<_>>();
+            let ids = |x: &Vec<Value>| x.iter().map(|v| node_id(shapes, v)).collect::<Vec<_>>();
             let (ia, ib) = (ids(xa), ids(xb));
             let ib_set = ib.iter().flatten().copied().collect::<std::collections::HashSet<_>>();
             let shared = ia.iter().flatten().filter(|i| ib_set.contains(i)).count();
@@ -154,18 +178,21 @@ pub fn diff_walk(shapes: &Shapes, a: &Value, b: &Value, sa: &mut Side, sb: &mut 
             }
             let (ma, mb) = (&ha[prefix .. ha.len() - suffix], &hb[prefix .. hb.len() - suffix]);
             if (ma.len() + 1) * (mb.len() + 1) > 16_000_000 {
-                out.push(serde_json::json!({
-                    "change": "changed",
-                    "a": reference(sa, &sa.path, Some((prefix, prefix + ma.len()))),
-                    "b": reference(sb, &sb.path, Some((prefix, prefix + mb.len())))
-                }));
+                walk
+                    .out
+                    .push(
+                        Change::Changed(
+                            place(pa, Some((prefix, prefix + ma.len()))),
+                            place(pb, Some((prefix, prefix + mb.len()))),
+                        ),
+                    );
                 if by_id {
-                    for (pa, pb) in equal_pairs {
-                        sa.path.push(Segment::Index(pa));
-                        sb.path.push(Segment::Index(pb));
-                        diff_walk(shapes, &xa[pa], &xb[pb], sa, sb, out);
-                        sa.path.pop();
-                        sb.path.pop();
+                    for (ea, eb) in equal_pairs {
+                        pa.push(Segment::Index(ea));
+                        pb.push(Segment::Index(eb));
+                        diff_walk(walk, &xa[ea], &xb[eb], pa, pb);
+                        pa.pop();
+                        pb.pop();
                     }
                 }
                 return;
@@ -187,71 +214,69 @@ pub fn diff_walk(shapes: &Shapes, a: &Value, b: &Value, sa: &mut Side, sb: &mut 
             let (mut i, mut j) = (0, 0);
             let mut pending_a = vec![];
             let mut pending_b = vec![];
-            let mut flush = |pending_a: &mut Vec<usize>, pending_b: &mut Vec<usize>, sa: &mut Side, sb: &mut Side| {
-                let shallow_a =
-                    pending_a
-                        .iter()
-                        .map(|k| shallow_hash(shapes, &xa[prefix + k], DIFF_SHALLOW))
-                        .collect::<Vec<_>>();
-                let shallow_b =
-                    pending_b
-                        .iter()
-                        .map(|k| shallow_hash(shapes, &xb[prefix + k], DIFF_SHALLOW))
-                        .collect::<Vec<_>>();
-                let mut used_b = vec![
-                    false;
-                    pending_b.len()
-                ];
-                let mut from = 0;
-                for (ka, sha) in shallow_a.iter().enumerate() {
-                    let id_a = xa[prefix + pending_a[ka]].get("id").and_then(|i| i.as_i64());
-                    let by_id = id_a.and_then(|id| (0 .. pending_b.len()).find(|kb| {
-                        return !used_b[*kb] &&
-                            xb[prefix + pending_b[*kb]].get("id").and_then(|i| i.as_i64()) == Some(id);
-                    }));
-                    let found =
-                        by_id.or_else(
-                            || (from .. pending_b.len()).find(|kb| !used_b[*kb] && shallow_b[*kb] == *sha),
-                        );
-                    match found {
-                        Some(kb) => {
-                            used_b[kb] = true;
-                            from = kb + 1;
-                            sa.path.push(Segment::Index(prefix + pending_a[ka]));
-                            sb.path.push(Segment::Index(prefix + pending_b[kb]));
-                            diff_walk(shapes, &xa[prefix + pending_a[ka]], &xb[prefix + pending_b[kb]], sa, sb, out);
-                            sa.path.pop();
-                            sb.path.pop();
-                        },
-                        None => {
-                            sa.path.push(Segment::Index(prefix + pending_a[ka]));
-                            out.push(serde_json::json!({
-                                "change": "removed",
-                                "a": reference(sa, &sa.path, None),
-                                "hash": hash(&xa[prefix + pending_a[ka]]).to_string()
-                            }));
-                            sa.path.pop();
-                        },
+            let flush =
+                |
+                    walk: &mut Walk<'v, '_, '_>,
+                    pending_a: &mut Vec<usize>,
+                    pending_b: &mut Vec<usize>,
+                    pa: &mut Vec<Segment>,
+                    pb: &mut Vec<Segment>,
+                | {
+                    let shallow_a =
+                        pending_a
+                            .iter()
+                            .map(|k| shallow_hash(shapes, &xa[prefix + k], DIFF_SHALLOW))
+                            .collect::<Vec<_>>();
+                    let shallow_b =
+                        pending_b
+                            .iter()
+                            .map(|k| shallow_hash(shapes, &xb[prefix + k], DIFF_SHALLOW))
+                            .collect::<Vec<_>>();
+                    let mut used_b = vec![
+                        false;
+                        pending_b.len()
+                    ];
+                    let mut from = 0;
+                    for (ka, sha) in shallow_a.iter().enumerate() {
+                        let id_a = node_id(shapes, &xa[prefix + pending_a[ka]]);
+                        let by_id = id_a.and_then(|id| (0 .. pending_b.len()).find(|kb| {
+                            return !used_b[*kb] && node_id(shapes, &xb[prefix + pending_b[*kb]]) == Some(id);
+                        }));
+                        let found =
+                            by_id.or_else(
+                                || (from .. pending_b.len()).find(|kb| !used_b[*kb] && shallow_b[*kb] == *sha),
+                            );
+                        match found {
+                            Some(kb) => {
+                                used_b[kb] = true;
+                                from = kb + 1;
+                                pa.push(Segment::Index(prefix + pending_a[ka]));
+                                pb.push(Segment::Index(prefix + pending_b[kb]));
+                                diff_walk(walk, &xa[prefix + pending_a[ka]], &xb[prefix + pending_b[kb]], pa, pb);
+                                pa.pop();
+                                pb.pop();
+                            },
+                            None => {
+                                pa.push(Segment::Index(prefix + pending_a[ka]));
+                                walk.out.push(Change::Removed(place(pa, None), &xa[prefix + pending_a[ka]]));
+                                pa.pop();
+                            },
+                        }
                     }
-                }
-                for (kb, used) in used_b.iter().enumerate() {
-                    if *used {
-                        continue;
+                    for (kb, used) in used_b.iter().enumerate() {
+                        if *used {
+                            continue;
+                        }
+                        pb.push(Segment::Index(prefix + pending_b[kb]));
+                        walk.out.push(Change::Added(place(pb, None), &xb[prefix + pending_b[kb]]));
+                        pb.pop();
                     }
-                    sb.path.push(Segment::Index(prefix + pending_b[kb]));
-                    out.push(serde_json::json!({
-                        "change": "added",
-                        "b": reference(sb, &sb.path, None),
-                        "hash": hash(&xb[prefix + pending_b[kb]]).to_string()
-                    }));
-                    sb.path.pop();
-                }
-                pending_a.clear();
-                pending_b.clear();
-            };
+                    pending_a.clear();
+                    pending_b.clear();
+                };
             while i < ma.len() || j < mb.len() {
                 if i < ma.len() && j < mb.len() && ma[i] == mb[j] {
-                    flush(&mut pending_a, &mut pending_b, sa, sb);
+                    flush(walk, &mut pending_a, &mut pending_b, pa, pb);
                     equal_pairs.push((prefix + i, prefix + j));
                     i += 1;
                     j += 1;
@@ -263,24 +288,147 @@ pub fn diff_walk(shapes: &Shapes, a: &Value, b: &Value, sa: &mut Side, sb: &mut 
                     j += 1;
                 }
             }
-            flush(&mut pending_a, &mut pending_b, sa, sb);
+            flush(walk, &mut pending_a, &mut pending_b, pa, pb);
             if by_id {
                 equal_pairs.sort();
-                for (pa, pb) in equal_pairs {
-                    sa.path.push(Segment::Index(pa));
-                    sb.path.push(Segment::Index(pb));
-                    diff_walk(shapes, &xa[pa], &xb[pb], sa, sb, out);
-                    sa.path.pop();
-                    sb.path.pop();
+                for (ea, eb) in equal_pairs {
+                    pa.push(Segment::Index(ea));
+                    pb.push(Segment::Index(eb));
+                    diff_walk(walk, &xa[ea], &xb[eb], pa, pb);
+                    pa.pop();
+                    pb.pop();
                 }
             }
         },
         _ => {
-            out.push(serde_json::json!({
-                "change": "changed",
-                "a": reference(sa, &sa.path, None),
-                "b": reference(sb, &sb.path, None)
-            }));
+            walk.out.push(Change::Changed(place(pa, None), place(pb, None)));
         },
     }
+}
+
+struct Entry<'v> {
+    change: Change<'v>,
+    nested: Vec<usize>,
+    hidden: bool,
+}
+
+pub fn diff_documents<'v>(la: &Loaded, a: &'v Value, lb: &Loaded, b: &'v Value) -> Result<Vec<Value>, loga::Error> {
+    if la.id_key != lb.id_key {
+        return Err(
+            loga::err_with(
+                "The files' syntaxes keep ids under different keys, so their elements can't be compared",
+                ea!(a = la.file.display(), b = lb.file.display()),
+            ),
+        );
+    }
+    let mut shapes = Shapes {
+        hasher: std::hash::RandomState::new(),
+        hashes: HashMap::new(),
+        id_key: la.id_key.as_deref(),
+    };
+    shape_hash(&mut shapes, a);
+    shape_hash(&mut shapes, b);
+    let shapes = shapes;
+    let mut arena: Vec<Entry<'v>> = vec![];
+    let walk_into = |arena: &mut Vec<Entry<'v>>, a: &'v Value, b: &'v Value, pa: &Place, pb: &Place| -> Vec<usize> {
+        let mut walk = Walk {
+            shapes: &shapes,
+            out: vec![],
+        };
+        diff_walk(&mut walk, a, b, &mut pa.path.clone(), &mut pb.path.clone());
+        let start = arena.len();
+        arena.extend(walk.out.into_iter().map(|change| Entry {
+            change: change,
+            nested: vec![],
+            hidden: false,
+        }));
+        return (start .. arena.len()).collect();
+    };
+    let roots = walk_into(&mut arena, a, b, &place(&[], None), &place(&[], None));
+    loop {
+        let mut added = HashMap::new();
+        for (index, entry) in arena.iter().enumerate() {
+            if let (false, Change::Added(_, value)) = (entry.hidden, &entry.change) {
+                if let Some(id) = node_id(&shapes, value) {
+                    added.entry(id).or_insert(index);
+                }
+            }
+        }
+        let mut pairs = vec![];
+        for (index, entry) in arena.iter().enumerate() {
+            if let (false, Change::Removed(_, value)) = (entry.hidden, &entry.change) {
+                if let Some(to) = node_id(&shapes, value).and_then(|id| added.remove(&id)) {
+                    pairs.push((index, to));
+                }
+            }
+        }
+        if pairs.is_empty() {
+            break;
+        }
+        for (from, to) in pairs {
+            let (Change::Removed(pa, va), Change::Added(pb, vb)) = (&arena[from].change, &arena[to].change) else {
+                unreachable!();
+            };
+            let (pa, va, pb, vb) = (pa.clone(), *va, pb.clone(), *vb);
+            arena[from].hidden = true;
+            let nested = walk_into(&mut arena, va, vb, &pa, &pb);
+            arena[to].change = Change::Moved(pa, pb);
+            arena[to].nested = nested;
+        }
+    }
+    let hash = |v: &Value| shapes.hashes[&(v as *const Value as usize)];
+    let mut added = HashMap::<u64, Vec<usize>>::new();
+    for (index, entry) in arena.iter().enumerate() {
+        if let (false, Change::Added(_, value)) = (entry.hidden, &entry.change) {
+            added.entry(hash(value)).or_default().push(index);
+        }
+    }
+    for from in 0 .. arena.len() {
+        let Change::Removed(pa, value) = &arena[from].change else {
+            continue;
+        };
+        if arena[from].hidden {
+            continue;
+        }
+        let Some(to) = added.get_mut(&hash(value)).filter(|c| !c.is_empty()).map(|c| c.remove(0)) else {
+            continue;
+        };
+        let Change::Added(pb, _) = &arena[to].change else {
+            unreachable!();
+        };
+        arena[to].change = Change::Moved(pa.clone(), pb.clone());
+        arena[from].hidden = true;
+    }
+    let mut out = vec![];
+    let mut stack = roots.into_iter().rev().collect::<Vec<_>>();
+    while let Some(index) = stack.pop() {
+        let entry = &arena[index];
+        if entry.hidden {
+            continue;
+        }
+        let at_a = |p: &Place| Value::String(reference_at(la, &p.path, p.range).0);
+        let at_b = |p: &Place| Value::String(reference_at(lb, &p.path, p.range).0);
+        out.push(match &entry.change {
+            Change::Removed(pa, _) => serde_json::json!({
+                "change": "removed",
+                "a": at_a(pa)
+            }),
+            Change::Added(pb, _) => serde_json::json!({
+                "change": "added",
+                "b": at_b(pb)
+            }),
+            Change::Changed(pa, pb) => serde_json::json!({
+                "change": "changed",
+                "a": at_a(pa),
+                "b": at_b(pb)
+            }),
+            Change::Moved(pa, pb) => serde_json::json!({
+                "change": "moved",
+                "a": at_a(pa),
+                "b": at_b(pb)
+            }),
+        });
+        stack.extend(entry.nested.iter().rev());
+    }
+    return Ok(out);
 }
