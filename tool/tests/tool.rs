@@ -636,3 +636,25 @@ fn imports_dir_walks_module_files() {
     assert_ne!(out.code, 0);
     assert!(out.stderr.contains("data.tst"), "{}", out.stderr);
 }
+
+#[test]
+fn set_takes_json_exponents_with_leading_zeros() {
+    let dir = workspace("set_exponent");
+    let mut ids = Ids(0);
+    let module = four_binds(&mut ids);
+    file_write(&dir, "m.atz", &module);
+    let target = module["v1"][0]["variant"]["bind"]["value"]["id"].as_i64().unwrap().to_string();
+    for number in ["1e-09", "2.5E+07", "3e0"] {
+        let out =
+            run(
+                &dir,
+                &["set", "m.atz", &format!("#{}", target)],
+                &format!(r#"{{"id": {}, "variant": {{"literal": {{"number": {}}}}}}}"#, target, number),
+            );
+        assert_eq!(out.code, 0, "{}: {}", number, out.stderr);
+        assert_eq!(
+            show(&dir, "m.atz")["v1"][0]["variant"]["bind"]["value"]["variant"]["literal"]["number"].as_f64(),
+            number.parse::<f64>().ok()
+        );
+    }
+}
