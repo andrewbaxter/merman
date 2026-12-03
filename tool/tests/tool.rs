@@ -564,3 +564,75 @@ fn dups_alpha_sees_renamed_copies() {
     assert_eq!(budget.code, 1);
     assert_eq!(lines(&budget).len(), 2);
 }
+
+fn import_local(ids: &mut Ids, path: &str) -> Value {
+    let lib = ids.name("lib");
+    let key = ids.str("local");
+    let func = json!({
+        "id": ids.next(),
+        "variant": {
+            "field": {
+                "base": lib,
+                "key": key
+            }
+        }
+    });
+    let path = ids.str(path);
+    let local = ids.call(func, path);
+    let entry_key = ids.str("other");
+    return json!({
+        "id": ids.next(),
+        "variant": {
+            "import": {
+                "id": ids.next(),
+                "variant": {
+                    "record":[{
+                        "key": entry_key,
+                        "value": local
+                    }]
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn dups_import_is_one_reference() {
+    let dir = workspace("dups_import");
+    let mut ids = Ids(0);
+    let mut binds = vec![];
+    for (name, path) in [("a", "x.atz"), ("b", "x.atz"), ("c", "y.atz")] {
+        let import = import_local(&mut ids, path);
+        binds.push(ids.bind(name, import));
+    }
+    file_write(&dir, "m.atz", &json!({
+        "v1": binds
+    }));
+    let found = lines(&run(&dir, &["dups", "m.atz", "--min", "1"], ""));
+    let line = &found[0];
+    assert_eq!(line["nodes"], 9, "{}", line);
+    assert_eq!(line["largest_repeat"], 1, "{}", line);
+    assert_eq!(line["repeats"][0]["count"], 2, "{}", line);
+    assert_eq!(line["largest_repeat_alpha"], 3, "{}", line);
+    assert_eq!(line["repeats_alpha"][0]["count"], 2, "{}", line);
+}
+
+#[test]
+fn imports_dir_walks_module_files() {
+    let dir = workspace("imports_dir");
+    std::fs::create_dir_all(dir.join("code")).unwrap();
+    let mut ids = Ids(0);
+    let import = import_local(&mut ids, "x.atz");
+    file_write(&dir, "code/m.atz", &json!({
+        "v1":[import]
+    }));
+    file_write(&dir, "code/data.tst", &json!({
+        "items":[]
+    }));
+    let found = json_out(&run(&dir, &["imports", "code"], ""));
+    assert_eq!(found.as_array().unwrap().len(), 1, "{}", found);
+    assert!(found[0]["file"].as_str().unwrap().ends_with("m.atz"));
+    let out = run(&dir, &["imports", "code/data.tst"], "");
+    assert_ne!(out.code, 0);
+    assert!(out.stderr.contains("data.tst"), "{}", out.stderr);
+}

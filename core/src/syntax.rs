@@ -213,6 +213,9 @@ fn build_type(errors: &mut Errors, styles: &StyleTable, path: &str, t: SpecType,
     if let Some(SpecScope::Bind(field) | SpecScope::Use(field)) = &t.scope {
         check_field(errors, &format!("{}.scope", path), field, FieldKind::Primitive);
     }
+    if let Some(field) = &t.import {
+        check_field(errors, &format!("{}.import", path), field, FieldKind::Atom);
+    }
     for (id, _) in &fields {
         if !used.contains(id) {
             errors.multi_error_add(path, ErrorKind::UnusedBackData { unused: id.clone() });
@@ -267,6 +270,7 @@ fn build_type(errors: &mut Errors, styles: &StyleTable, path: &str, t: SpecType,
         default_selection: t.default_selection,
         depth_score: t.depth_score,
         scope: t.scope,
+        import: t.import,
         alignments: t.alignments.into_iter().collect(),
         back: t.back,
         front: front,
@@ -641,6 +645,7 @@ impl Syntax {
                 default_selection: None,
                 depth_score: 0,
                 scope: None,
+                import: None,
                 alignments: alignments,
                 back: back,
                 front: front,
@@ -685,6 +690,7 @@ impl Syntax {
             default_selection: None,
             depth_score: 0,
             scope: None,
+            import: None,
             alignments: BTreeMap::new(),
             back: back,
             front: front,
@@ -1115,6 +1121,7 @@ pub struct TypeDef {
     pub front: Vec<Front>,
     pub gap: GapKind,
     pub id: String,
+    pub import: Option<String>,
     pub is_pair: bool,
     pub name: String,
     pub patterns: HashMap<String, Rc<PatternMatcher>>,

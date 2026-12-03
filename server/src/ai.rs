@@ -252,15 +252,17 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
             [--depth N]` prints the canonical reference, the id and the JSON there (`--up` goes N jq levels up, \
             `--depth` elides deeper nesting); `context FILE REF` lists the enclosing elements from the root down \
             (reference, syntax type, field, the names each holds); `defs FILE` the top-level expressions; \
-            `names FILE REF` the strings under REF with counts; `imports FILE|DIR` (alligatorus files only) one line \
-            per entry of each import: `file`, `reference`, `kind`, `name` (null for a computed key, which is then \
-            given as `name_expression`) and `source`, either `{local, path, exists}` for `local \"...\"` (path \
-            resolved lexically against the file's directory) or `{expression}`; `find FILE PATTERN \
+            `names FILE REF` the strings under REF with counts; `imports FILE|DIR` (alligatorus files only; a \
+            directory gives its alligatorus files) one line per entry of each import: `file`, `reference`, \
+            `kind`, `name` (null for a computed key, which is then given as `name_expression`) and `source`, \
+            either `{local, path, exists}` for `local \"...\"` (path resolved lexically against the file's \
+            directory) or `{expression}`; `find FILE PATTERN \
             [--within REF] [--regex] [--depth N]` every value matching a JSON pattern (an object matches objects \
             having at least its keys, e.g. `'{\"bind\":{\"name\":{\"variant\":{\"literal\":{\"str\":\"x\"}}}}}'`; \
             syntactic, so it can over-match); `check FILE|DIR...` the root and every element match types of the \
             syntax, ids unique and assigned; `dups FILE|DIR... [--min N] [--top N] [--budget]` repeated subtrees \
-            (ids ignored), two numbers per file: `copies_share` counts subtrees equal within the file, \
+            (ids ignored; an import counts as one node, equal to imports of the same target), two numbers per \
+            file: `copies_share` counts subtrees equal within the file, \
             `copies_alpha_share` counts subtrees equal up to renaming the names bound inside them (a bound name \
             hashes as its binding index, free names as written), with alpha classes taken across all files of \
             the run and the first occurrence in run order (files as given, directories sorted) the original, so \

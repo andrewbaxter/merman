@@ -657,6 +657,8 @@ pub struct SpecType {
     pub front: Vec<SpecFront>,
     pub id: String,
     #[serde(default)]
+    pub import: Option<String>,
+    #[serde(default)]
     pub name: Option<String>,
     #[serde(default = "default_precedence")]
     pub precedence: i64,

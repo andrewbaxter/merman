@@ -449,33 +449,36 @@ fn config_near(file: &Path) -> Result<config::Config, loga::Error> {
     }
 }
 
-fn load_source(syntaxes: &mut Syntaxes, file: &Path) -> Result<(Loaded, Value), loga::Error> {
-    let file = std::fs::canonicalize(file).context_with("Error resolving file", ea!(file = file.display()))?;
-    let config = config_near(&file)?;
-    let (syntax_text, compression) = syntax_load(&config, &file)?;
+fn syntax_of(
+    syntaxes: &mut Syntaxes,
+    file: &Path,
+) -> Result<(Rc<Syntax>, Option<String>, SpecCompression), loga::Error> {
+    let config = config_near(file)?;
+    let (syntax_text, compression) = syntax_load(&config, file)?;
     let key = (syntax_text, serde_json::to_string(&config.theme).unwrap());
-    let (syntax, id_key) = match syntaxes.0.get(&key) {
-        Some(found) => found.clone(),
-        None => {
-            let syntax =
-                match Syntax::syntax_resolve(serde_json::from_str::<SpecSyntax>(&key.0).unwrap(), &config.theme) {
-                    Ok(s) => Rc::new(s),
-                    Err(errors) => {
-                        return Err(
-                            loga::agg_err_with(
-                                "Errors in syntax",
-                                errors.0.into_iter().map(|e| loga::err(e.to_string())).collect(),
-                                ea!(file = file.display()),
-                            ),
-                        );
-                    },
-                };
-            let id_key =
-                syntax_id_key(&syntax).context_with("The syntax's ids can't be read", ea!(file = file.display()))?;
-            syntaxes.0.insert(key, (syntax.clone(), id_key.clone()));
-            (syntax, id_key)
+    if let Some((syntax, id_key)) = syntaxes.0.get(&key) {
+        return Ok((syntax.clone(), id_key.clone(), compression));
+    }
+    let syntax = match Syntax::syntax_resolve(serde_json::from_str::<SpecSyntax>(&key.0).unwrap(), &config.theme) {
+        Ok(s) => Rc::new(s),
+        Err(errors) => {
+            return Err(
+                loga::agg_err_with(
+                    "Errors in syntax",
+                    errors.0.into_iter().map(|e| loga::err(e.to_string())).collect(),
+                    ea!(file = file.display()),
+                ),
+            );
         },
     };
+    let id_key = syntax_id_key(&syntax).context_with("The syntax's ids can't be read", ea!(file = file.display()))?;
+    syntaxes.0.insert(key, (syntax.clone(), id_key.clone()));
+    return Ok((syntax, id_key, compression));
+}
+
+fn load_source(syntaxes: &mut Syntaxes, file: &Path) -> Result<(Loaded, Value), loga::Error> {
+    let file = std::fs::canonicalize(file).context_with("Error resolving file", ea!(file = file.display()))?;
+    let (syntax, id_key, compression) = syntax_of(syntaxes, &file)?;
     let value =
         source_parse(
             &read_document(&file, compression)?,
@@ -1077,9 +1080,45 @@ fn main() {
                         },
                     };
                     let id_key = loaded.id_key.as_deref();
+                    let (roles, imports) = {
+                        let at = |path: &[Segment]| {
+                            let mut at = &root;
+                            for segment in path {
+                                at = match segment {
+                                    Segment::Key(key) => &at[key.as_str()],
+                                    Segment::Index(index) => &at[*index],
+                                };
+                            }
+                            return at;
+                        };
+                        let mut roles = HashMap::new();
+                        let mut imports = HashMap::new();
+                        for (atom, a) in loaded.document.atoms.iter().enumerate() {
+                            let type_ = loaded.syntax.syntax_type(a.type_);
+                            if let Some(field) = &type_.import {
+                                let path = back_atom_segments(&loaded.syntax, &loaded.document, atom);
+                                let mut target = path.clone();
+                                target.extend(field_segments(&loaded.syntax, &loaded.document, atom, field).0);
+                                imports.insert(
+                                    at(&path) as *const Value as usize,
+                                    pattern::strip_ids(id_key, at(&target)).to_string(),
+                                );
+                            }
+                            let (role, field) = match &type_.scope {
+                                Some(SpecScope::Bind(field)) => (dups::Role::Bind, field),
+                                Some(SpecScope::Use(field)) => (dups::Role::Use, field),
+                                None => continue,
+                            };
+                            let mut path = back_atom_segments(&loaded.syntax, &loaded.document, atom);
+                            path.extend(field_segments(&loaded.syntax, &loaded.document, atom, field).0);
+                            roles.insert(at(&path) as *const Value as usize, role);
+                        }
+                        (roles, imports)
+                    };
                     let mut shapes = dups::Shapes {
                         hasher: alpha.hasher.clone(),
                         id_key: id_key,
+                        imports: &imports,
                         nodes: HashMap::new(),
                         classes: HashMap::new(),
                     };
@@ -1147,27 +1186,6 @@ fn main() {
                             });
                         }).collect()),
                     );
-                    let roles = {
-                        let mut roles = HashMap::new();
-                        for (atom, a) in loaded.document.atoms.iter().enumerate() {
-                            let (role, field) = match &loaded.syntax.syntax_type(a.type_).scope {
-                                Some(SpecScope::Bind(field)) => (dups::Role::Bind, field),
-                                Some(SpecScope::Use(field)) => (dups::Role::Use, field),
-                                None => continue,
-                            };
-                            let mut path = back_atom_segments(&loaded.syntax, &loaded.document, atom);
-                            path.extend(field_segments(&loaded.syntax, &loaded.document, atom, field).0);
-                            let mut at = &root;
-                            for segment in &path {
-                                at = match segment {
-                                    Segment::Key(key) => &at[key.as_str()],
-                                    Segment::Index(index) => &at[*index],
-                                };
-                            }
-                            roles.insert(at as *const Value as usize, role);
-                        }
-                        roles
-                    };
                     let mut walk = dups::AlphaWalk {
                         alpha: &mut alpha,
                         file: dups::AlphaFile {
@@ -1177,6 +1195,7 @@ fn main() {
                         },
                         file_index: file_index,
                         id_key: id_key,
+                        imports: &imports,
                         names: vec![],
                         roles: &roles,
                     };
@@ -1399,7 +1418,19 @@ fn main() {
             Command::Imports(i) => {
                 let mut lines = vec![];
                 let mut syntaxes = Syntaxes::default();
-                for file in files_expand(&i.files)? {
+                let mut files = vec![];
+                for ArgPath(path) in &i.files {
+                    if !path.is_dir() {
+                        files.push(path.clone());
+                        continue;
+                    }
+                    for file in files_expand(&[ArgPath(path.clone())])? {
+                        if syntax_of(&mut syntaxes, &file)?.0.types.iter().any(|t| t.import.is_some()) {
+                            files.push(file);
+                        }
+                    }
+                }
+                for file in files {
                     let loaded = &load(&mut syntaxes, &file)?;
                     let [
                         type_import,

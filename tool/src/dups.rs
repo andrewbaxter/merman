@@ -24,6 +24,7 @@ pub fn node_id(id_key: Option<&str>, value: &Value) -> Option<i64> {
 pub struct Shapes<'k> {
     pub hasher: std::hash::RandomState,
     pub id_key: Option<&'k str>,
+    pub imports: &'k HashMap<usize, String>,
     pub nodes: HashMap<usize, Shape>,
     pub classes: HashMap<u64, Class>,
 }
@@ -43,6 +44,10 @@ pub fn shape_walk(shapes: &mut Shapes, value: &Value) -> (u64, usize) {
     let mut hasher = shapes.hasher.build_hasher();
     let mut size = 0;
     match value {
+        _ if shapes.imports.contains_key(&(value as *const Value as usize)) => {
+            4u8.hash(&mut hasher);
+            shapes.imports[&(value as *const Value as usize)].hash(&mut hasher);
+        },
         Value::Object(o) => {
             0u8.hash(&mut hasher);
             for (k, v) in o {
@@ -168,6 +173,7 @@ pub struct AlphaWalk<'a, 'r> {
     pub file: AlphaFile,
     pub file_index: usize,
     pub id_key: Option<&'r str>,
+    pub imports: &'r HashMap<usize, String>,
     pub names: Vec<(&'a str, Role)>,
     pub roles: &'r HashMap<usize, Role>,
 }
@@ -184,6 +190,10 @@ pub fn alpha_walk<'a>(walk: &mut AlphaWalk<'a, '_>, value: &'a Value) -> (u64, u
     });
     let mut size = 0;
     match value {
+        _ if walk.imports.contains_key(&(value as *const Value as usize)) => {
+            4u8.hash(&mut hasher);
+            walk.imports[&(value as *const Value as usize)].hash(&mut hasher);
+        },
         Value::Object(o) => {
             0u8.hash(&mut hasher);
             for (k, v) in o {

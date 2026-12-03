@@ -35,10 +35,12 @@ Reading:
 - `context FILE REF`: the enclosing elements from the root down (reference, syntax type, field, names).
 - `defs FILE`: the top-level expressions.
 - `names FILE REF`: the strings under `REF` with counts.
-- `imports FILE|DIR...`
+- `imports FILE|DIR...`: one line per entry of each import. A directory contributes its module files (those whose
+  syntax declares an import type); a named file whose syntax has none is an error.
 - `find FILE PATTERN [--within REF] [--regex] [--depth N]`: every value matching the pattern (syntactic).
 - `check FILE|DIR...`: every element matches a type of the syntax, ids are unique and assigned.
-- `dups FILE|DIR... [--min N] [--top N] [--budget]`: repeated subtrees.
+- `dups FILE|DIR... [--min N] [--top N] [--budget]`: repeated subtrees. An import (a syntax type with an `import`
+  field) is a reference to another module, not code: it counts as one node, equal to imports of the same target.
 - `diff A B [--expect-same]`: an id-insensitive structural diff.
 - `show FILE`: the decoded JSON.
 
