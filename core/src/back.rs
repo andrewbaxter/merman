@@ -169,7 +169,7 @@ pub fn back_reference(
     located: &Located,
     range: Option<(usize, usize)>,
 ) -> Reference {
-    let (atom, mut path, range) = match located {
+    let (atom, path, range) = match located {
         Located::Atom(a) => (*a, back_atom_segments(syntax, document, *a), None),
         Located::Field(a, field) => {
             let mut path = back_atom_segments(syntax, document, *a);
@@ -186,16 +186,24 @@ pub fn back_reference(
             (*a, path, range)
         },
     };
+    return back_reference_path(syntax, document, atom, path, range);
+}
+
+pub fn back_reference_path(
+    syntax: &Syntax,
+    document: &Document,
+    atom: AtomId,
+    mut path: Vec<Segment>,
+    range: Option<(usize, usize)>,
+) -> Reference {
     let mut at = Some(atom);
-    let mut id = None;
     while let Some(a) = at {
         let atom = document.document_atom(a);
         if let Some(found) = atom.unique_id {
-            id = Some(found);
             let above = back_atom_segments(syntax, document, a).len();
             path.drain(..above);
             let mut reference = Reference {
-                id: id,
+                id: Some(found),
                 path: path,
                 range: range,
             };
@@ -205,7 +213,7 @@ pub fn back_reference(
         at = atom.parent.as_ref().map(|p| p.atom);
     }
     return Reference {
-        id: id,
+        id: None,
         path: path,
         range: range,
     };

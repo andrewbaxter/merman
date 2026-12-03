@@ -428,6 +428,13 @@ pub enum SpecPattern {
     Union(Vec<SpecPattern>),
 }
 
+#[derive(Deserialize, Serialize, Debug, Clone)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SpecScope {
+    Bind(String),
+    Use(String),
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SpecSplit {
@@ -653,6 +660,8 @@ pub struct SpecType {
     pub name: Option<String>,
     #[serde(default = "default_precedence")]
     pub precedence: i64,
+    #[serde(default)]
+    pub scope: Option<SpecScope>,
     #[serde(default)]
     pub suffix_on_pattern_mismatch: bool,
 }
