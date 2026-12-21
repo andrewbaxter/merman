@@ -270,6 +270,42 @@
           }
         }
       },
+      "RenameEdit": {
+        "record": {
+          "fields": {
+            "location": {
+              "maskoid": {
+                "ref": {
+                  "name": "Location"
+                }
+              }
+            },
+            "to": {
+              "maskoid": {
+                "string": {}
+              }
+            }
+          }
+        }
+      },
+      "RenameUncovered": {
+        "record": {
+          "fields": {
+            "location": {
+              "maskoid": {
+                "ref": {
+                  "name": "Location"
+                }
+              }
+            },
+            "reason": {
+              "maskoid": {
+                "string": {}
+              }
+            }
+          }
+        }
+      },
       "Request": {
         "tagged_union": {
           "variants": {
@@ -362,6 +398,36 @@
                 }
               }
             },
+            "rename": {
+              "maskoid": {
+                "record": {
+                  "fields": {
+                    "expr": {
+                      "maskoid": {
+                        "int": {}
+                      }
+                    },
+                    "import_state": {
+                      "maskoid": {
+                        "int": {}
+                      }
+                    },
+                    "name": {
+                      "maskoid": {
+                        "string": {}
+                      }
+                    },
+                    "source": {
+                      "maskoid": {
+                        "ref": {
+                          "name": "Source"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "roots": {
               "maskoid": {
                 "record": {
@@ -383,6 +449,26 @@
               "maskoid": {
                 "record": {
                   "fields": {
+                    "source": {
+                      "maskoid": {
+                        "ref": {
+                          "name": "Source"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "trace": {
+              "maskoid": {
+                "record": {
+                  "fields": {
+                    "import_state": {
+                      "maskoid": {
+                        "int": {}
+                      }
+                    },
                     "source": {
                       "maskoid": {
                         "ref": {
@@ -474,6 +560,36 @@
                 "null": {}
               }
             },
+            "rename": {
+              "maskoid": {
+                "record": {
+                  "fields": {
+                    "edits": {
+                      "maskoid": {
+                        "list": {
+                          "element": {
+                            "ref": {
+                              "name": "RenameEdit"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "uncovered": {
+                      "maskoid": {
+                        "list": {
+                          "element": {
+                            "ref": {
+                              "name": "RenameUncovered"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "roots": {
               "maskoid": {
                 "null": {}
@@ -490,6 +606,24 @@
                             "string": {}
                           }
                         }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "trace": {
+              "maskoid": {
+                "record": {
+                  "fields": {
+                    "entries_json": {
+                      "maskoid": {
+                        "string": {}
+                      }
+                    },
+                    "stale": {
+                      "maskoid": {
+                        "bool": {}
                       }
                     }
                   }
