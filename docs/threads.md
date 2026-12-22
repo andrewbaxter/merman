@@ -46,8 +46,9 @@ revision.
 
 Everything the forge needs to show or merge a thread is in git, so a clone of
 the store's repositories carries the whole history including the discussion.
-Sqlite remains, but only as an index for the listing views, rebuilt from the
-refs when the forge starts.
+The forge keeps an index of the threads in memory for the listing views,
+rebuilt from the refs when it starts; sqlite keeps only projects, folders,
+sessions and api tokens.
 
 ### Commits
 
@@ -117,7 +118,7 @@ writes all of them under the same lock it uses for landing.
         {"role": "user", "text": "how do the per-file locks expire?", "time": 1766400000000},
         {"role": "assistant", "text": "The server stores ...", "time": 1766400040000}
       ],
-      "checks": []
+      "build": null
     },
     {
       "number": 2,
@@ -128,13 +129,10 @@ writes all of them under the same lock it uses for landing.
       "messages": [
         {"role": "user", "text": "make the expiry configurable", "time": 1766400100000},
         {"role": "assistant", "text": "Added ...", "time": 1766400200000},
-        {"role": "system", "text": "Checks failed for merman: ...", "time": 1766400260000},
+        {"role": "system", "text": "The build failed: ...", "time": 1766400260000},
         {"role": "assistant", "text": "Fixed the test ...", "time": 1766400390000}
       ],
-      "checks": [
-        {"project": "merman", "passed": false, "log": "logs/2-merman-1.txt"},
-        {"project": "merman", "passed": true, "log": "logs/2-merman-2.txt"}
-      ]
+      "build": {"passed": true, "errors": []}
     },
     {
       "number": 3,
@@ -143,7 +141,10 @@ writes all of them under the same lock it uses for landing.
       "ended_ms": 1766401300000,
       "commits": {"merman": "a9f0..."},
       "messages": [],
-      "checks": [{"project": "merman", "passed": true, "log": "logs/3-merman-1.txt"}]
+      "build": {
+        "passed": false,
+        "errors": [{"server": "alligatorus", "source": "merman/src/main.atz", "message": "..."}]
+      }
     }
   ],
   "ai_session": "c3e0..."
@@ -163,13 +164,14 @@ Notes on the fields:
 - `messages` is the discussion, and only that. The AI's tool calls go to the
   existing per-session transcript under `ai/<thread id>` in the store, which is
   a working file and not history.
-- `checks` records each build/test run the turn caused, with the log stored as
-  another file in the same tree so it's in history too (`logs/` is relative to
-  the ref's tree). Logs are trimmed to a fixed size.
+- `build` is the result of building the thread's marked roots when the turn
+  closed: whether every root compiled, and the errors if not (server, source
+  and message; locations stay in the language server). Null when the turn
+  changed nothing and no build was needed.
 - `ai_session` is the claude session id so the conversation resumes across
   forge restarts and halts.
 
-The schema is a Rust type (`Thread`, `Turn`, `TurnMessage`, `TurnCheck`) in
+The schema is a Rust type (`Thread`, `Turn`, `TurnBuild`, `TurnError`) in
 `api` with serde `deny_unknown_fields`, shared by the forge and the web page.
 `version` lets a later forge migrate old refs on read.
 
@@ -182,14 +184,12 @@ have now. Halting removes the worktrees and keeps the branches; unhalting
 recreates them. Merging deletes the branch after the merge commit lands (the
 thread ref keeps the turn commits reachable).
 
-### Sqlite
+### The index
 
-The `build` and `build_project` tables are replaced by `thread`, `thread_project`
-and `thread_turn` tables that mirror the json above for the fields the listing
-needs: id, title, state, parent, updated time, per project membership, and the
-per-thread running status. They're rebuilt from the refs on start by listing
-`refs/merman/threads/*` in every repository, so nothing in sqlite is
-authoritative except sessions and api tokens, as now.
+The forge keeps every thread's `Thread` record in memory, keyed by id, with
+the time of its last activity (editor writes touch it, as builds are touched
+now). On start it lists `refs/merman/threads/*` in every repository and reads
+each ref once. The `build` and `build_project` tables go away.
 
 ## Lifecycle
 
@@ -203,7 +203,8 @@ the parent:
 - browsing main (the project view's default) makes a root thread with
   `parent: null` and `base_commit` at main's tip;
 - browsing a turn of an existing thread makes a child of that thread at that
-  turn.
+  turn, with every project the parent had at that turn, at that turn's
+  commits.
 
 The title is automatic until the user renames it: the first prompt, trimmed to
 one line, for a thread that starts with an AI turn; "Change N" with N from a
@@ -222,37 +223,28 @@ when any of these happen:
 - the user merges or halts the thread;
 - an AI turn's claude process reports its result.
 
-Closing a turn runs the checks (below) in every project with staged changes,
-then commits each with the message format above, then appends the turn to the
-thread ref. Projects with nothing staged get the previous turn's commit.
+Closing a turn builds (below) if any project has changes, then commits each
+project with changes with the message format above, then appends the turn to
+the thread ref. Projects with nothing staged get the previous turn's commit.
 
 An AI turn is a prompt sent to the thread's claude session, as `AiSend` does
-now. When claude finishes, the turn's checks run. If a check fails, the forge
-sends the check's output back as a new user message in the same turn
-("Checks failed for merman: ...") and claude continues; the turn stays open.
-After `max_retries` failures (configured on the forge, default 3) the turn
-closes anyway with its failing check recorded, so the user can take over. A
-turn whose checks never ran because nothing changed closes immediately.
+now. When claude finishes, the build runs. If it fails, the forge sends the
+errors back as a new user message in the same turn ("The build failed: ...")
+and claude continues; the turn stays open. After `max_retries` failures
+(configured on the forge, default 3) the turn closes anyway with the failing
+build recorded, so the user can take over. A turn that changed nothing closes
+without building.
 
-### Checks
+### Building
 
-A project declares its checks in a `.merman/checks.json` file at its root:
-
-```json
-{
-  "version": 1,
-  "checks": [
-    {"name": "build", "command": ["cargo", "build"]},
-    {"name": "test", "command": ["cargo", "test"]}
-  ]
-}
-```
-
-Commands run in the project's worktree inside the same sandbox the AI runs in,
-with the sibling worktrees visible at `../<project>` since projects refer to
-each other that way. Checks run in order and stop at the first failure. A
-project with no checks file always passes. Checks run for a turn in every
-project the turn changed, and for a merge in every project the merge touched.
+There is no separate test configuration. The thread's workspace already has
+build roots: files marked with `Mark::Root`, which the language servers build
+whenever they change. Building a turn is flushing the language servers
+(`LangFlush`, which waits for every dirty root to compile) and reading the
+result: the turn passes when every root compiled with no errors. A thread with
+no roots marked always passes, and what counts as checked is up to the
+language server, as it is in the editor. The same flush runs on the merged
+result before a merge lands.
 
 ### Adding a project
 
@@ -291,7 +283,7 @@ have been merged or halted since). Steps, all under the land lock:
    the thread's head, merge the target into the thread first, as a merge turn
    on the thread. A conflict stops here and the conflict files are left for the
    user or the AI to resolve in a following turn, as today.
-3. Run the checks on the merged result in each project.
+3. Build the merged result.
 4. If they pass, create a no-ff merge commit on the target for each project
    whose head differs from the target. The merge commit's message is the
    thread's title and the trailers; the discussion is already in the turn
@@ -302,7 +294,7 @@ have been merged or halted since). Steps, all under the land lock:
    thread's projects are done.
 6. Set `state` to `merged`, remove the worktrees and delete the branches.
 
-A merge whose checks fail leaves the thread open with the merge turn from step
+A merge whose build fails leaves the thread open with the merge turn from step
 2 committed and the failure recorded, so the fix is just another turn.
 
 ## Status
@@ -310,8 +302,8 @@ A merge whose checks fail leaves the thread open with the merge turn from step
 The thread's status for the listing is derived, not stored:
 
 - **waiting on you**: open, with no running work; or halted.
-- **working**: open, with claude running, a check running, or a merge in
-  progress. The substate (`ai`, `checks`, `merge`) is shown as the spinner's
+- **working**: open, with claude running, a build running, or a merge in
+  progress. The substate (`ai`, `build`, `merge`) is shown as the spinner's
   tooltip and in the thread panel.
 
 `ForgeEvent::Changed` on `forge:/threads/<id>` fires on every status change,
@@ -323,7 +315,7 @@ changes, so lists update without polling.
 Each thread has one claude session, as each build does now, with the same
 sandbox, api token and system prompt, with the prompt rewritten for threads: it
 explains that work is committed by the forge at the end of each turn, that
-checks run automatically, and that the AI shouldn't commit itself. The `git`
+the roots are built automatically, and that the AI shouldn't commit itself. The `git`
 hint for bringing a project up to date is dropped because the forge does that
 as part of merging.
 
@@ -339,12 +331,13 @@ records which turn the code came from.
 
 ### Project view
 
-The global Builds view goes away. The project view (`forge:/project/<name>`)
-lists the project's branches as now, and below that the project's threads:
-open and halted first, then merged, each group by recency, newest first. Each
-row shows the title, the age, the spinner when working, and the other projects
-in the thread. Merged threads are collapsed behind a "merged" row by default
-since they grow without bound.
+The global Builds view goes away, and with it the root menu: the page opens on
+the projects. The project view (`forge:/project/<name>`) lists the project's
+branches as now, and below that the project's threads: open and halted first,
+by recency, newest first. Each row shows the title, the age, the spinner when
+working, and the other projects in the thread. Merged threads are collapsed
+behind a "merged threads" row (`forge:/merged/<name>`) since they grow without
+bound.
 
 Selecting the main branch or a turn of a thread opens the tree browser at that
 revision. Selecting an element in a file and acting on it (prompt or edit)
@@ -376,19 +369,26 @@ Forge api, replacing the `Build*` requests:
 
 ```
 ThreadList(ReqThreadList { project }) => RespThreadList { threads: Vec<ThreadInfo> }
-ThreadInfo(ReqThreadInfo { id }) => RespThreadInfo { thread: Thread, status: ThreadStatus, dir }
-ThreadCreate(ReqThreadCreate { parent: Option<(id, turn)>, project, base_branch }) => RespThreadCreate { id }
+ThreadInfo(ReqThreadInfo { id }) => RespThreadInfo { dir, projects: Vec<ThreadProjectState>, thread: Thread, working: Option<String> }
+ThreadCreate(ReqThreadCreate { base: ThreadBase }) => RespThreadCreate { id }
 ThreadAddProject(ReqThreadAddProject { id, project, base_branch }) => RespThreadAddProject {}
 ThreadRename(ReqThreadRename { id, title }) => RespThreadRename {}
-ThreadCheckpoint(ReqThreadCheckpoint { id, note }) => RespThreadCheckpoint { turn }
+ThreadCheckpoint(ReqThreadCheckpoint { id, note }) => RespThreadCheckpoint { turn: Option<u64> }
 ThreadHalt(ReqThreadHalt { id, halt: bool }) => RespThreadHalt {}
-ThreadMerge(ReqThreadMerge { id }) => RespThreadMerge (Merged | Busy | Conflict { project } | ChecksFailed { project } | Raced { project })
+ThreadMerge(ReqThreadMerge { id }) => RespThreadMerge (Merged { merged } | Busy | Merging { project } | NotUpdated { project } | Raced { merged, project })
 ThreadDiff(ReqThreadDiff { id, turn: Option<u64> }) => RespThreadDiff { projects: Vec<ProjectDiff> }
 ```
 
-`TreeList` and `BlobRead` gain a way to name a thread turn as the `rev`
-(`"thread:<id>:<turn>"`) so the browser can show turn N without the client
-resolving commits. The editor api under `/thread/<id>/` is the existing
+`ThreadBase` is either `Main { project, branch }` for a root thread or
+`Turn { thread, turn }` for a child. `ThreadInfo` is the listing row: id,
+title, state, projects, turn count, last activity and `working` (the substate
+when the thread is busy, otherwise null). `ThreadHalt` and `ThreadDiff` come
+with stages 4 and 3.
+
+`TreeList` and `BlobRead` take a thread turn as the `rev`
+(`"thread:<id>:<turn>"`, turn 0 being the start) so the browser can show turn
+N without the client resolving commits; the forge resolves it from the
+thread's record. The editor api under `/thread/<id>/` is the existing
 workspace api unchanged; `AiSend` closes the open manual turn before sending,
 and the workspace's `Event::Ai` stream is what the AI child shows live. The
 `AiClear`, `AiSessions` and `AiResume` requests are dropped from the forge
@@ -397,11 +397,13 @@ workspace, since a thread has exactly one session.
 ## What this replaces
 
 - `forge/src/builds.rs`, the `build*` tables, `BuildCreate`/`BuildLand`, the
-  compose and pick panels in `web/src/forge.rs`, and the Builds menu.
+  compose panel in `web/src/forge.rs`, and the Builds menu. The project pick
+  stays, for adding a project to a thread.
 - The `forge/<id>` branch naming becomes `merman/<id>`; existing builds are
   imported on first start as root threads with one manual turn covering
-  whatever is on the branch, so nothing is lost.
-- Landing's checks (`Unstaged`, `Merging`, `NotUpdated`) become steps of the
+  whatever is on the branch, so nothing is lost. The import reads the old
+  tables before the database migrates to the schema without them.
+- Landing's refusals (`Unstaged`, `Merging`, `NotUpdated`) become steps of the
   merge, with the up-to-date merge done automatically rather than refused.
 
 Kept as is: the store layout for repositories, the structural merge driver,
@@ -412,8 +414,8 @@ the editor server and its locks, auth, `merman-tool`, and the sandbox.
 - Whether "checkpoint" should also be triggered by inactivity (say, ten minutes
   without an edit) so manual work gets committed without the user remembering.
   Easy to add later; left out to start.
-- Check logs in the thread ref grow the ref. Trim to the last 64 KiB per run,
-  and consider dropping logs for passed checks.
+- Build errors in the thread ref grow it when a turn fails badly. Keep the
+  first hundred or so per turn.
 - Forked AI sessions share a transcript file prefix with the parent; the
   transcript directory per thread handles this, but verify the sandbox's
   claude config directory survives a fork.
@@ -424,13 +426,15 @@ the editor server and its locks, auth, `merman-tool`, and the sandbox.
 ## Stages
 
 1. `api`: thread types and requests; `forge`: thread refs read and write,
-   sqlite index rebuilt from refs, thread create and manual turns with
-   checkpoint, import of existing builds. Web: project view lists threads,
-   thread panel with Code and Turns.
+   the index rebuilt from refs, thread create and manual turns with
+   checkpoint, adding a project, import of existing builds, and merging a root
+   thread into main as the land step does now (the general merge is stage 4).
+   Web: project view lists threads, thread panel with Code, Turns and Parent,
+   the compose and build panels removed.
 2. AI turns: the session per thread, closing the manual turn on send, closing
    the AI turn on result, discussion into the ref and commit messages. Web: AI
    child with turn boundaries.
-3. Checks: `.merman/checks.json`, running in the sandbox, retry loop, logs in
-   the ref, status events and the spinner.
+3. Building: flushing the language servers at turn close, the retry loop,
+   errors in the ref, status events and the spinner.
 4. Merge, halt and unhalt, add project, diff, parent navigation, session
    forking. Remove builds.

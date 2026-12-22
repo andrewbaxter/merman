@@ -17,7 +17,7 @@ use {
     std::collections::HashMap,
 };
 
-pub const ACTIONS: [(Action, &str); 91] =
+pub const ACTIONS: [(Action, &str); 92] =
     [
         (Action::Undo, "undo"),
         (Action::Redo, "redo"),
@@ -104,9 +104,10 @@ pub const ACTIONS: [(Action, &str); 91] =
         (Action::Land, "land"),
         (Action::ProjectNew, "project_new"),
         (Action::FolderNew, "folder_new"),
-        (Action::BuildNew, "build_new"),
-        (Action::BuildAdd, "build_add"),
-        (Action::BuildCreate, "build_create"),
+        (Action::ThreadNew, "thread_new"),
+        (Action::ThreadAddProject, "thread_add_project"),
+        (Action::ThreadCheckpoint, "thread_checkpoint"),
+        (Action::ThreadRename, "thread_rename"),
         (Action::VisibilityToggle, "visibility_toggle"),
         (Action::LogIn, "log_in"),
         (Action::LogOut, "log_out"),
@@ -283,9 +284,6 @@ const NAMED_KEYS: [(&str, KeyName); 164] =
 pub enum Action {
     AiOpen,
     AiOpenReference,
-    BuildAdd,
-    BuildCreate,
-    BuildNew,
     ChoiceNext,
     ChoicePrevious,
     Choose,
@@ -366,6 +364,10 @@ pub enum Action {
     SelectPreviousWord,
     SplitLines,
     Suffix,
+    ThreadAddProject,
+    ThreadCheckpoint,
+    ThreadNew,
+    ThreadRename,
     ToolsOpen,
     Undo,
     VisibilityToggle,
@@ -480,9 +482,10 @@ impl Keymap {
                     (Action::EditorToggle, &[&[alt(KeyName::Char('e'))]]),
                     (Action::ProjectNew, &[&[alt(KeyName::Char('n'))]]),
                     (Action::FolderNew, &[&[alt(KeyName::Char('f'))]]),
-                    (Action::BuildNew, &[&[alt(KeyName::Char('w'))]]),
-                    (Action::BuildAdd, &[&[alt(KeyName::Char('p'))]]),
-                    (Action::BuildCreate, &[&[alt(KeyName::Char('g'))]]),
+                    (Action::ThreadNew, &[&[alt(KeyName::Char('w'))]]),
+                    (Action::ThreadAddProject, &[&[alt(KeyName::Char('p'))]]),
+                    (Action::ThreadCheckpoint, &[&[alt(KeyName::Char('c'))]]),
+                    (Action::ThreadRename, &[&[alt(KeyName::Char('i'))]]),
                     (Action::Land, &[&[alt(KeyName::Char('l'))]]),
                     (Action::VisibilityToggle, &[&[alt(KeyName::Char('t'))]]),
                     (Action::HistoryBack, &[&[alt(KeyName::Surface)]]),

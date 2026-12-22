@@ -222,6 +222,97 @@ pub async fn git_worktree_add(
     return Ok(());
 }
 
+pub async fn git_worktree_configure(git: &Git, store_dir: &Path, worktree: &Path) -> Result<(), loga::Error> {
+    for (
+        key,
+        value,
+    ) in [
+        ("core.attributesFile", store_dir.join("gitattributes").to_string_lossy().into_owned()),
+        ("merge.merman.name", "merman structural merge".to_string()),
+        ("merge.merman.driver", "merman-tool merge %O %A %B %P".to_string()),
+        ("diff.merman.textconv", "merman-tool show".to_string()),
+    ] {
+        git_ok(git, worktree, &["config", key, &value]).await?;
+    }
+    return Ok(());
+}
+
+pub async fn git_worktree_remove(git: &Git, repo: &Path, dest: &Path, branch: &str) -> Result<(), loga::Error> {
+    git_ok(git, repo, &["worktree", "remove", "--force", &dest.to_string_lossy()]).await?;
+    git_ok(git, repo, &["branch", "-q", "-D", branch]).await?;
+    return Ok(());
+}
+
+pub async fn git_worktree_move(git: &Git, repo: &Path, from: &Path, to: &Path) -> Result<(), loga::Error> {
+    git_ok(git, repo, &["worktree", "move", &from.to_string_lossy(), &to.to_string_lossy()]).await?;
+    return Ok(());
+}
+
+pub async fn git_branch_rename(git: &Git, repo: &Path, from: &str, to: &str) -> Result<(), loga::Error> {
+    git_ok(git, repo, &["branch", "-q", "-m", from, to]).await?;
+    return Ok(());
+}
+
+pub async fn git_merge_base(git: &Git, repo: &Path, a: &str, b: &str) -> Result<String, loga::Error> {
+    return Ok(git_line(git_ok(git, repo, &["merge-base", a, b]).await?));
+}
+
+pub async fn git_refs_list(git: &Git, repo: &Path, prefix: &str) -> Result<Vec<String>, loga::Error> {
+    let out = git_ok(git, repo, &["for-each-ref", "--format=%(refname)", prefix]).await?;
+    return Ok(
+        String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|l| l.strip_prefix(prefix))
+            .map(|l| l.to_string())
+            .collect(),
+    );
+}
+
+pub async fn git_ref_read(git: &Git, repo: &Path, refname: &str, file: &str) -> Result<Option<Vec<u8>>, loga::Error> {
+    if !git_yes(git, repo, &["rev-parse", "-q", "--verify", refname]).await? {
+        return Ok(None);
+    }
+    return Ok(Some(git_ok(git, repo, &["cat-file", "blob", &format!("{}:{}", refname, file)]).await?));
+}
+
+pub async fn git_ref_write(
+    git: &Git,
+    repo: &Path,
+    refname: &str,
+    file: &str,
+    contents: &[u8],
+    message: &str,
+) -> Result<(), loga::Error> {
+    let ran = git_run(git, repo, &["hash-object", "-w", "--stdin"], Some(contents)).await?;
+    if ran.code != Some(0) {
+        return Err(loga::err_with("git hash-object failed", ea!(repo = repo.display(), stderr = ran.stderr)));
+    }
+    let blob = git_line(ran.stdout);
+    let ran = git_run(git, repo, &["mktree"], Some(format!("100644 blob {}\t{}\n", blob, file).as_bytes())).await?;
+    if ran.code != Some(0) {
+        return Err(loga::err_with("git mktree failed", ea!(repo = repo.display(), stderr = ran.stderr)));
+    }
+    let tree = git_line(ran.stdout);
+    let old = if git_yes(git, repo, &["rev-parse", "-q", "--verify", refname]).await? {
+        Some(git_line(git_ok(git, repo, &["rev-parse", refname]).await?))
+    } else {
+        None
+    };
+    let mut args = vec!["commit-tree", &tree];
+    if let Some(old) = &old {
+        args.extend(["-p", old]);
+    }
+    args.extend(["-m", message]);
+    let commit = git_line(git_ok(git, repo, &args).await?);
+    git_ok(git, repo, &["update-ref", refname, &commit, old.as_deref().unwrap_or("")]).await?;
+    return Ok(());
+}
+
+pub async fn git_add_all(git: &Git, worktree: &Path) -> Result<(), loga::Error> {
+    git_ok(git, worktree, &["add", "-A"]).await?;
+    return Ok(());
+}
+
 pub async fn git_head(git: &Git, worktree: &Path) -> Result<String, loga::Error> {
     return Ok(git_line(git_ok(git, worktree, &["rev-parse", "HEAD"]).await?));
 }
@@ -366,10 +457,42 @@ mod tests {
         assert_eq!(git_rev(&git, &repo, "master").await.unwrap(), merge);
         git_merge_ff(&git, &worktree, &merge).await.unwrap();
         assert_eq!(git_head(&git, &worktree).await.unwrap(), merge);
+        git_ref_write(&git, &repo, "refs/merman/threads/t", "thread.json", b"{\"a\":1}", "turn 1").await.unwrap();
+        assert_eq!(
+            git_ref_read(&git, &repo, "refs/merman/threads/t", "thread.json").await.unwrap(),
+            Some(b"{\"a\":1}".to_vec())
+        );
+        git_ref_write(&git, &repo, "refs/merman/threads/t", "thread.json", b"{\"a\":2}", "turn 2").await.unwrap();
+        assert_eq!(
+            git_ref_read(&git, &repo, "refs/merman/threads/t", "thread.json").await.unwrap(),
+            Some(b"{\"a\":2}".to_vec())
+        );
+        assert_eq!(git_ref_read(&git, &repo, "refs/merman/threads/u", "thread.json").await.unwrap(), None);
+        assert_eq!(git_refs_list(&git, &repo, "refs/merman/threads/").await.unwrap(), vec!["t".to_string()]);
+        assert_eq!(git_merge_base(&git, &repo, &base, &head).await.unwrap(), base);
+        let branches = git_branches(&git, &repo).await.unwrap();
+        assert!(branches.iter().all(|b| b.name != "t"));
+        std::fs::write(worktree.join("c.txt"), "c").unwrap();
+        git_add_all(&git, &worktree).await.unwrap();
+        assert!(git_index_dirty(&git, &worktree).await.unwrap());
+        git_commit(&git, &worktree, "add c").await.unwrap();
+        git_branch_rename(&git, &repo, "forge/b", "merman/b").await.unwrap();
+        let moved = dir.join("thread").join("p");
+        std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        git_worktree_move(&git, &repo, &worktree, &moved).await.unwrap();
+        assert_eq!(git_line(git_ok(&git, &moved, &["rev-parse", "--abbrev-ref", "HEAD"]).await.unwrap()), "merman/b");
+        let worktree = moved;
+        git_worktree_configure(&git, &dir, &worktree).await.unwrap();
+        assert_eq!(
+            git_line(git_ok(&git, &worktree, &["config", "merge.merman.driver"]).await.unwrap()),
+            "merman-tool merge %O %A %B %P"
+        );
         let clone = dir.join("clone.git");
         git_clone_bare(&git, &repo, &clone).await.unwrap();
         let names = git_branches(&git, &clone).await.unwrap().into_iter().map(|b| b.name).collect::<Vec<_>>();
-        assert!(names.contains(&"master".to_string()) && names.contains(&"forge/b".to_string()));
+        assert!(names.contains(&"master".to_string()) && names.contains(&"merman/b".to_string()));
+        git_worktree_remove(&git, &repo, &worktree, "merman/b").await.unwrap();
+        assert!(!worktree.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

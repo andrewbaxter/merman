@@ -59,17 +59,20 @@ glove::reqresp!(pub forge {
     ProjectCreate(ReqProjectCreate) => RespProjectCreate,
     FolderCreate(ReqFolderCreate) => RespFolderCreate,
     ProjectVisibility(ReqProjectVisibility) => RespProjectVisibility,
-    BuildList(ReqBuildList) => RespBuildList,
-    BuildCreate(ReqBuildCreate) => RespBuildCreate,
-    BuildInfo(ReqBuildInfo) => RespBuildInfo,
-    BuildLand(ReqBuildLand) => RespBuildLand,
+    ThreadList(ReqThreadList) => RespThreadList,
+    ThreadInfo(ReqThreadInfo) => RespThreadInfo,
+    ThreadCreate(ReqThreadCreate) => RespThreadCreate,
+    ThreadAddProject(ReqThreadAddProject) => RespThreadAddProject,
+    ThreadRename(ReqThreadRename) => RespThreadRename,
+    ThreadCheckpoint(ReqThreadCheckpoint) => RespThreadCheckpoint,
+    ThreadMerge(ReqThreadMerge) => RespThreadMerge,
 });
 
 pub const API_PATH: &str = "/api";
-pub const BUILD_PATH: &str = "/build/";
 pub const EXPORT_PATH: &str = "/export/";
 pub const FORGE_API_PATH: &str = "/api/forge";
 pub const FORGE_WS_PATH: &str = "/api/forge/ws";
+pub const THREAD_PATH: &str = "/thread/";
 pub const WS_PATH: &str = "/api/ws";
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -112,34 +115,6 @@ pub struct BranchInfo {
     pub commit: String,
     pub name: String,
     pub time_ms: i64,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct BuildInfo {
-    pub id: String,
-    pub projects: Vec<BuildProject>,
-    pub updated_ms: i64,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct BuildProject {
-    pub base_branch: String,
-    pub name: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct BuildProjectState {
-    pub base_branch: String,
-    pub base_commit: String,
-    pub head: String,
-    pub merging: bool,
-    pub name: String,
-    pub staged: bool,
-    pub unstaged: bool,
-    pub updated: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
@@ -192,13 +167,6 @@ pub enum ForgeEvent {
     Changed {
         path: String,
     },
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Landed {
-    pub commit: String,
-    pub project: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -297,29 +265,6 @@ pub struct ReqBlobRead {
 pub struct ReqBranchList {
     pub project: String,
 }
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqBuildCreate {
-    pub projects: Vec<BuildProject>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqBuildInfo {
-    pub id: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqBuildLand {
-    pub id: String,
-    pub message: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqBuildList {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -553,6 +498,52 @@ pub struct ReqSync {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ReqThreadAddProject {
+    pub base_branch: String,
+    pub id: String,
+    pub project: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqThreadCheckpoint {
+    pub id: String,
+    pub note: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqThreadCreate {
+    pub base: ThreadBase,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqThreadInfo {
+    pub id: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqThreadList {
+    pub project: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqThreadMerge {
+    pub id: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqThreadRename {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReqTreeList {
     pub dir: String,
     pub project: String,
@@ -603,49 +594,6 @@ pub struct RespBlobRead {
 #[serde(deny_unknown_fields)]
 pub struct RespBranchList {
     pub branches: Vec<BranchInfo>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespBuildCreate {
-    pub id: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespBuildInfo {
-    pub dir: String,
-    pub id: String,
-    pub projects: Vec<BuildProjectState>,
-    pub updated_ms: i64,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum RespBuildLand {
-    Busy,
-    Landed {
-        landed: Vec<Landed>,
-    },
-    Merging {
-        project: String,
-    },
-    NotUpdated {
-        project: String,
-    },
-    Raced {
-        landed: Vec<Landed>,
-        project: String,
-    },
-    Unstaged {
-        project: String,
-    },
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespBuildList {
-    pub builds: Vec<BuildInfo>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -858,6 +806,60 @@ pub struct RespSync {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RespThreadAddProject {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespThreadCheckpoint {
+    pub turn: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespThreadCreate {
+    pub id: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespThreadInfo {
+    pub dir: String,
+    pub projects: Vec<ThreadProjectState>,
+    pub thread: Thread,
+    pub working: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespThreadList {
+    pub threads: Vec<ThreadInfo>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum RespThreadMerge {
+    Busy,
+    Merged {
+        merged: Vec<ThreadMerged>,
+    },
+    Merging {
+        project: String,
+    },
+    NotUpdated {
+        project: String,
+    },
+    Raced {
+        merged: Vec<ThreadMerged>,
+        project: String,
+    },
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespThreadRename {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RespTreeList {
     pub entries: Vec<TreeEntry>,
 }
@@ -869,11 +871,127 @@ pub struct RespUndo {
     pub step: Option<RespHistoryStep>,
 }
 
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Thread {
+    pub ai_session: Option<String>,
+    pub created_ms: i64,
+    pub id: String,
+    pub parent: Option<ThreadParent>,
+    pub projects: BTreeMap<String, ThreadProject>,
+    pub state: ThreadState,
+    pub title: String,
+    pub title_auto: bool,
+    pub turns: Vec<Turn>,
+    pub version: u64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ThreadBase {
+    Main {
+        branch: String,
+        project: String,
+    },
+    Turn {
+        thread: String,
+        turn: u64,
+    },
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadInfo {
+    pub id: String,
+    pub projects: Vec<String>,
+    pub state: ThreadState,
+    pub title: String,
+    pub turns: u64,
+    pub updated_ms: i64,
+    pub working: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadMerged {
+    pub commit: String,
+    pub project: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadParent {
+    pub thread: String,
+    pub turn: u64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadProject {
+    pub added_turn: u64,
+    pub base_branch: String,
+    pub base_commit: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadProjectState {
+    pub base_branch: String,
+    pub changed: bool,
+    pub head: String,
+    pub merging: bool,
+    pub name: String,
+    pub updated: bool,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadState {
+    Halted,
+    Merged,
+    Open,
+}
+
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TreeEntry {
     pub dir: bool,
     pub name: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Turn {
+    pub build: Option<TurnBuild>,
+    pub commits: BTreeMap<String, String>,
+    pub ended_ms: i64,
+    pub kind: TurnKind,
+    pub messages: Vec<AiMessage>,
+    pub number: u64,
+    pub started_ms: i64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct TurnBuild {
+    pub errors: Vec<TurnError>,
+    pub passed: bool,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct TurnError {
+    pub message: String,
+    pub server: String,
+    pub source: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnKind {
+    Ai,
+    Manual,
+    Merge,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
