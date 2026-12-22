@@ -6,6 +6,7 @@ use {
             langservers_pause,
         },
     },
+    futures::future::BoxFuture,
     loga::{
         ErrContext,
         ResultContext,
@@ -313,6 +314,7 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
     let reader = tokio::spawn({
         let ai = ai.clone();
         let log = log.clone();
+        let id = id.clone();
         async move {
             let stderr_task = tokio::spawn(async move {
                 let mut out = String::new();
@@ -390,6 +392,9 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
                                     value["result"].as_str().unwrap_or("Claude reported an error").to_string(),
                                 );
                         }
+                        if let Some(turns) = &ai.sandbox.turns {
+                            turns.after_result(&id).await;
+                        }
                         let mut state = ai.state.lock().await;
                         ai_status_set(&mut state, &ai.events, AiStatus::Waiting);
                         ai_notify(
@@ -429,6 +434,7 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
     });
     return Ok(AiSession {
         child: child,
+        id: id,
         stdin: stdin,
         log: log,
         reader: reader,
@@ -458,6 +464,7 @@ pub struct AiSandbox {
     pub notify: bool,
     pub prompt: String,
     pub roots: Vec<PathBuf>,
+    pub turns: Option<Arc<dyn AiTurns>>,
     pub writable: Vec<PathBuf>,
 }
 
@@ -472,13 +479,30 @@ impl AiSandbox {
                 .into_iter()
                 .map(PathBuf::from)
                 .collect(),
+            turns: None,
             writable: vec![],
         };
     }
 }
 
+/// How a host that records the conversation as turns of work takes part in it: a
+/// workspace with these has exactly one claude session, which it resumes.
+pub trait AiTurns: Send + Sync {
+    /// The claude session to resume, if the workspace has had one.
+    fn session(&self) -> Option<String>;
+
+    /// Called before a prompt goes to claude, with the session's id. An error refuses
+    /// the prompt.
+    fn before_send(&self, session: &str, prompt: &str) -> BoxFuture<'_, Result<(), loga::Error>>;
+
+    /// Called when claude has finished answering, before the workspace reports it as
+    /// waiting.
+    fn after_result(&self, session: &str) -> BoxFuture<'_, ()>;
+}
+
 pub struct AiSession {
     pub child: Child,
+    pub id: String,
     pub log: PathBuf,
     pub reader: tokio::task::JoinHandle<()>,
     revoke: Option<Box<dyn FnOnce() + Send>>,

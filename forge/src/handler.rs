@@ -43,6 +43,7 @@ use {
             threads_rev,
             threads_worktree_add,
             threads_write,
+            ThreadTurns,
         },
     },
     futures::{
@@ -193,7 +194,7 @@ fn handler_json(body: Vec<u8>) -> Response<Body> {
         .unwrap();
 }
 
-pub async fn handler_handle(forge: &Forge, mut req: Request<Incoming>) -> Response<Body> {
+pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> Response<Body> {
     let who = {
         let forge: &Forge = forge;
         let headers: &HeaderMap = req.headers();
@@ -502,11 +503,11 @@ pub async fn handler_handle(forge: &Forge, mut req: Request<Incoming>) -> Respon
                             };
                             return rank(&a.0).cmp(&rank(&b.0)).then_with(|| b.1.cmp(&a.1));
                         });
-                        let workspaces = forge.workspaces.lock().await;
                         let mut out = vec![];
                         for (thread, updated_ms) in threads {
-                            let working = match workspaces.get(&thread.id) {
-                                Some(workspace) if workspace.ai.state.lock().await.status != AiStatus::Off => Some(
+                            let workspace = forge.workspaces.lock().await.get(&thread.id).cloned();
+                            let working = match workspace {
+                                Some(workspace) if workspace.ai.state.lock().await.status == AiStatus::Thinking => Some(
                                     "ai".to_string(),
                                 ),
                                 _ => None,
@@ -527,8 +528,9 @@ pub async fn handler_handle(forge: &Forge, mut req: Request<Incoming>) -> Respon
                         operator()?;
                         let thread = threads_get(forge, &req.id)?;
                         let dir = forge.store.store_thread(&req.id);
-                        let working = match forge.workspaces.lock().await.get(&req.id) {
-                            Some(workspace) if workspace.ai.state.lock().await.status != AiStatus::Off => Some(
+                        let workspace = forge.workspaces.lock().await.get(&req.id).cloned();
+                        let working = match workspace {
+                            Some(workspace) if workspace.ai.state.lock().await.status == AiStatus::Thinking => Some(
                                 "ai".to_string(),
                             ),
                             _ => None,
@@ -687,9 +689,9 @@ pub async fn handler_handle(forge: &Forge, mut req: Request<Incoming>) -> Respon
                                 )?;
                         let workspace = forge.workspaces.lock().await.remove(&req.id);
                         if let Some(workspace) = workspace {
-                            if workspace.ai.state.lock().await.status != AiStatus::Off {
+                            if workspace.ai.state.lock().await.status == AiStatus::Thinking {
                                 forge.workspaces.lock().await.insert(req.id.clone(), workspace);
-                                return Err(loga::err("An ai session is running; wait for it or cancel it first"));
+                                return Err(loga::err("Claude is working; wait for it or cancel it first"));
                             }
                             workspace.workspace_shutdown().await;
                         }
@@ -732,7 +734,7 @@ pub async fn handler_handle(forge: &Forge, mut req: Request<Incoming>) -> Respon
                         }
                         let workspace = forge.workspaces.lock().await.get(&req.id).cloned();
                         if let Some(workspace) = &workspace {
-                            if workspace.ai.state.lock().await.status != AiStatus::Off || workspace.locks.locks_any() {
+                            if workspace.ai.state.lock().await.status == AiStatus::Thinking || workspace.locks.locks_any() {
                                 return Ok(respond(RespThreadMerge::Busy));
                             }
                         }
@@ -813,7 +815,7 @@ pub async fn handler_handle(forge: &Forge, mut req: Request<Incoming>) -> Respon
             return response_401();
         }
         let workspace = match {
-            let forge: &Forge = forge;
+            let forge: &Arc<Forge> = forge;
             let id: &str = id;
             let inlined: Result<Arc<Workspace>, loga::Error> = async {
                 let mut workspaces = forge.workspaces.lock().await;
@@ -884,6 +886,10 @@ pub async fn handler_handle(forge: &Forge, mut req: Request<Incoming>) -> Respon
                         })),
                         env: vec![("MERMAN_CONFIG".to_string(), forge.editor_path.to_string_lossy().into_owned())],
                         notify: false,
+                        turns: Some(Arc::new(ThreadTurns {
+                            forge: Arc::downgrade(forge),
+                            id: id.to_string(),
+                        })),
                         prompt: format!(
                             " This directory is a thread of work: one git worktree per project, each named after its \
                 project and on its own branch `merman/{}` made from a base branch: {}. Projects refer to each \

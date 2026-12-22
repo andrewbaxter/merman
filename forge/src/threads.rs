@@ -13,6 +13,7 @@ use {
         },
         store::now_ms,
     },
+    futures::future::BoxFuture,
     loga::{
         ResultContext,
         ea,
@@ -27,7 +28,14 @@ use {
         Turn,
         TurnKind,
     },
-    std::collections::BTreeMap,
+    merman_server::ai::{
+        AiTurns,
+        ai_message,
+    },
+    std::{
+        collections::BTreeMap,
+        sync::Weak,
+    },
 };
 
 pub const THREAD_FILE: &str = "thread.json";
@@ -94,32 +102,42 @@ pub async fn threads_worktree_add(forge: &Forge, id: &str, project: &str, commit
     return Ok(());
 }
 
-pub async fn threads_checkpoint(forge: &Forge, id: &str, note: &str) -> Result<Option<u64>, loga::Error> {
-    let mut thread = threads_get(forge, id)?;
+/// Closes the open turn: commits every project's changes and appends the turn to the
+/// thread, or does nothing when nothing changed and there's nothing to say. The
+/// first message is the turn's subject; the rest go in the commit body.
+pub async fn threads_commit(
+    forge: &Forge,
+    thread: &mut Thread,
+    kind: TurnKind,
+    messages: Vec<AiMessage>,
+) -> Result<Option<u64>, loga::Error> {
     if thread.state != ThreadState::Open {
-        return Err(loga::err_with("The thread isn't open", ea!(thread = id)));
+        return Err(loga::err_with("The thread isn't open", ea!(thread = thread.id)));
     }
-    let workspace = forge.workspaces.lock().await.get(id).cloned();
+    let workspace = forge.workspaces.lock().await.get(&thread.id).cloned();
     if let Some(workspace) = &workspace {
-        if workspace.ai.state.lock().await.status != AiStatus::Off {
-            return Err(loga::err("An ai session is running; wait for it or cancel it first"));
-        }
         workspace.workspace_flush();
     }
-    let dir = forge.store.store_thread(id);
+    let dir = forge.store.store_thread(&thread.id);
     let number = thread.turns.len() as u64 + 1;
-    let note = note.trim();
-    let (subject, body) = match note.split_once('\n') {
-        Some((subject, body)) => (subject.trim(), body.trim()),
-        None if note.is_empty() => (thread.title.as_str(), ""),
-        None => (note, ""),
+    let mut message = match messages.first() {
+        Some(first) => first.text.lines().next().unwrap_or_default().trim().to_string(),
+        None => thread.title.clone(),
     };
-    let mut message = subject.to_string();
-    if !body.is_empty() {
+    let body = match kind {
+        TurnKind::Manual => messages.first().map(|m| m.text.trim().to_string()).unwrap_or_default(),
+        TurnKind::Ai | TurnKind::Merge => messages.iter().map(|m| format!("{}: {}", match m.role {
+            AiRole::Assistant => "Assistant",
+            AiRole::System => "System",
+            AiRole::Tool => "Tool",
+            AiRole::User => "User",
+        }, m.text.trim())).collect::<Vec<_>>().join("\n\n"),
+    };
+    if !body.is_empty() && body != message {
         message.push_str("\n\n");
-        message.push_str(body);
+        message.push_str(&body);
     }
-    message.push_str(&format!("\n\nMerman-Thread: {}\nMerman-Turn: {}\n", id, number));
+    message.push_str(&format!("\n\nMerman-Thread: {}\nMerman-Turn: {}\n", thread.id, number));
     let mut changed = false;
     let mut commits = BTreeMap::new();
     for (name, project) in &thread.projects {
@@ -139,29 +157,41 @@ pub async fn threads_checkpoint(forge: &Forge, id: &str, note: &str) -> Result<O
         }
         commits.insert(name.clone(), head);
     }
-    if !changed && note.is_empty() {
+    if !changed && messages.is_empty() {
         return Ok(None);
     }
-    let now = now_ms();
     thread.turns.push(Turn {
         build: None,
         commits: commits,
-        ended_ms: now,
-        kind: TurnKind::Manual,
-        messages: if note.is_empty() {
-            vec![]
-        } else {
-            vec![AiMessage {
-                role: AiRole::User,
-                text: note.to_string(),
-                time: now as u64,
-            }]
-        },
+        ended_ms: now_ms(),
+        kind: kind,
+        messages: messages,
         number: number,
-        started_ms: threads_updated(&thread),
+        started_ms: threads_updated(thread),
     });
-    threads_write(forge, &thread, &format!("Turn {}", number)).await?;
+    threads_write(forge, thread, &format!("Turn {}", number)).await?;
     return Ok(Some(number));
+}
+
+pub async fn threads_checkpoint(forge: &Forge, id: &str, note: &str) -> Result<Option<u64>, loga::Error> {
+    let mut thread = threads_get(forge, id)?;
+    let workspace = forge.workspaces.lock().await.get(id).cloned();
+    if let Some(workspace) = &workspace {
+        if workspace.ai.state.lock().await.status == AiStatus::Thinking {
+            return Err(loga::err("Claude is working; wait for it or cancel it first"));
+        }
+    }
+    let note = note.trim();
+    let messages = if note.is_empty() {
+        vec![]
+    } else {
+        vec![AiMessage {
+            role: AiRole::User,
+            text: note.to_string(),
+            time: now_ms() as u64,
+        }]
+    };
+    return threads_commit(forge, &mut thread, TurnKind::Manual, messages).await;
 }
 
 pub fn threads_rev(forge: &Forge, project: &str, rev: &str) -> Result<String, loga::Error> {
@@ -181,4 +211,112 @@ pub fn threads_rev(forge: &Forge, project: &str, rev: &str) -> Result<String, lo
         return Err(loga::err_with("There's no such turn", ea!(thread = id, turn = turn)));
     };
     return Ok(turn.commits.get(project).unwrap_or(&base.base_commit).clone());
+}
+
+/// A thread's side of its workspace's claude session: the manual turn closes when a
+/// prompt is sent, and the prompt and answer become an ai turn when claude finishes.
+pub struct ThreadTurns {
+    pub forge: Weak<Forge>,
+    pub id: String,
+}
+
+impl AiTurns for ThreadTurns {
+    fn session(&self) -> Option<String> {
+        let forge = self.forge.upgrade()?;
+        let threads = forge.threads.lock().unwrap();
+        return threads.get(&self.id)?.thread.ai_session.clone();
+    }
+
+    fn before_send(&self, session: &str, prompt: &str) -> BoxFuture<'_, Result<(), loga::Error>> {
+        let session = session.to_string();
+        let prompt = prompt.to_string();
+        return Box::pin(async move {
+            let Some(forge) = self.forge.upgrade() else {
+                return Err(loga::err("The forge is shutting down"));
+            };
+            let _lock = forge.threads_lock.lock().await;
+            if forge.ai_turns.lock().unwrap().contains_key(&self.id) {
+                return Ok(());
+            }
+            if prompt.trim_start().starts_with('/') {
+                return Ok(());
+            }
+            let mut thread = threads_get(&forge, &self.id)?;
+            let log = forge.store.dir.join("ai").join(&self.id).join(format!("{}.jsonl", session));
+            let lines = match std::fs::read_to_string(&log) {
+                Ok(text) => text.lines().count(),
+                Err(_) => 0,
+            };
+            if thread.ai_session.as_deref() != Some(&session) {
+                thread.ai_session = Some(session.clone());
+                threads_write(&forge, &thread, "Session").await?;
+            }
+            threads_commit(&forge, &mut thread, TurnKind::Manual, vec![]).await?;
+            forge.ai_turns.lock().unwrap().insert(self.id.clone(), lines);
+            return Ok(());
+        });
+    }
+
+    fn after_result(&self, session: &str) -> BoxFuture<'_, ()> {
+        let session = session.to_string();
+        return Box::pin(async move {
+            let Some(forge) = self.forge.upgrade() else {
+                return;
+            };
+            let result: Result<(), loga::Error> = async {
+                let _lock = forge.threads_lock.lock().await;
+                let Some(skip) = forge.ai_turns.lock().unwrap().remove(&self.id) else {
+                    return Ok(());
+                };
+                let log = forge.store.dir.join("ai").join(&self.id).join(format!("{}.jsonl", session));
+                let text =
+                    std::fs::read_to_string(
+                        &log,
+                    ).context_with("Error reading the transcript", ea!(path = log.display()))?;
+                let mut messages = vec![];
+                for line in text.lines().skip(skip) {
+                    let message =
+                        serde_json::from_str::<AiMessage>(
+                            line,
+                        ).context_with("Error parsing the transcript", ea!(path = log.display()))?;
+                    if message.role == AiRole::User || message.role == AiRole::Assistant {
+                        messages.push(message);
+                    }
+                }
+                let mut thread = threads_get(&forge, &self.id)?;
+                if thread.title_auto && !thread.turns.iter().any(|t| t.kind == TurnKind::Ai) {
+                    if let Some(first) = messages.iter().find(|m| m.role == AiRole::User) {
+                        let line = first.text.lines().next().unwrap_or_default().trim();
+                        let mut title = line.chars().take(80).collect::<String>();
+                        if title.len() < line.len() {
+                            title.push('\u{2026}');
+                        }
+                        if !title.is_empty() {
+                            thread.title = title;
+                        }
+                    }
+                }
+                let turn = threads_commit(&forge, &mut thread, TurnKind::Ai, messages).await?;
+                let workspace = forge.workspaces.lock().await.get(&self.id).cloned();
+                if let (Some(turn), Some(workspace)) = (turn, workspace) {
+                    let commits =
+                        thread
+                            .turns
+                            .last()
+                            .map(|t| t.commits.iter().map(|(p, c)| format!("{} {}", p, &c[..c.len().min(10)])).collect::<Vec<_>>().join(", "))
+                            .unwrap_or_default();
+                    ai_message(
+                        &log,
+                        &workspace.ai.events,
+                        AiRole::System,
+                        format!("Turn {} recorded: {}", turn, commits),
+                    )?;
+                }
+                return Ok(());
+            }.await;
+            if let Err(e) = result {
+                forge.log.log_err(loga::WARN, e.context_with("Error recording an ai turn", ea!(thread = self.id)));
+            }
+        });
+    }
 }

@@ -165,7 +165,15 @@ async fn forge_workspace(forge: &Forge, id: &str) -> Result<Rc<HostWorkspace>, S
     let client = Client::client_new(&format!("{}{}", THREAD_PATH.trim_end_matches('/'), format!("/{}", id)));
     let start = client.client_send(ReqStart {}).await?;
     let workspace =
-        host_workspace_new(forge.keys.clone(), client, start.dir, start.locks, start.marks, start.editor_defaults);
+        host_workspace_new(
+            forge.keys.clone(),
+            client,
+            start.dir,
+            start.locks,
+            start.marks,
+            start.editor_defaults,
+            start.single_session,
+        );
     forge.threads.borrow_mut().insert(id.to_string(), workspace.clone());
     return Ok(workspace);
 }

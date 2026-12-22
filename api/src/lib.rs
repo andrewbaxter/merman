@@ -793,6 +793,7 @@ pub struct RespStart {
     pub keys: String,
     pub locks: Vec<Lock>,
     pub marks: Marks,
+    pub single_session: bool,
     pub theme: String,
 }
 

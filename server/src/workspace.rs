@@ -374,6 +374,7 @@ impl Workspace {
             ServerReq::Start(respond, _) => respond(RespStart {
                 dir: display(&self.dir),
                 editable: self.ai.state.lock().await.status == AiStatus::Off,
+                single_session: self.ai.sandbox.turns.is_some(),
                 editor_defaults: self.editor_defaults.clone(),
                 file: self.file.as_deref().map(display),
                 keys: self.keys.clone(),
@@ -457,7 +458,11 @@ impl Workspace {
                         return Ok(());
                     }
                     if state.session.is_none() {
-                        state.session = Some(ai::ai_spawn(ai, uuid::Uuid::new_v4().to_string(), false)?);
+                        let (id, resume) = match ai.sandbox.turns.as_ref().and_then(|t| t.session()) {
+                            Some(id) => (id, true),
+                            None => (uuid::Uuid::new_v4().to_string(), false),
+                        };
+                        state.session = Some(ai::ai_spawn(ai, id, resume)?);
                         langserver::langservers_pause(&self.langservers, true).await;
                     }
                     let session = state.session.as_mut().unwrap();
@@ -479,6 +484,9 @@ impl Workspace {
                             format!("Switching to model {}", model)
                         })?;
                         return Ok(());
+                    }
+                    if let Some(turns) = &ai.sandbox.turns {
+                        turns.before_send(&session.id, &req.text).await?;
                     }
                     ai::ai_message(&session.log, &ai.events, AiRole::User, req.text.clone())?;
                     let line = serde_json::json!({
@@ -502,14 +510,18 @@ impl Workspace {
                 }
             },
             ServerReq::AiClear(respond, _) => {
-                let mut state = self.ai.state.lock().await;
-                if let Some(mut session) = state.session.take() {
-                    session.reader.abort();
-                    _ = session.child.kill().await;
-                    langserver::langservers_pause(&self.langservers, false).await;
+                if self.ai.sandbox.turns.is_some() {
+                    ServerResp::err("This workspace has one session for its whole life".to_string())
+                } else {
+                    let mut state = self.ai.state.lock().await;
+                    if let Some(mut session) = state.session.take() {
+                        session.reader.abort();
+                        _ = session.child.kill().await;
+                        langserver::langservers_pause(&self.langservers, false).await;
+                    }
+                    ai::ai_status_set(&mut state, &self.ai.events, AiStatus::Off);
+                    respond(RespAiClear {})
                 }
-                ai::ai_status_set(&mut state, &self.ai.events, AiStatus::Off);
-                respond(RespAiClear {})
             },
             ServerReq::LangFileState(respond, req) => {
                 let mut servers = vec![];
@@ -975,6 +987,9 @@ impl Workspace {
             },
             ServerReq::AiResume(respond, req) => {
                 let result: Result<(), loga::Error> = async {
+                    if self.ai.sandbox.turns.is_some() {
+                        return Err(loga::err("This workspace has one session for its whole life"));
+                    }
                     let id =
                         uuid::Uuid::parse_str(&req.id)
                             .context_with("Session ids are uuids", ea!(id = req.id))?
@@ -1408,6 +1423,13 @@ impl Workspace {
 
     pub async fn workspace_shutdown(&self) {
         self.workspace_flush();
+        let mut state = self.ai.state.lock().await;
+        if let Some(mut session) = state.session.take() {
+            session.reader.abort();
+            _ = session.child.kill().await;
+        }
+        ai::ai_status_set(&mut state, &self.ai.events, AiStatus::Off);
+        drop(state);
         langserver::langservers_kill(&self.langservers).await;
         return;
     }

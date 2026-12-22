@@ -206,9 +206,9 @@ the parent:
   turn, with every project the parent had at that turn, at that turn's
   commits.
 
-The title is automatic until the user renames it: the first prompt, trimmed to
-one line, for a thread that starts with an AI turn; "Change N" with N from a
-store-wide counter for one that starts with a manual turn. Renaming sets
+The title is automatic until the user renames it: "Change N" with N counting
+the threads in the store, replaced by the first prompt, trimmed to one line
+and 80 characters, when the thread's first AI turn closes. Renaming sets
 `title_auto` to false so a later first prompt doesn't overwrite it.
 
 ### Turns
@@ -228,7 +228,15 @@ project with changes with the message format above, then appends the turn to
 the thread ref. Projects with nothing staged get the previous turn's commit.
 
 An AI turn is a prompt sent to the thread's claude session, as `AiSend` does
-now. When claude finishes, the build runs. If it fails, the forge sends the
+now. The workspace's ai code knows nothing about threads; the forge takes part
+through the `AiTurns` hooks on the sandbox: `session` names the claude session
+to resume, `before_send` runs before a prompt goes out and closes the open
+manual turn (and records the session id on the thread the first time), and
+`after_result` runs when claude finishes, before the workspace reports it as
+waiting. The forge remembers where in the transcript the prompt started, so
+the turn's messages are everything from there on, user and assistant only. A
+prompt starting with `/` (`/model`, `/compact`, `/cancel`) is a command to the
+session, not a turn. When claude finishes, the build runs. If it fails, the forge sends the
 errors back as a new user message in the same turn ("The build failed: ...")
 and claude continues; the turn stays open. After `max_retries` failures
 (configured on the forge, default 3) the turn closes anyway with the failing
@@ -317,15 +325,21 @@ sandbox, api token and system prompt, with the prompt rewritten for threads: it
 explains that work is committed by the forge at the end of each turn, that
 the roots are built automatically, and that the AI shouldn't commit itself. The `git`
 hint for bringing a project up to date is dropped because the forge does that
-as part of merging.
+as part of merging. The session id is kept on the thread and resumed whenever
+the workspace starts the session again, so the conversation survives forge
+restarts and halts; the workspace's clear and resume requests are refused, and
+the ai panel hides their buttons (`RespStart.single_session`). When a turn is
+recorded the forge appends a system message to the transcript ("Turn 3
+recorded: merman 7d2b...") so the chat shows where turns end.
 
-When a child thread is created from a parent that has a session, the child's
-session is forked from the parent's at creation (`claude --resume <parent>
---fork-session`), so a conversation that started as "how does this work" can
-be branched into "ok, change it" without repeating the context. Forking from a
-specific turn isn't possible with claude's sessions, so a child opened from an
-earlier turn gets the parent's conversation up to the present; the thread ref
-records which turn the code came from.
+Later (stage 4): when a child thread is created from a parent that has a
+session, the child's session is forked from the parent's at creation (`claude
+--resume <parent> --fork-session`), so a conversation that started as "how
+does this work" can be branched into "ok, change it" without repeating the
+context. Forking from a specific turn isn't possible with claude's sessions,
+so a child opened from an earlier turn gets the parent's conversation up to
+the present; the thread ref records which turn the code came from. Until then
+a child starts a fresh session.
 
 ## UX
 
@@ -350,9 +364,9 @@ next turn.
 `forge:/thread/<id>` is a menu panel with:
 
 - the title, editable;
-- **AI**: the chat for the thread's claude session. The transcript shown is the
-  thread's `messages` across all turns, with turn boundaries marked and each
-  turn's commits linked, plus the live tool calls for the running turn;
+- **AI**: the chat for the thread's claude session, which is the whole
+  conversation across turns with a marker where each turn was recorded, plus
+  the live tool calls;
 - **Code**: the workspace on the thread's worktrees, read only while a turn is
   running (lock-aware, as now);
 - **Diff**: the thread's changes against its merge target, per project, using

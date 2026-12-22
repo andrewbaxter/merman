@@ -98,6 +98,9 @@ struct Args {
 }
 
 pub struct Forge {
+    /// Threads with an ai turn in progress, and how many lines their transcript had
+    /// before the prompt.
+    pub ai_turns: Mutex<HashMap<String, usize>>,
     pub auth: auth::Auth,
     pub editor: Arc<merman_files::config::Config>,
     pub editor_path: PathBuf,
@@ -393,6 +396,7 @@ fn main() {
             })()
         }?;
         let forge = Arc::new(Forge {
+            ai_turns: Mutex::new(HashMap::new()),
             auth: auth,
             editor: Arc::new(editor),
             editor_path: editor_path,
