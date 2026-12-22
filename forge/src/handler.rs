@@ -738,6 +738,9 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         }
                         let dir = forge.store.store_thread(&req.id);
                         threads_close(forge, &mut thread).await?;
+                        if let Some(t) = &mut target_thread {
+                            threads_close(forge, t).await?;
+                        }
                         let target_name = match &target_thread {
                             Some(t) => format!("thread {}", t.title),
                             None => "main".to_string(),
@@ -795,7 +798,6 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         let mut merged = vec![];
                         match &mut target_thread {
                             Some(t) => {
-                                threads_close(forge, t).await?;
                                 let tdir = forge.store.store_thread(&t.id);
                                 let mut added = false;
                                 for (name, target_commit) in &targets {

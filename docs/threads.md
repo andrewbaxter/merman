@@ -291,8 +291,10 @@ Merging a thread merges its branches into its merge target, which is the
 nearest open ancestor thread, or main when there is none (the parent may itself
 have been merged or halted since). Steps, all under the land lock:
 
-1. Close the open turn, as for halting. Refuse (`Busy`) if claude is thinking
-   or a browser client holds a lock, in the thread or in the target thread.
+1. Close the open turn, as for halting, in the thread and in the target
+   thread, so the target's commit below includes the target's manual work.
+   Refuse (`Busy`) if claude is thinking or a browser client holds a lock, in
+   either.
 2. For each project of the thread: if the target's commit isn't an ancestor of
    the thread's head, `git merge` the target into the worktree. A conflict
    stops here (`Conflicts`, with the files) and the merge is left in progress
@@ -302,16 +304,18 @@ have been merged or halted since). Steps, all under the land lock:
    thread doesn't have is the thread's own base, so there is nothing to
    merge.
 3. Build the merged result, in the thread's workspace (started if it isn't
-   running). Nothing having changed since a turn whose build failed is a
-   failure too. The merges from step 2 and the build become a merge turn on
+   running): after step 2 the thread's tree is the combination, and it is
+   the tree the merge commit below carries. When nothing needed merging the
+   last turn already built this tree, and the flush compiles nothing; nothing
+   having changed since a turn whose build failed is a failure too. The merges from step 2 and the build become a merge turn on
    the thread; a failed build returns `BuildFailed` with the errors and
    leaves the thread open, so the fix is just another turn.
 4. Create a no-ff merge commit for each project whose head differs from the
    target. The merge commit's message is the thread's title and the trailers;
    the discussion is already in the turn commits it brings in. For main,
    update the branch with compare-and-swap, as landing did, and report a race
-   rather than retrying. For a target thread, first close its open manual
-   turn, then fast-forward its worktree to the merge commit; a project the
+   rather than retrying. For a target thread, fast-forward its worktree to
+   the merge commit, which is why its turn closed in step 1; a project the
    target didn't have is added to it at the thread's head (its workspace is
    restarted so the project is writable), and the whole merge is a merge
    turn on the target.
@@ -451,10 +455,9 @@ the editor server and its locks, auth, `merman-tool`, and the sandbox.
 - Forked AI sessions share a transcript file prefix with the parent; the
   transcript directory per thread handles this, but verify the sandbox's
   claude config directory survives a fork.
-- Merging into a parent thread builds the child's merged result, not the
-  parent's: the parent's worktree only fast-forwards, so its next turn is
-  what builds the combination. Building the parent at merge time would mean
-  flushing a second workspace under the thread lock.
+- Merging into a parent thread builds the merged projects together, but not
+  with the parent's other projects: a child that only has `a` can't see that
+  its change breaks the parent's `b`. The parent's next turn builds that.
 - A thread's merge target changing underneath it (the parent merges first) is
   handled by resolving the target at merge time, but the Diff child shows the
   diff against whatever the target is now, which can jump. Acceptable.
