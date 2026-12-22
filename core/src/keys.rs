@@ -17,7 +17,7 @@ use {
     std::collections::HashMap,
 };
 
-pub const ACTIONS: [(Action, &str); 90] =
+pub const ACTIONS: [(Action, &str); 91] =
     [
         (Action::Undo, "undo"),
         (Action::Redo, "redo"),
@@ -45,6 +45,7 @@ pub const ACTIONS: [(Action, &str); 90] =
         (Action::Copy, "copy"),
         (Action::AiOpen, "ai_open"),
         (Action::AiOpenReference, "ai_open_reference"),
+        (Action::ToolsOpen, "tools_open"),
         (Action::EditorOpen, "editor_open"),
         (Action::RootToggle, "root_toggle"),
         (Action::EditorToggle, "editor_toggle"),
@@ -294,6 +295,8 @@ pub enum Action {
     Delete,
     DeleteNext,
     DeletePrevious,
+    EditorOpen,
+    EditorToggle,
     Enter,
     Exit,
     ExitToArray,
@@ -314,8 +317,6 @@ pub enum Action {
     GatherPreviousWord,
     HistoryBack,
     HistoryForward,
-    EditorOpen,
-    EditorToggle,
     InsertAfter,
     InsertBefore,
     JoinLines,
@@ -340,7 +341,6 @@ pub enum Action {
     PreviousWord,
     ProjectNew,
     Redo,
-    RootToggle,
     ReleaseAll,
     ReleaseNext,
     ReleaseNextGlyph,
@@ -352,6 +352,7 @@ pub enum Action {
     ReleasePreviousLine,
     ReleasePreviousLineStart,
     ReleasePreviousWord,
+    RootToggle,
     ScrollNext,
     ScrollNextAlot,
     ScrollPrevious,
@@ -365,6 +366,7 @@ pub enum Action {
     SelectPreviousWord,
     SplitLines,
     Suffix,
+    ToolsOpen,
     Undo,
     VisibilityToggle,
     Window,
@@ -472,6 +474,7 @@ impl Keymap {
                     }]]),
                     (Action::AiOpen, &[&[plain(KeyName::Char('o'))]]),
                     (Action::AiOpenReference, &[&[shift(KeyName::Char('o'))]]),
+                    (Action::ToolsOpen, &[&[alt(KeyName::Char('o'))]]),
                     (Action::EditorOpen, &[&[plain(KeyName::Char('e'))]]),
                     (Action::RootToggle, &[&[alt(KeyName::Char('r'))]]),
                     (Action::EditorToggle, &[&[alt(KeyName::Char('e'))]]),

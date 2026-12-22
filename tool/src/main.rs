@@ -172,6 +172,8 @@ enum Command {
     Extract(Extract),
     Batch(Batch),
     Diff(Diff),
+    Tool(Tool),
+    Tools(Tools),
 }
 
 #[derive(Aargvark, Clone, Copy)]
@@ -253,6 +255,19 @@ struct Extract {
 struct Batch {
     file: ArgPath,
     out: Option<ArgPath>,
+}
+
+#[derive(Aargvark)]
+struct Tool {
+    file: ArgPath,
+    name: ArgText,
+    reference: ArgText,
+    args: Option<ArgText>,
+}
+
+#[derive(Aargvark)]
+struct Tools {
+    file: ArgPath,
 }
 
 #[derive(Aargvark)]
@@ -768,6 +783,42 @@ fn edit_run(file: &Path, out: Option<&Path>, ops: Vec<edit::Op>) -> Result<(), l
     return Ok(());
 }
 
+fn api_send<I: ReqTrait>(req: I) -> Result<I::Resp, loga::Error> {
+    let api_url =
+        std::env::var(
+            "MERMAN_API_URL",
+        ).context("MERMAN_API_URL isn't set; is this running in the editor's ai session?")?;
+    let url: http::Uri =
+        format!("{}{}", api_url.trim_end_matches('/'), merman_api::API_PATH)
+            .parse()
+            .context_with("MERMAN_API_URL isn't a url", ea!(url = api_url))?;
+    let rt =
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .context("Error starting async runtime")?;
+    let resp: glove::Resp<I::Resp> = rt.block_on(async {
+        let limits = htwrap::htreq::Limits::default().with_read_body_time(std::time::Duration::from_secs(3600));
+        let mut conn = htwrap::htreq::connect(limits, &url).await?;
+        return htwrap::htreq::post_json(
+            &loga::Log::new_root(loga::WARN),
+            limits,
+            &mut conn,
+            &url,
+            &std::env::var("MERMAN_API_TOKEN")
+                .map(
+                    |token| [("Authorization".to_string(), format!("Bearer {}", token))].into_iter().collect(),
+                )
+                .unwrap_or_default(),
+            req.to_enum(),
+        ).await;
+    })?;
+    match resp {
+        glove::Resp::Ok(r) => return Ok(r),
+        glove::Resp::Err(e) => return Err(loga::err_with("The editor refused the request", ea!(err = e))),
+    }
+}
+
 fn main() {
     match (|| -> Result<(), loga::Error> {
         let args = vark::<Args>();
@@ -925,44 +976,7 @@ fn main() {
                 return Ok(());
             },
             Command::Compile => {
-                let api_url =
-                    std::env::var(
-                        "MERMAN_API_URL",
-                    ).context("MERMAN_API_URL isn't set; is this running in the editor's ai session?")?;
-                let url: http::Uri =
-                    format!("{}{}", api_url.trim_end_matches('/'), merman_api::API_PATH)
-                        .parse()
-                        .context_with("MERMAN_API_URL isn't a url", ea!(url = api_url))?;
-                let rt =
-                    tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .context("Error starting async runtime")?;
-                let resp: glove::Resp<merman_api::RespLangFlush> = rt.block_on(async {
-                    let limits =
-                        htwrap::htreq::Limits::default().with_read_body_time(std::time::Duration::from_secs(3600));
-                    let mut conn = htwrap::htreq::connect(limits, &url).await?;
-                    return htwrap::htreq::post_json(
-                        &loga::Log::new_root(loga::WARN),
-                        limits,
-                        &mut conn,
-                        &url,
-                        &std::env::var("MERMAN_API_TOKEN")
-                            .map(
-                                |token| [("Authorization".to_string(), format!("Bearer {}", token))]
-                                    .into_iter()
-                                    .collect(),
-                            )
-                            .unwrap_or_default(),
-                        merman_api::ReqLangFlush {}.to_enum(),
-                    ).await;
-                })?;
-                let resp = match resp {
-                    glove::Resp::Ok(r) => r,
-                    glove::Resp::Err(e) => return Err(
-                        loga::err_with("The editor refused the request", ea!(err = e)),
-                    ),
-                };
+                let resp = api_send(merman_api::ReqLangFlush {})?;
                 let mut out = serde_json::Map::new();
                 let mut failed = false;
                 for server in resp.servers {
@@ -1005,6 +1019,89 @@ fn main() {
                 if failed {
                     std::process::exit(1);
                 }
+                return Ok(());
+            },
+            Command::Tools(tools) => {
+                let file =
+                    std::fs::canonicalize(
+                        &tools.file.0,
+                    ).context_with("Error resolving file", ea!(file = tools.file.0.display()))?;
+                let resp = api_send(merman_api::ReqLangTools { path: file.to_string_lossy().into_owned() })?;
+                let mut out = serde_json::Map::new();
+                for server in resp.servers {
+                    let mut list = vec![];
+                    for tool in server.tools {
+                        let schema =
+                            serde_json::from_str::<Value>(
+                                &tool.args_schema_json,
+                            ).unwrap_or(Value::String(tool.args_schema_json));
+                        list.push(serde_json::json!({
+                            "name": tool.name,
+                            "description": tool.description,
+                            "args_schema": schema
+                        }));
+                    }
+                    out.insert(server.server, Value::Array(list));
+                }
+                out!("{}", serde_json::to_string_pretty(&Value::Object(out)).unwrap());
+                return Ok(());
+            },
+            Command::Tool(tool) => {
+                let file =
+                    std::fs::canonicalize(
+                        &tool.file.0,
+                    ).context_with("Error resolving file", ea!(file = tool.file.0.display()))?;
+                let path = file.to_string_lossy().into_owned();
+                let reference = reference_parse(&tool.reference.0)?;
+                let Some(expr) = reference.id else {
+                    return Err(
+                        loga::err_with(
+                            "The reference must name an element by id (#ID)",
+                            ea!(reference = tool.reference.0),
+                        ),
+                    );
+                };
+                let state = api_send(merman_api::ReqLangFileState { path: path.clone() })?;
+                let mut compiled = vec![];
+                for server in state.servers {
+                    let Some(state) = server.state else {
+                        continue;
+                    };
+                    for compile in state.compiles {
+                        compiled.push((server.server.clone(), compile.import_state, compile.started_ms));
+                    }
+                }
+                compiled.sort_by(|a, b| b.2.cmp(&a.2));
+                let Some((server, import_state, _)) = compiled.into_iter().next() else {
+                    return Err(loga::err_with("No language server has compiled this file", ea!(file = path)));
+                };
+                let mut args = match tool.args {
+                    Some(text) => match json_arg(&text.0)? {
+                        Value::Object(o) => o,
+                        _ => return Err(loga::err("The arguments must be a JSON object")),
+                    },
+                    None => serde_json::Map::new(),
+                };
+                args.insert("source".to_string(), serde_json::json!({
+                    "local": {
+                        "path": path
+                    }
+                }));
+                args.insert("import_state".to_string(), Value::from(import_state));
+                args.insert("expr".to_string(), Value::from(expr));
+                let resp = api_send(merman_api::ReqLangTool {
+                    apply: true,
+                    args_json: Value::Object(args).to_string(),
+                    client: "merman-tool".to_string(),
+                    name: tool.name.0,
+                    server: server,
+                })?;
+                let report =
+                    serde_json::from_str::<Value>(&resp.report_json).unwrap_or(Value::String(resp.report_json));
+                out!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                    "applied": resp.applied,
+                    "report": report
+                })).unwrap());
                 return Ok(());
             },
             Command::Show(show) => {

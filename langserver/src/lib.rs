@@ -44,6 +44,21 @@ pub enum Request {
     Roots {
         roots: Vec<String>,
     },
+    Trace {
+        source: Source,
+        import_state: i64,
+        expr: i64,
+    },
+    Tools,
+    Tool {
+        name: String,
+        args_json: String,
+    },
+    ArtifactRead {
+        source: Source,
+        import_state: i64,
+        index: i64,
+    },
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
@@ -76,9 +91,39 @@ pub enum Response {
         compiled: Vec<Compiled>,
     },
     Roots,
+    Trace {
+        entries_json: String,
+        stale: bool,
+    },
+    Tools {
+        tools: Vec<Tool>,
+    },
+    Tool {
+        edits: Vec<Edit>,
+        report_json: String,
+    },
+    ArtifactRead {
+        body_json: String,
+    },
     Failed {
         message: String,
     },
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Tool {
+    pub name: String,
+    pub description: String,
+    pub args_schema_json: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    pub location: Location,
+    pub path: String,
+    pub value_json: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]

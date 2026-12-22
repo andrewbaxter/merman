@@ -161,6 +161,29 @@
           }
         }
       },
+      "Edit": {
+        "record": {
+          "fields": {
+            "location": {
+              "maskoid": {
+                "ref": {
+                  "name": "Location"
+                }
+              }
+            },
+            "path": {
+              "maskoid": {
+                "string": {}
+              }
+            },
+            "value_json": {
+              "maskoid": {
+                "string": {}
+              }
+            }
+          }
+        }
+      },
       "Export": {
         "record": {
           "fields": {
@@ -273,6 +296,31 @@
       "Request": {
         "tagged_union": {
           "variants": {
+            "artifact_read": {
+              "maskoid": {
+                "record": {
+                  "fields": {
+                    "import_state": {
+                      "maskoid": {
+                        "int": {}
+                      }
+                    },
+                    "index": {
+                      "maskoid": {
+                        "int": {}
+                      }
+                    },
+                    "source": {
+                      "maskoid": {
+                        "ref": {
+                          "name": "Source"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "export_list": {
               "maskoid": {
                 "record": {
@@ -393,6 +441,54 @@
                   }
                 }
               }
+            },
+            "tool": {
+              "maskoid": {
+                "record": {
+                  "fields": {
+                    "args_json": {
+                      "maskoid": {
+                        "string": {}
+                      }
+                    },
+                    "name": {
+                      "maskoid": {
+                        "string": {}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "tools": {
+              "maskoid": {
+                "null": {}
+              }
+            },
+            "trace": {
+              "maskoid": {
+                "record": {
+                  "fields": {
+                    "expr": {
+                      "maskoid": {
+                        "int": {}
+                      }
+                    },
+                    "import_state": {
+                      "maskoid": {
+                        "int": {}
+                      }
+                    },
+                    "source": {
+                      "maskoid": {
+                        "ref": {
+                          "name": "Source"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
             }
           }
         }
@@ -400,6 +496,19 @@
       "Response": {
         "tagged_union": {
           "variants": {
+            "artifact_read": {
+              "maskoid": {
+                "record": {
+                  "fields": {
+                    "body_json": {
+                      "maskoid": {
+                        "string": {}
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "export_list": {
               "maskoid": {
                 "record": {
@@ -495,6 +604,67 @@
                   }
                 }
               }
+            },
+            "tool": {
+              "maskoid": {
+                "record": {
+                  "fields": {
+                    "edits": {
+                      "maskoid": {
+                        "list": {
+                          "element": {
+                            "ref": {
+                              "name": "Edit"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "report_json": {
+                      "maskoid": {
+                        "string": {}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "tools": {
+              "maskoid": {
+                "record": {
+                  "fields": {
+                    "tools": {
+                      "maskoid": {
+                        "list": {
+                          "element": {
+                            "ref": {
+                              "name": "Tool"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "trace": {
+              "maskoid": {
+                "record": {
+                  "fields": {
+                    "entries_json": {
+                      "maskoid": {
+                        "string": {}
+                      }
+                    },
+                    "stale": {
+                      "maskoid": {
+                        "bool": {}
+                      }
+                    }
+                  }
+                }
+              }
             }
           }
         }
@@ -567,6 +737,27 @@
                     }
                   }
                 }
+              }
+            }
+          }
+        }
+      },
+      "Tool": {
+        "record": {
+          "fields": {
+            "args_schema_json": {
+              "maskoid": {
+                "string": {}
+              }
+            },
+            "description": {
+              "maskoid": {
+                "string": {}
+              }
+            },
+            "name": {
+              "maskoid": {
+                "string": {}
               }
             }
           }
