@@ -54,6 +54,11 @@ pub enum Request {
         name: String,
         args_json: String,
     },
+    ArtifactRead {
+        source: Source,
+        import_state: i64,
+        index: i64,
+    },
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
@@ -96,6 +101,9 @@ pub enum Response {
     Tool {
         edits: Vec<Edit>,
         report_json: String,
+    },
+    ArtifactRead {
+        body_json: String,
     },
     Failed {
         message: String,
