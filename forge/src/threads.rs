@@ -26,14 +26,21 @@ use {
         Thread,
         ThreadState,
         Turn,
+        TurnBuild,
+        TurnError,
         TurnKind,
     },
-    merman_server::ai::{
-        AiTurns,
-        ai_message,
+    merman_server::{
+        ai::{
+            AiTurns,
+            ai_message,
+        },
+        langserver::langserver_request,
+        workspace::Workspace,
     },
     std::{
         collections::BTreeMap,
+        path::Path,
         sync::Weak,
     },
 };
@@ -44,6 +51,98 @@ pub const THREAD_REF: &str = "refs/merman/threads/";
 pub struct ThreadIndex {
     pub thread: Thread,
     pub updated_ms: i64,
+}
+
+/// An ai turn in progress: how many times a failing build has been sent back to
+/// claude, and how many lines the transcript had before the prompt.
+pub struct AiTurn {
+    pub retries: u32,
+    pub skip: usize,
+}
+
+/// Stages every project's changes and says whether any project has something to
+/// commit.
+pub async fn threads_dirty(forge: &Forge, thread: &Thread) -> Result<bool, loga::Error> {
+    let dir = forge.store.store_thread(&thread.id);
+    let mut dirty = false;
+    for name in thread.projects.keys() {
+        let worktree = dir.join(name);
+        git_add_all(&forge.git, &worktree).await?;
+        if git_index_dirty(&forge.git, &worktree).await? {
+            dirty = true;
+        }
+    }
+    return Ok(dirty);
+}
+
+/// Builds the thread's roots by flushing its workspace's language servers; the
+/// build passes when every server answered and every root compiled with no errors.
+pub async fn threads_build(forge: &Forge, thread: &Thread, workspace: &Workspace) -> TurnBuild {
+    forge.building.lock().unwrap().insert(thread.id.clone());
+    threads_events(forge, thread);
+    let dir = forge.store.store_thread(&thread.id);
+    let mut errors = vec![];
+    for name in workspace.langservers.servers.keys() {
+        match langserver_request(&workspace.langservers, name, merman_langserver::Request::Flush).await {
+            Ok(merman_langserver::Response::Flush { compiled }) => {
+                for unit in compiled {
+                    for error in unit.errors {
+                        let source = match error.location.source {
+                            merman_langserver::Source::Local { path } => Path::new(&path)
+                                .strip_prefix(&dir)
+                                .map(|p| p.to_string_lossy().into_owned())
+                                .unwrap_or(path),
+                            merman_langserver::Source::Remote { spec } => spec,
+                        };
+                        errors.push(TurnError {
+                            message: error.message,
+                            server: name.clone(),
+                            source: match error.location.expr {
+                                Some(expr) => format!("{}#{}", source, expr),
+                                None => source,
+                            },
+                        });
+                    }
+                }
+            },
+            Ok(merman_langserver::Response::Failed { message }) => errors.push(TurnError {
+                message: message,
+                server: name.clone(),
+                source: String::new(),
+            }),
+            Ok(_) => errors.push(TurnError {
+                message: "The language server answered with the wrong response".to_string(),
+                server: name.clone(),
+                source: String::new(),
+            }),
+            Err(e) => errors.push(TurnError {
+                message: e.to_string(),
+                server: name.clone(),
+                source: String::new(),
+            }),
+        }
+    }
+    forge.building.lock().unwrap().remove(&thread.id);
+    threads_events(forge, thread);
+    return TurnBuild {
+        passed: errors.is_empty(),
+        errors: errors,
+    };
+}
+
+/// What a thread is waiting on other than the user: its build or its claude
+/// session.
+pub async fn threads_working(forge: &Forge, id: &str) -> Option<String> {
+    if forge.building.lock().unwrap().contains(id) {
+        return Some("build".to_string());
+    }
+    let workspace = forge.workspaces.lock().await.get(id).cloned();
+    if let Some(workspace) = workspace {
+        if workspace.ai.state.lock().await.status == AiStatus::Thinking {
+            return Some("ai".to_string());
+        }
+    }
+    return None;
 }
 
 pub fn threads_branch(id: &str) -> String {
@@ -110,6 +209,7 @@ pub async fn threads_commit(
     thread: &mut Thread,
     kind: TurnKind,
     messages: Vec<AiMessage>,
+    build: Option<TurnBuild>,
 ) -> Result<Option<u64>, loga::Error> {
     if thread.state != ThreadState::Open {
         return Err(loga::err_with("The thread isn't open", ea!(thread = thread.id)));
@@ -118,6 +218,13 @@ pub async fn threads_commit(
     if let Some(workspace) = &workspace {
         workspace.workspace_flush();
     }
+    let build = match (build, &workspace) {
+        (Some(build), _) => Some(build),
+        (None, Some(workspace)) if threads_dirty(forge, thread).await? => Some(
+            threads_build(forge, thread, workspace).await,
+        ),
+        (None, _) => None,
+    };
     let dir = forge.store.store_thread(&thread.id);
     let number = thread.turns.len() as u64 + 1;
     let mut message = match messages.first() {
@@ -161,7 +268,7 @@ pub async fn threads_commit(
         return Ok(None);
     }
     thread.turns.push(Turn {
-        build: None,
+        build: build,
         commits: commits,
         ended_ms: now_ms(),
         kind: kind,
@@ -191,7 +298,7 @@ pub async fn threads_checkpoint(forge: &Forge, id: &str, note: &str) -> Result<O
             time: now_ms() as u64,
         }]
     };
-    return threads_commit(forge, &mut thread, TurnKind::Manual, messages).await;
+    return threads_commit(forge, &mut thread, TurnKind::Manual, messages, None).await;
 }
 
 pub fn threads_rev(forge: &Forge, project: &str, rev: &str) -> Result<String, loga::Error> {
@@ -251,22 +358,50 @@ impl AiTurns for ThreadTurns {
                 thread.ai_session = Some(session.clone());
                 threads_write(&forge, &thread, "Session").await?;
             }
-            threads_commit(&forge, &mut thread, TurnKind::Manual, vec![]).await?;
-            forge.ai_turns.lock().unwrap().insert(self.id.clone(), lines);
+            threads_commit(&forge, &mut thread, TurnKind::Manual, vec![], None).await?;
+            forge.ai_turns.lock().unwrap().insert(self.id.clone(), AiTurn {
+                retries: 0,
+                skip: lines,
+            });
             return Ok(());
         });
     }
 
-    fn after_result(&self, session: &str) -> BoxFuture<'_, ()> {
+    fn after_result(&self, session: &str) -> BoxFuture<'_, Option<String>> {
         let session = session.to_string();
         return Box::pin(async move {
             let Some(forge) = self.forge.upgrade() else {
-                return;
+                return None;
             };
-            let result: Result<(), loga::Error> = async {
+            let result: Result<Option<String>, loga::Error> = async {
                 let _lock = forge.threads_lock.lock().await;
-                let Some(skip) = forge.ai_turns.lock().unwrap().remove(&self.id) else {
-                    return Ok(());
+                let Some(retries) = forge.ai_turns.lock().unwrap().get(&self.id).map(|t| t.retries) else {
+                    return Ok(None);
+                };
+                let mut thread = threads_get(&forge, &self.id)?;
+                let workspace = forge.workspaces.lock().await.get(&self.id).cloned();
+                let build = match &workspace {
+                    Some(workspace) if threads_dirty(&forge, &thread).await? => Some(
+                        threads_build(&forge, &thread, workspace).await,
+                    ),
+                    _ => None,
+                };
+                if let Some(build) = &build {
+                    if !build.passed && retries < forge.build_retries {
+                        if let Some(turn) = forge.ai_turns.lock().unwrap().get_mut(&self.id) {
+                            turn.retries += 1;
+                        }
+                        let mut prompt =
+                            "The build failed. Fix these errors, then run `merman-tool compile` to check again:"
+                                .to_string();
+                        for error in &build.errors {
+                            prompt.push_str(&format!("\n- {} {}: {}", error.server, error.source, error.message));
+                        }
+                        return Ok(Some(prompt));
+                    }
+                }
+                let Some(AiTurn { skip, .. }) = forge.ai_turns.lock().unwrap().remove(&self.id) else {
+                    return Ok(None);
                 };
                 let log = forge.store.dir.join("ai").join(&self.id).join(format!("{}.jsonl", session));
                 let text =
@@ -283,7 +418,6 @@ impl AiTurns for ThreadTurns {
                         messages.push(message);
                     }
                 }
-                let mut thread = threads_get(&forge, &self.id)?;
                 if thread.title_auto && !thread.turns.iter().any(|t| t.kind == TurnKind::Ai) {
                     if let Some(first) = messages.iter().find(|m| m.role == AiRole::User) {
                         let line = first.text.lines().next().unwrap_or_default().trim();
@@ -296,8 +430,12 @@ impl AiTurns for ThreadTurns {
                         }
                     }
                 }
-                let turn = threads_commit(&forge, &mut thread, TurnKind::Ai, messages).await?;
-                let workspace = forge.workspaces.lock().await.get(&self.id).cloned();
+                let built = match &build {
+                    Some(build) if build.passed => "build passed".to_string(),
+                    Some(build) => format!("build failed with {} errors", build.errors.len()),
+                    None => "no changes".to_string(),
+                };
+                let turn = threads_commit(&forge, &mut thread, TurnKind::Ai, messages, build).await?;
                 if let (Some(turn), Some(workspace)) = (turn, workspace) {
                     let commits =
                         thread
@@ -309,13 +447,17 @@ impl AiTurns for ThreadTurns {
                         &log,
                         &workspace.ai.events,
                         AiRole::System,
-                        format!("Turn {} recorded: {}", turn, commits),
+                        format!("Turn {} recorded, {}: {}", turn, built, commits),
                     )?;
                 }
-                return Ok(());
+                return Ok(None);
             }.await;
-            if let Err(e) = result {
-                forge.log.log_err(loga::WARN, e.context_with("Error recording an ai turn", ea!(thread = self.id)));
+            match result {
+                Ok(prompt) => return prompt,
+                Err(e) => {
+                    forge.log.log_err(loga::WARN, e.context_with("Error recording an ai turn", ea!(thread = self.id)));
+                    return None;
+                },
             }
         });
     }

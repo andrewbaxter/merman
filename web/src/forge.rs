@@ -656,7 +656,10 @@ async fn forge_thread_turns(forge: &Rc<Forge>, path: String, id: String, select:
                 TurnKind::Merge => "\u{e2c6}",
             }),
             target: Some((true, format!("{}/{}", path, turn.number))),
-            text: format!("{}. {}  {}{}", turn.number, kind, forge_age(turn.ended_ms), match note {
+            text: format!("{}. {}  {}{}{}", turn.number, kind, forge_age(turn.ended_ms), match &turn.build {
+                Some(build) if !build.passed => "  (build failed)",
+                _ => "",
+            }, match note {
                 Some(note) => format!("  {}", note),
                 None => String::new(),
             }),
@@ -721,6 +724,9 @@ async fn forge_thread_turn(
             } else {
                 format!("Build failed: {} errors", build.errors.len())
             });
+            for error in &build.errors {
+                detail.push(format!("{} {}: {}", error.server, error.source, error.message));
+            }
         }
         for (name, project) in &info.thread.projects {
             if project.added_turn > turn {

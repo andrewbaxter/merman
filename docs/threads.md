@@ -236,12 +236,13 @@ manual turn (and records the session id on the thread the first time), and
 waiting. The forge remembers where in the transcript the prompt started, so
 the turn's messages are everything from there on, user and assistant only. A
 prompt starting with `/` (`/model`, `/compact`, `/cancel`) is a command to the
-session, not a turn. When claude finishes, the build runs. If it fails, the forge sends the
-errors back as a new user message in the same turn ("The build failed: ...")
-and claude continues; the turn stays open. After `max_retries` failures
-(configured on the forge, default 3) the turn closes anyway with the failing
-build recorded, so the user can take over. A turn that changed nothing closes
-without building.
+session, not a turn. When claude finishes, the build runs. If it fails,
+`after_result` hands back a prompt listing the errors ("The build failed. Fix
+these errors..."), which the workspace sends to claude as the user's next
+message, so claude continues and the session stays thinking; the turn stays
+open. After `build_retries` failures (in the forge config, default 3) the turn
+closes anyway with the failing build recorded, so the user can take over. A
+turn that changed nothing closes without building.
 
 ### Building
 
@@ -249,10 +250,14 @@ There is no separate test configuration. The thread's workspace already has
 build roots: files marked with `Mark::Root`, which the language servers build
 whenever they change. Building a turn is flushing the language servers
 (`LangFlush`, which waits for every dirty root to compile) and reading the
-result: the turn passes when every root compiled with no errors. A thread with
-no roots marked always passes, and what counts as checked is up to the
-language server, as it is in the editor. The same flush runs on the merged
-result before a merge lands.
+result: the turn passes when every root compiled with no errors, and a server
+that fails to answer counts as an error. The result is the turn's `build` in
+the thread ref, with each error's server, source (`FILE#REF`, relative to the
+thread's directory) and message. A thread with no roots marked always passes,
+and what counts as checked is up to the language server, as it is in the
+editor. While the build runs the thread is working on "build" rather than
+"ai". The same flush runs on the merged result before a merge lands (stage
+4).
 
 ### Adding a project
 

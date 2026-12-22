@@ -393,7 +393,23 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
                                 );
                         }
                         if let Some(turns) = &ai.sandbox.turns {
-                            turns.after_result(&id).await;
+                            if let Some(prompt) = turns.after_result(&id).await {
+                                let mut state = ai.state.lock().await;
+                                let Some(session) = state.session.as_mut() else {
+                                    return;
+                                };
+                                _ = ai_message(&log, &ai.events, AiRole::User, prompt.clone());
+                                let line = serde_json::json!({
+                                    "type": "user",
+                                    "message": {
+                                        "role": "user",
+                                        "content": prompt
+                                    }
+                                });
+                                if session.stdin.write_all(format!("{}\n", line).as_bytes()).await.is_ok() {
+                                    continue;
+                                }
+                            }
                         }
                         let mut state = ai.state.lock().await;
                         ai_status_set(&mut state, &ai.events, AiStatus::Waiting);
@@ -496,8 +512,9 @@ pub trait AiTurns: Send + Sync {
     fn before_send(&self, session: &str, prompt: &str) -> BoxFuture<'_, Result<(), loga::Error>>;
 
     /// Called when claude has finished answering, before the workspace reports it as
-    /// waiting.
-    fn after_result(&self, session: &str) -> BoxFuture<'_, ()>;
+    /// waiting. A returned prompt is sent to claude as the user's next message and the
+    /// session stays thinking.
+    fn after_result(&self, session: &str) -> BoxFuture<'_, Option<String>>;
 }
 
 pub struct AiSession {

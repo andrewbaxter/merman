@@ -49,6 +49,7 @@ use {
             store_name_valid,
         },
         threads::{
+            AiTurn,
             THREAD_FILE,
             THREAD_REF,
             ThreadIndex,
@@ -71,6 +72,7 @@ use {
         collections::{
             BTreeMap,
             HashMap,
+            HashSet,
         },
         path::{
             Path,
@@ -98,10 +100,12 @@ struct Args {
 }
 
 pub struct Forge {
-    /// Threads with an ai turn in progress, and how many lines their transcript had
-    /// before the prompt.
-    pub ai_turns: Mutex<HashMap<String, usize>>,
+    /// Threads with an ai turn in progress.
+    pub ai_turns: Mutex<HashMap<String, AiTurn>>,
     pub auth: auth::Auth,
+    pub build_retries: u32,
+    /// Threads whose language servers are building a turn right now.
+    pub building: Mutex<HashSet<String>>,
     pub editor: Arc<merman_files::config::Config>,
     pub editor_path: PathBuf,
     pub events: broadcast::Sender<ForgeEvent>,
@@ -398,6 +402,8 @@ fn main() {
         let forge = Arc::new(Forge {
             ai_turns: Mutex::new(HashMap::new()),
             auth: auth,
+            build_retries: spec.build_retries.unwrap_or(3),
+            building: Mutex::new(HashSet::new()),
             editor: Arc::new(editor),
             editor_path: editor_path,
             events: broadcast::channel(256).0,

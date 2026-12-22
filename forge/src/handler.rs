@@ -41,6 +41,7 @@ use {
             threads_get,
             threads_events,
             threads_rev,
+            threads_working,
             threads_worktree_add,
             threads_write,
             ThreadTurns,
@@ -505,13 +506,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         });
                         let mut out = vec![];
                         for (thread, updated_ms) in threads {
-                            let workspace = forge.workspaces.lock().await.get(&thread.id).cloned();
-                            let working = match workspace {
-                                Some(workspace) if workspace.ai.state.lock().await.status == AiStatus::Thinking => Some(
-                                    "ai".to_string(),
-                                ),
-                                _ => None,
-                            };
+                            let working = threads_working(forge, &thread.id).await;
                             out.push(ThreadInfo {
                                 id: thread.id,
                                 projects: thread.projects.into_keys().collect(),
@@ -528,13 +523,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         operator()?;
                         let thread = threads_get(forge, &req.id)?;
                         let dir = forge.store.store_thread(&req.id);
-                        let workspace = forge.workspaces.lock().await.get(&req.id).cloned();
-                        let working = match workspace {
-                            Some(workspace) if workspace.ai.state.lock().await.status == AiStatus::Thinking => Some(
-                                "ai".to_string(),
-                            ),
-                            _ => None,
-                        };
+                        let working = threads_working(forge, &req.id).await;
                         let mut projects = vec![];
                         if thread.state == ThreadState::Open {
                             for (name, project) in &thread.projects {
