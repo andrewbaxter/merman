@@ -2,8 +2,10 @@ use {
     merman_langserver::{
         Announce,
         Compiled,
+        Edit,
         FileState,
         Source,
+        Tool,
     },
     schemars::JsonSchema,
     serde::{
@@ -42,13 +44,33 @@ glove::reqresp!(pub api {
     DocWrite(ReqDocWrite) => RespDocWrite,
     DocSync(ReqDocSync) => RespDocSync,
     LangFlush(ReqLangFlush) => RespLangFlush,
+    LangTools(ReqLangTools) => RespLangTools,
+    LangTool(ReqLangTool) => RespLangTool,
     LockAcquire(ReqLockAcquire) => RespLockAcquire,
     LockRelease(ReqLockRelease) => RespLockRelease,
 });
 
+glove::reqresp!(pub forge {
+    ForgeStart(ReqForgeStart) => RespForgeStart,
+    ProjectList(ReqProjectList) => RespProjectList,
+    BranchList(ReqBranchList) => RespBranchList,
+    TreeList(ReqTreeList) => RespTreeList,
+    BlobRead(ReqBlobRead) => RespBlobRead,
+    ProjectCreate(ReqProjectCreate) => RespProjectCreate,
+    FolderCreate(ReqFolderCreate) => RespFolderCreate,
+    ProjectVisibility(ReqProjectVisibility) => RespProjectVisibility,
+    BuildList(ReqBuildList) => RespBuildList,
+    BuildCreate(ReqBuildCreate) => RespBuildCreate,
+    BuildInfo(ReqBuildInfo) => RespBuildInfo,
+    BuildLand(ReqBuildLand) => RespBuildLand,
+});
+
 pub const API_PATH: &str = "/api";
-pub const WS_PATH: &str = "/api/ws";
+pub const BUILD_PATH: &str = "/build/";
 pub const EXPORT_PATH: &str = "/export/";
+pub const FORGE_API_PATH: &str = "/api/forge";
+pub const FORGE_WS_PATH: &str = "/api/forge/ws";
+pub const WS_PATH: &str = "/api/ws";
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -84,6 +106,56 @@ pub enum AiStatus {
     Waiting,
 }
 
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BranchInfo {
+    pub commit: String,
+    pub name: String,
+    pub time_ms: i64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BuildInfo {
+    pub id: String,
+    pub projects: Vec<BuildProject>,
+    pub updated_ms: i64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct BuildProject {
+    pub base_branch: String,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BuildProjectState {
+    pub base_branch: String,
+    pub base_commit: String,
+    pub head: String,
+    pub merging: bool,
+    pub name: String,
+    pub staged: bool,
+    pub unstaged: bool,
+    pub updated: bool,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct EditorDefaults {
+    pub input: BTreeMap<String, String>,
+    pub output: BTreeMap<String, String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct EditorOutput {
+    pub name: String,
+    pub source: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Event {
@@ -115,106 +187,56 @@ pub enum Event {
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct Lock {
-    pub holder: String,
-    pub path: String,
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ForgeEvent {
+    Changed {
+        path: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReqLockAcquire {
-    pub client: String,
-    pub path: String,
+pub struct Landed {
+    pub commit: String,
+    pub project: String,
 }
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespLockAcquire {
-    pub granted: bool,
-    pub holder: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqLockRelease {
-    pub client: String,
-    pub path: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespLockRelease {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LangServerFileState {
-    pub server: String,
     pub running: bool,
+    pub server: String,
     pub state: Option<FileState>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LangServerFlush {
-    pub server: String,
     pub result: Result<Vec<Compiled>, String>,
-}
-
-/// Opens a module's export for the page: the files the export holds are then
-/// served under `EXPORT_PATH/<id>/`, the id fresh per open (so a rebuilt editor's
-/// files are never the browser's cached ones; the previous id of the same module
-/// stops working).
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqLangExportOpen {
-    pub import_state: i64,
     pub server: String,
-    pub source: Source,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReqLangExportRead {
-    pub import_state: i64,
-    pub path: Vec<String>,
+pub struct LangServerTools {
     pub server: String,
-    pub source: Source,
+    pub tools: Vec<Tool>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RespLangExportRead {
-    pub bytes_base64: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqLangEditorMeta {
-    pub import_state: i64,
-    pub server: String,
-    pub source: Source,
+pub struct ListEntry {
+    pub dir: bool,
+    pub name: String,
+    pub path: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
-pub struct RespLangEditorMeta {
-    pub input: Vec<String>,
-    pub name: String,
-    pub output: Vec<EditorOutput>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqMarkSet {
-    pub mark: Mark,
-    pub on: bool,
+pub struct Lock {
+    pub holder: String,
     pub path: String,
 }
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespMarkSet {}
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -230,76 +252,74 @@ pub struct Marks {
     pub roots: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct EditorOutput {
+pub struct ProjectInfo {
     pub name: String,
-    pub source: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
-#[serde(deny_unknown_fields)]
-pub struct EditorDefaults {
-    pub input: BTreeMap<String, String>,
-    pub output: BTreeMap<String, String>,
+    pub public: bool,
+    pub updated_ms: i64,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReqLangFileState {
+pub struct ReqAiClear {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqAiHistory {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqAiResume {
+    pub id: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqAiSend {
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqAiSessions {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqBlobRead {
     pub path: String,
+    pub project: String,
+    pub rev: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReqLangFlush {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqLangSourceRead {
-    pub server: String,
-    pub source: Source,
+pub struct ReqBranchList {
+    pub project: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RespLangExportOpen {
-    pub id: u64,
+pub struct ReqBuildCreate {
+    pub projects: Vec<BuildProject>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RespLangFileState {
-    pub servers: Vec<LangServerFileState>,
+pub struct ReqBuildInfo {
+    pub id: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RespLangFlush {
-    pub servers: Vec<LangServerFlush>,
+pub struct ReqBuildLand {
+    pub id: String,
+    pub message: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RespLangSourceRead {
-    pub syntax: String,
-    pub text: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ListEntry {
-    pub dir: bool,
-    pub name: String,
-    pub path: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqDocOpen {
-    pub editor: String,
-    pub path: String,
-}
+pub struct ReqBuildList {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -310,6 +330,13 @@ pub struct ReqDocEdit {
     pub level_base64: String,
     pub path: String,
     pub revision: u64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqDocOpen {
+    pub editor: String,
+    pub path: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -337,6 +364,288 @@ pub struct ReqDocWrite {
     pub contents_base64: String,
     pub path: String,
     pub revision: u64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqEdit {
+    pub client: String,
+    pub new_level: bool,
+    pub patches: String,
+    pub path: String,
+    pub revision: u64,
+    pub select_after: Option<String>,
+    pub select_before: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqFileRead {
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqFileWrite {
+    pub bytes_base64: String,
+    pub client: String,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqFlush {
+    pub client: String,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqFolderCreate {
+    pub folder: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqForgeStart {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqLangEditorMeta {
+    pub import_state: i64,
+    pub server: String,
+    pub source: Source,
+}
+
+/// Opens a module's export for the page: the files the export holds are then
+/// served under `EXPORT_PATH/<id>/`, the id fresh per open (so a rebuilt editor's
+/// files are never the browser's cached ones; the previous id of the same module
+/// stops working).
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqLangExportOpen {
+    pub import_state: i64,
+    pub server: String,
+    pub source: Source,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqLangExportRead {
+    pub import_state: i64,
+    pub path: Vec<String>,
+    pub server: String,
+    pub source: Source,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqLangFileState {
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqLangFlush {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqLangSourceRead {
+    pub server: String,
+    pub source: Source,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqLangTool {
+    pub apply: bool,
+    pub args_json: String,
+    pub client: String,
+    pub name: String,
+    pub server: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqLangTools {
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqList {
+    pub dir: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqLocationSet {
+    pub location: String,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqLockAcquire {
+    pub client: String,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqLockRelease {
+    pub client: String,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqMarkSet {
+    pub mark: Mark,
+    pub on: bool,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqOpen {
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqProjectCreate {
+    pub folder: String,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqProjectList {
+    pub folder: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqProjectVisibility {
+    pub name: String,
+    pub public: bool,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqRedo {
+    pub client: String,
+    pub path: String,
+    pub revision: u64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqStart {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqSync {
+    pub path: String,
+    pub revision: u64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqTreeList {
+    pub dir: String,
+    pub project: String,
+    pub rev: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqUndo {
+    pub client: String,
+    pub path: String,
+    pub revision: u64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespAiClear {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespAiHistory {
+    pub messages: Vec<AiMessage>,
+    pub status: AiStatus,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespAiResume {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespAiSend {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespAiSessions {
+    pub sessions: Vec<AiSessionInfo>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespBlobRead {
+    pub source: String,
+    pub syntax: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespBranchList {
+    pub branches: Vec<BranchInfo>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespBuildCreate {
+    pub id: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespBuildInfo {
+    pub dir: String,
+    pub id: String,
+    pub projects: Vec<BuildProjectState>,
+    pub updated_ms: i64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum RespBuildLand {
+    Busy,
+    Landed {
+        landed: Vec<Landed>,
+    },
+    Merging {
+        project: String,
+    },
+    NotUpdated {
+        project: String,
+    },
+    Raced {
+        landed: Vec<Landed>,
+        project: String,
+    },
+    Unstaged {
+        project: String,
+    },
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespBuildList {
+    pub builds: Vec<BuildInfo>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -376,134 +685,6 @@ pub struct RespDocWrite {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReqAiClear {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqAiHistory {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqAiResume {
-    pub id: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqAiSend {
-    pub text: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqAiSessions {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqEdit {
-    pub client: String,
-    pub new_level: bool,
-    pub patches: String,
-    pub path: String,
-    pub revision: u64,
-    pub select_after: Option<String>,
-    pub select_before: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqFileRead {
-    pub path: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqFileWrite {
-    pub client: String,
-    pub bytes_base64: String,
-    pub path: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqFlush {
-    pub client: String,
-    pub path: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqList {
-    pub dir: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqLocationSet {
-    pub location: String,
-    pub path: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqOpen {
-    pub path: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqRedo {
-    pub client: String,
-    pub path: String,
-    pub revision: u64,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqStart {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqSync {
-    pub path: String,
-    pub revision: u64,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqUndo {
-    pub client: String,
-    pub path: String,
-    pub revision: u64,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespAiClear {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespAiHistory {
-    pub messages: Vec<AiMessage>,
-    pub status: AiStatus,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespAiResume {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespAiSend {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespAiSessions {
-    pub sessions: Vec<AiSessionInfo>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct RespEdit {
     pub accepted: bool,
     pub revision: u64,
@@ -525,9 +706,74 @@ pub struct RespFlush {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RespFolderCreate {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespForgeStart {
+    pub keys: String,
+    pub logged_in: bool,
+    pub theme: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RespHistoryStep {
     pub patches: String,
     pub select: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct RespLangEditorMeta {
+    pub input: Vec<String>,
+    pub name: String,
+    pub output: Vec<EditorOutput>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespLangExportOpen {
+    pub id: u64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespLangExportRead {
+    pub bytes_base64: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespLangFileState {
+    pub servers: Vec<LangServerFileState>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespLangFlush {
+    pub servers: Vec<LangServerFlush>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespLangSourceRead {
+    pub syntax: String,
+    pub text: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespLangTool {
+    pub applied: Vec<String>,
+    pub edits: Vec<Edit>,
+    pub report_json: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespLangTools {
+    pub servers: Vec<LangServerTools>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -545,12 +791,42 @@ pub struct RespLocationSet {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RespLockAcquire {
+    pub granted: bool,
+    pub holder: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespLockRelease {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespMarkSet {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RespOpen {
     pub location: Option<String>,
     pub revision: u64,
     pub source: String,
     pub syntax: String,
 }
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespProjectCreate {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespProjectList {
+    pub folders: Vec<String>,
+    pub projects: Vec<ProjectInfo>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespProjectVisibility {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -582,9 +858,22 @@ pub struct RespSync {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RespTreeList {
+    pub entries: Vec<TreeEntry>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RespUndo {
     pub revision: u64,
     pub step: Option<RespHistoryStep>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TreeEntry {
+    pub dir: bool,
+    pub name: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -602,253 +891,4 @@ pub enum WsServer {
         event: Event,
     },
     Gap,
-}
-
-glove::reqresp!(pub forge {
-    ForgeStart(ReqForgeStart) => RespForgeStart,
-    ProjectList(ReqProjectList) => RespProjectList,
-    BranchList(ReqBranchList) => RespBranchList,
-    TreeList(ReqTreeList) => RespTreeList,
-    BlobRead(ReqBlobRead) => RespBlobRead,
-    ProjectCreate(ReqProjectCreate) => RespProjectCreate,
-    FolderCreate(ReqFolderCreate) => RespFolderCreate,
-    ProjectVisibility(ReqProjectVisibility) => RespProjectVisibility,
-    BuildList(ReqBuildList) => RespBuildList,
-    BuildCreate(ReqBuildCreate) => RespBuildCreate,
-    BuildInfo(ReqBuildInfo) => RespBuildInfo,
-    BuildLand(ReqBuildLand) => RespBuildLand,
-});
-
-pub const FORGE_API_PATH: &str = "/api/forge";
-pub const FORGE_WS_PATH: &str = "/api/forge/ws";
-pub const BUILD_PATH: &str = "/build/";
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqForgeStart {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespForgeStart {
-    pub keys: String,
-    pub logged_in: bool,
-    pub theme: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqProjectList {
-    pub folder: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectInfo {
-    pub name: String,
-    pub public: bool,
-    pub updated_ms: i64,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespProjectList {
-    pub folders: Vec<String>,
-    pub projects: Vec<ProjectInfo>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqBranchList {
-    pub project: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct BranchInfo {
-    pub commit: String,
-    pub name: String,
-    pub time_ms: i64,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespBranchList {
-    pub branches: Vec<BranchInfo>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqTreeList {
-    pub dir: String,
-    pub project: String,
-    pub rev: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct TreeEntry {
-    pub dir: bool,
-    pub name: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespTreeList {
-    pub entries: Vec<TreeEntry>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqBlobRead {
-    pub path: String,
-    pub project: String,
-    pub rev: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespBlobRead {
-    pub source: String,
-    pub syntax: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqProjectCreate {
-    pub folder: String,
-    pub name: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespProjectCreate {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqFolderCreate {
-    pub folder: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespFolderCreate {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqProjectVisibility {
-    pub name: String,
-    pub public: bool,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespProjectVisibility {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqBuildList {}
-
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct BuildProject {
-    pub base_branch: String,
-    pub name: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct BuildInfo {
-    pub id: String,
-    pub projects: Vec<BuildProject>,
-    pub updated_ms: i64,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespBuildList {
-    pub builds: Vec<BuildInfo>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqBuildCreate {
-    pub projects: Vec<BuildProject>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespBuildCreate {
-    pub id: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqBuildInfo {
-    pub id: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct BuildProjectState {
-    pub base_branch: String,
-    pub base_commit: String,
-    pub head: String,
-    pub merging: bool,
-    pub name: String,
-    pub staged: bool,
-    pub unstaged: bool,
-    pub updated: bool,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespBuildInfo {
-    pub dir: String,
-    pub id: String,
-    pub projects: Vec<BuildProjectState>,
-    pub updated_ms: i64,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqBuildLand {
-    pub id: String,
-    pub message: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Landed {
-    pub commit: String,
-    pub project: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum RespBuildLand {
-    Landed {
-        landed: Vec<Landed>,
-    },
-    Busy,
-    Merging {
-        project: String,
-    },
-    Unstaged {
-        project: String,
-    },
-    NotUpdated {
-        project: String,
-    },
-    Raced {
-        landed: Vec<Landed>,
-        project: String,
-    },
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum ForgeEvent {
-    Changed {
-        path: String,
-    },
 }

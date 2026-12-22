@@ -11,17 +11,17 @@ use {
         ResultContext,
         ea,
     },
-    notify_rust::{
-        Notification,
-        NotificationHandle,
-        Timeout,
-        Urgency,
-    },
     merman_api::{
         AiMessage,
         AiRole,
         AiStatus,
         Event,
+    },
+    notify_rust::{
+        Notification,
+        NotificationHandle,
+        Timeout,
+        Urgency,
     },
     std::{
         io::Write,
@@ -53,36 +53,6 @@ use {
     },
 };
 
-pub struct AiCredential {
-    pub revoke: Box<dyn FnOnce() + Send>,
-    pub token: String,
-}
-
-pub struct AiSandbox {
-    pub credential: Option<Box<dyn Fn() -> Result<AiCredential, loga::Error> + Send + Sync>>,
-    pub env: Vec<(String, String)>,
-    pub notify: bool,
-    pub prompt: String,
-    pub roots: Vec<PathBuf>,
-    pub writable: Vec<PathBuf>,
-}
-
-impl AiSandbox {
-    pub fn ai_sandbox_host() -> AiSandbox {
-        return AiSandbox {
-            credential: None,
-            env: vec![],
-            notify: true,
-            prompt: String::new(),
-            roots: ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt", "/run/current-system"]
-                .into_iter()
-                .map(PathBuf::from)
-                .collect(),
-            writable: vec![],
-        };
-    }
-}
-
 pub struct Ai {
     pub api_url: String,
     pub configs: Vec<PathBuf>,
@@ -92,6 +62,20 @@ pub struct Ai {
     pub logs: PathBuf,
     pub sandbox: AiSandbox,
     pub state: Mutex<AiState>,
+}
+
+pub async fn ai_control(session: &mut AiSession, request: serde_json::Value) -> Result<(), loga::Error> {
+    let line = serde_json::json!({
+        "type": "control_request",
+        "request_id": format !("{}-{}", request["subtype"].as_str().unwrap_or_default(), now_ms()),
+        "request": request
+    });
+    session
+        .stdin
+        .write_all(format!("{}\n", line).as_bytes())
+        .await
+        .context("Error sending a control request to claude")?;
+    return Ok(());
 }
 
 pub fn ai_message(log: &Path, events: &Events, role: AiRole, text: String) -> Result<(), loga::Error> {
@@ -143,20 +127,6 @@ pub fn ai_notify(ai: &Arc<Ai>, status: AiStatus, summary: &str, body: String) {
         }
     });
     return;
-}
-
-pub async fn ai_control(session: &mut AiSession, request: serde_json::Value) -> Result<(), loga::Error> {
-    let line = serde_json::json!({
-        "type": "control_request",
-        "request_id": format !("{}-{}", request["subtype"].as_str().unwrap_or_default(), now_ms()),
-        "request": request
-    });
-    session
-        .stdin
-        .write_all(format!("{}\n", line).as_bytes())
-        .await
-        .context("Error sending a control request to claude")?;
-    return Ok(());
 }
 
 pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, loga::Error> {
@@ -241,7 +211,8 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
         },
         None => None,
     };
-    let mut prompt = "The user is editing this project's syntax tree files in the merman editor and refers to \
+    let mut prompt =
+        "The user is editing this project's syntax tree files in the merman editor and refers to \
             places in them as FILE#REF. REF is the id of the nearest enclosing element that has one \
             (every element's id is at `id` in the file), then a jq path below that element, e.g. \
             `a.atz#16.variant.bind.value`; without an id the jq path starts from the file's root, e.g. \
@@ -259,7 +230,10 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
             checked against the syntax before the file is written. Give new elements an id of -1 and it is \
             assigned; ids copied from elsewhere in the file are reassigned too. The editor's language servers \
             don't compile on their own while you run: after editing, run `merman-tool compile` to compile \
-            everything that changed and see the errors (each with FILE#REF locations).".to_string();
+            everything that changed and see the errors (each with FILE#REF locations). `merman-tool tools FILE` lists the \
+            refactoring tools the language servers offer for FILE with their argument schemas; `merman-tool tool \
+            FILE REF NAME [ARGS_JSON]` runs one at the element REF (source, import_state and expr are filled in \
+            from FILE and REF), applies its edits to the files and prints its report.".to_string();
     prompt.push_str(&ai.sandbox.prompt);
     cmd.args(
         [
@@ -432,6 +406,36 @@ pub fn ai_status_set(state: &mut AiState, events: &Events, status: AiStatus) {
     }
     events.events_publish(Event::AiStatus { status: status });
     return;
+}
+
+pub struct AiCredential {
+    pub revoke: Box<dyn FnOnce() + Send>,
+    pub token: String,
+}
+
+pub struct AiSandbox {
+    pub credential: Option<Box<dyn Fn() -> Result<AiCredential, loga::Error> + Send + Sync>>,
+    pub env: Vec<(String, String)>,
+    pub notify: bool,
+    pub prompt: String,
+    pub roots: Vec<PathBuf>,
+    pub writable: Vec<PathBuf>,
+}
+
+impl AiSandbox {
+    pub fn ai_sandbox_host() -> AiSandbox {
+        return AiSandbox {
+            credential: None,
+            env: vec![],
+            notify: true,
+            prompt: String::new(),
+            roots: ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt", "/run/current-system"]
+                .into_iter()
+                .map(PathBuf::from)
+                .collect(),
+            writable: vec![],
+        };
+    }
 }
 
 pub struct AiSession {
