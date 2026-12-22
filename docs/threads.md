@@ -278,10 +278,11 @@ to the parent at that turn.
 
 ### Halting and unhalting
 
-Halting closes the open turn (committing manual work, or cancelling and then
-committing a running AI turn), kills the claude session, removes the worktrees,
-and sets `state` to `halted`. Unhalting recreates the worktrees from the
-branches and sets `state` back to `open`; the claude session resumes by id on
+Halting kills the claude session, closes the open turn (a running AI turn is
+recorded with what claude said so far, else manual work is committed), removes
+the worktrees, and sets `state` to `halted`. It refuses while a project has
+unresolved merge conflicts. Unhalting checks the branches out into new
+worktrees and sets `state` back to `open`; the claude session resumes by id on
 the next prompt. Both are recorded in the ref's history but are not turns.
 
 ### Merging
@@ -290,25 +291,31 @@ Merging a thread merges its branches into its merge target, which is the
 nearest open ancestor thread, or main when there is none (the parent may itself
 have been merged or halted since). Steps, all under the land lock:
 
-1. Close the open turn, as for halting. Refuse if an AI turn is running (the
-   user cancels first) or if a browser client holds a lock.
+1. Close the open turn, as for halting. Refuse (`Busy`) if claude is thinking
+   or a browser client holds a lock, in the thread or in the target thread.
 2. For each project of the thread: if the target's commit isn't an ancestor of
-   the thread's head, merge the target into the thread first, as a merge turn
-   on the thread. A conflict stops here and the conflict files are left for the
-   user or the AI to resolve in a following turn, as today.
-3. Build the merged result.
-4. If they pass, create a no-ff merge commit on the target for each project
-   whose head differs from the target. The merge commit's message is the
-   thread's title and the trailers; the discussion is already in the turn
-   commits it brings in. Update the target's ref with compare-and-swap, as
-   landing does now, and report a race rather than retrying.
-5. If the target is a thread, the merge is a merge turn on the target, and
-   projects the target didn't have are added to it. If the target is main, the
-   thread's projects are done.
-6. Set `state` to `merged`, remove the worktrees and delete the branches.
-
-A merge whose build fails leaves the thread open with the merge turn from step
-2 committed and the failure recorded, so the fix is just another turn.
+   the thread's head, `git merge` the target into the worktree. A conflict
+   stops here (`Conflicts`, with the files) and the merge is left in progress
+   for the user or claude to resolve; the next turn to close concludes it,
+   since a turn refuses to close while conflict files remain and otherwise
+   commits the resolved index. The target's commit for a project the target
+   thread doesn't have is the thread's own base, so there is nothing to
+   merge.
+3. Build the merged result, in the thread's workspace (started if it isn't
+   running). Nothing having changed since a turn whose build failed is a
+   failure too. The merges from step 2 and the build become a merge turn on
+   the thread; a failed build returns `BuildFailed` with the errors and
+   leaves the thread open, so the fix is just another turn.
+4. Create a no-ff merge commit for each project whose head differs from the
+   target. The merge commit's message is the thread's title and the trailers;
+   the discussion is already in the turn commits it brings in. For main,
+   update the branch with compare-and-swap, as landing did, and report a race
+   rather than retrying. For a target thread, first close its open manual
+   turn, then fast-forward its worktree to the merge commit; a project the
+   target didn't have is added to it at the thread's head (its workspace is
+   restarted so the project is writable), and the whole merge is a merge
+   turn on the target.
+5. Set `state` to `merged`, remove the worktrees and delete the branches.
 
 ## Status
 
@@ -337,14 +344,16 @@ the ai panel hides their buttons (`RespStart.single_session`). When a turn is
 recorded the forge appends a system message to the transcript ("Turn 3
 recorded: merman 7d2b...") so the chat shows where turns end.
 
-Later (stage 4): when a child thread is created from a parent that has a
-session, the child's session is forked from the parent's at creation (`claude
---resume <parent> --fork-session`), so a conversation that started as "how
-does this work" can be branched into "ok, change it" without repeating the
-context. Forking from a specific turn isn't possible with claude's sessions,
-so a child opened from an earlier turn gets the parent's conversation up to
-the present; the thread ref records which turn the code came from. Until then
-a child starts a fresh session.
+When a child thread is created from a parent that has a session, the child
+records it as `ai_fork`, and its own session is forked from it on the child's
+first prompt (`claude --resume <parent> --fork-session --session-id <new>`),
+so a conversation that started as "how does this work" can be branched into
+"ok, change it" without repeating the context. Forking from a specific turn
+isn't possible with claude's sessions, so a child opened from an earlier turn
+gets the parent's conversation up to the present; the thread ref records
+which turn the code came from. Should claude ignore the requested id and
+report another in its init message, the workspace takes that one as the
+session's id, so the thread records what can actually be resumed.
 
 ## UX
 
@@ -374,13 +383,17 @@ next turn.
   the live tool calls;
 - **Code**: the workspace on the thread's worktrees, read only while a turn is
   running (lock-aware, as now);
-- **Diff**: the thread's changes against its merge target, per project, using
-  `merman-tool show` as the textconv. Selecting a turn narrows it to that turn;
+- **Diff**: the thread's changes against its merge target, per project (the
+  merge base of the target and the thread's head, up to the head; a merged
+  thread shows its base to its last turn), using `merman-tool show` as the
+  textconv so syntax files read as JSON. A turn has its own Diff, of that turn
+  alone;
 - **Turns**: the list of turns; selecting one opens the code as of that turn,
   read only, and offers "new thread from here";
 - **Parent**: jumps to the parent thread at the turn this one started from, or
   to the project view for a root thread;
-- toolbar: checkpoint, merge, halt or unhalt, add project.
+- toolbar: checkpoint, rename, add project, merge and halt while open; rename
+  and unhalt while halted; rename once merged.
 
 ## Api
 
@@ -438,6 +451,10 @@ the editor server and its locks, auth, `merman-tool`, and the sandbox.
 - Forked AI sessions share a transcript file prefix with the parent; the
   transcript directory per thread handles this, but verify the sandbox's
   claude config directory survives a fork.
+- Merging into a parent thread builds the child's merged result, not the
+  parent's: the parent's worktree only fast-forwards, so its next turn is
+  what builds the combination. Building the parent at merge time would mean
+  flushing a second workspace under the thread lock.
 - A thread's merge target changing underneath it (the parent merges first) is
   handled by resolving the target at merge time, but the Diff child shows the
   diff against whatever the target is now, which can jump. Acceptable.
@@ -455,5 +472,6 @@ the editor server and its locks, auth, `merman-tool`, and the sandbox.
    child with turn boundaries.
 3. Building: flushing the language servers at turn close, the retry loop,
    errors in the ref, status events and the spinner.
-4. Merge, halt and unhalt, add project, diff, parent navigation, session
-   forking. Remove builds.
+4. Merge into the nearest open ancestor with the merged result built first,
+   halt and unhalt, diff per thread and per turn, parent navigation to the
+   turn, session forking.

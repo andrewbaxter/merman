@@ -53,10 +53,13 @@ use {
         ReqThreadAddProject,
         ReqThreadCheckpoint,
         ReqThreadCreate,
+        ReqThreadDiff,
+        ReqThreadHalt,
         ReqThreadInfo,
         ReqThreadList,
         ReqThreadMerge,
         ReqThreadRename,
+        ReqThreadUnhalt,
         ReqTreeList,
         RespList,
         RespThreadMerge,
@@ -467,6 +470,11 @@ async fn forge_thread(forge: &Rc<Forge>, path: String, id: String, select: Optio
         });
     }
     rows.push(MenuRow {
+        icon: Some("\u{e86f}"),
+        target: Some((true, format!("{}/diff", path))),
+        text: "Diff".to_string(),
+    });
+    rows.push(MenuRow {
         icon: Some("\u{e889}"),
         target: Some((true, format!("{}/turns", path))),
         text: format!("Turns ({})", info.thread.turns.len()),
@@ -474,7 +482,7 @@ async fn forge_thread(forge: &Rc<Forge>, path: String, id: String, select: Optio
     rows.push(match &info.thread.parent {
         Some(parent) => MenuRow {
             icon: Some("\u{e5c4}"),
-            target: Some((true, format!("forge:/thread/{}", parent.thread))),
+            target: Some((true, format!("forge:/thread/{}/turns/{}", parent.thread, parent.turn))),
             text: format!("Parent (from turn {})", parent.turn),
         },
         None => MenuRow {
@@ -491,16 +499,21 @@ async fn forge_thread(forge: &Rc<Forge>, path: String, id: String, select: Optio
             text: "Parent (main)".to_string(),
         },
     });
-    let toolbar = if open {
-        vec![
+    let toolbar = match info.thread.state {
+        ThreadState::Open => vec![
             (Action::ThreadCheckpoint, "\u{e86c}", "Checkpoint: commit the changes so far as a turn"),
             (Action::ThreadRename, "\u{e3c9}", "Rename the thread"),
             (Action::ThreadAddProject, "\u{e145}", "Add a project to the thread"),
-            (Action::Land, "\u{e2c6}", "Merge the thread into its parent"),
-        ]
-    } else {
-        vec![(Action::ThreadRename, "\u{e3c9}", "Rename the thread")]
+            (Action::Land, "\u{e2c6}", "Merge the thread into its parent thread, or into main"),
+            (Action::ThreadHalt, "\u{e034}", "Halt: close the turn and put the thread away, keeping its branches"),
+        ],
+        ThreadState::Halted => vec![
+            (Action::ThreadRename, "\u{e3c9}", "Rename the thread"),
+            (Action::ThreadHalt, "\u{e037}", "Unhalt: check the thread's branches out again"),
+        ],
+        ThreadState::Merged => vec![(Action::ThreadRename, "\u{e3c9}", "Rename the thread")],
     };
+    let halted = info.thread.state == ThreadState::Halted;
     let title = info.thread.title.clone();
     return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
         act: Rc::new({
@@ -571,32 +584,57 @@ async fn forge_thread(forge: &Rc<Forge>, path: String, id: String, select: Optio
                         });
                         return PanelResult::Used;
                     },
+                    Action::ThreadDiff => {
+                        return PanelResult::Jump(format!("{}/diff", path), None);
+                    },
+                    Action::ThreadHalt => {
+                        let id = id.clone();
+                        let forge = forge.clone();
+                        wasm_bindgen_futures::spawn_local(async move {
+                            let result = if halted {
+                                forge_send(ReqThreadUnhalt { id: id }).await.map(|_| ())
+                            } else {
+                                forge_send(ReqThreadHalt { id: id }).await.map(|_| ())
+                            };
+                            if let Err(e) = result {
+                                let host = forge.host.borrow().clone();
+                                forge_post(&host, &panel, PanelResult::Open(forge_error(String::new(), &e)));
+                            }
+                        });
+                        return PanelResult::Used;
+                    },
                     Action::Land => {
                         let id = id.clone();
                         let forge = forge.clone();
                         wasm_bindgen_futures::spawn_local(async move {
                             let host = forge.host.borrow().clone();
                             let lines = match forge_send(ReqThreadMerge { id: id.clone() }).await {
-                                Ok(RespThreadMerge::Merged { merged }) => {
-                                    let mut lines = vec!["Merged.".to_string()];
+                                Ok(RespThreadMerge::Merged { merged, target }) => {
+                                    let mut lines = vec![match target {
+                                        Some(_) => "Merged into the parent thread.".to_string(),
+                                        None => "Merged into main.".to_string(),
+                                    }];
                                     lines.extend(merged.iter().map(|m| format!("{}: {}", m.project, m.commit)));
                                     if merged.is_empty() {
-                                        lines = vec!["Nothing to merge: every branch is at its base.".to_string()];
+                                        lines = vec!["Nothing to merge: every branch is at its target.".to_string()];
                                     }
                                     lines
                                 },
                                 Ok(RespThreadMerge::Busy) => vec![
-                                    "Not merged: an ai session is running or a file is being edited.".to_string(),
+                                    "Not merged: claude is working or a file is being edited, here or in the parent thread."
+                                        .to_string(),
                                 ],
-                                Ok(RespThreadMerge::Merging { project }) => vec![
-                                    format!("Not merged: {} is in the middle of a merge.", project),
-                                ],
-                                Ok(RespThreadMerge::NotUpdated { project }) => vec![
-                                    format!(
-                                        "Not merged: {}'s branch doesn't contain its base branch's latest commit; merge the base in first.",
-                                        project
-                                    ),
-                                ],
+                                Ok(RespThreadMerge::BuildFailed { errors }) => {
+                                    let mut lines = vec!["Not merged: the build of the merged result failed.".to_string()];
+                                    lines.extend(errors.iter().map(|e| format!("{} {}: {}", e.server, e.source, e.message)));
+                                    lines
+                                },
+                                Ok(RespThreadMerge::Conflicts { files, project }) => {
+                                    let mut lines =
+                                        vec![format!("Not merged: merging the target into {} conflicted. Resolve these files, then merge again:", project)];
+                                    lines.extend(files);
+                                    lines
+                                },
                                 Ok(RespThreadMerge::Raced { merged, project }) => {
                                     let mut lines =
                                         vec![format!("Stopped: {}'s base branch moved while merging.", project)];
@@ -735,16 +773,28 @@ async fn forge_thread_turn(
             projects.push((name.clone(), at.commits.get(name).unwrap_or(&project.base_commit).clone()));
         }
     }
-    let rows = projects.iter().map(|(name, commit)| MenuRow {
+    let mut rows = vec![];
+    if turn > 0 {
+        rows.push(MenuRow {
+            icon: Some("\u{e86f}"),
+            target: Some((true, format!("{}/diff", path))),
+            text: "Diff".to_string(),
+        });
+    }
+    rows.extend(projects.iter().map(|(name, commit)| MenuRow {
         icon: Some("\u{e2c7}"),
         target: Some((true, format!("forge:/project/{}/{}", name, forge_rev_encode(&format!("thread:{}:{}", id, turn))))),
         text: format!("{} at {}", name, &commit[..commit.len().min(10)]),
-    }).collect();
+    }));
     let watch = vec!["forge:".to_string(), format!("forge:/thread/{}", id)];
     return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
         act: Rc::new({
             let forge = forge.clone();
+            let path = path.clone();
             move |panel, action, _| {
+                if action == Action::ThreadDiff && turn > 0 {
+                    return PanelResult::Jump(format!("{}/diff", path), None);
+                }
                 if action != Action::ThreadNew {
                     return PanelResult::Unused(action);
                 }
@@ -763,6 +813,34 @@ async fn forge_thread_turn(
         rows: rows,
         select: select,
         toolbar: vec![(Action::ThreadNew, "\u{e145}", "New thread from this turn")],
+        watch: watch,
+    });
+}
+
+async fn forge_thread_diff(forge: &Rc<Forge>, path: String, id: String, turn: Option<u64>) -> Rc<dyn Panel> {
+    let diff = match forge_send(ReqThreadDiff {
+        id: id.clone(),
+        turn: turn,
+    }).await {
+        Ok(diff) => diff,
+        Err(e) => return forge_error(path, &e),
+    };
+    let mut detail = vec![];
+    for project in diff.projects {
+        if project.text.trim().is_empty() {
+            continue;
+        }
+        detail.push(format!("{}\n{}", project.project, project.text));
+    }
+    let watch = vec!["forge:".to_string(), format!("forge:/thread/{}", id)];
+    return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
+        act: Rc::new(|_, action, _| PanelResult::Unused(action)),
+        detail: detail,
+        empty: "No changes",
+        path: path,
+        rows: vec![],
+        select: None,
+        toolbar: vec![],
         watch: watch,
     });
 }
@@ -1005,12 +1083,19 @@ async fn forge_open(
                 Err(e) => forge_error(path, &e),
             };
         },
+        ["thread", id, "diff"] => return forge_thread_diff(&forge, path.clone(), id.to_string(), None).await,
         ["thread", id, "turns"] => return forge_thread_turns(&forge, path.clone(), id.to_string(), select).await,
         ["thread", id, "turns", turn] => {
             let Ok(turn) = turn.parse::<u64>() else {
                 return forge_error(path, "Not a turn");
             };
             return forge_thread_turn(&forge, path.clone(), id.to_string(), turn, select).await;
+        },
+        ["thread", id, "turns", turn, "diff"] => {
+            let Ok(turn) = turn.parse::<u64>() else {
+                return forge_error(path, "Not a turn");
+            };
+            return forge_thread_diff(&forge, path.clone(), id.to_string(), Some(turn)).await;
         },
         _ => return forge_error(path, "Not a forge path"),
     }

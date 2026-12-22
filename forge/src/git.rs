@@ -211,14 +211,20 @@ pub async fn git_blob_read(git: &Git, repo: &Path, rev: &str, path: &str) -> Res
     return git_ok(git, repo, &["cat-file", "blob", &format!("{}:{}", commit, path)]).await;
 }
 
+/// Adds a worktree on `branch`, creating the branch at `start` when given, else
+/// checking out the existing branch.
 pub async fn git_worktree_add(
     git: &Git,
     repo: &Path,
-    base: &str,
     branch: &str,
+    start: Option<&str>,
     dest: &Path,
 ) -> Result<(), loga::Error> {
-    git_ok(git, repo, &["worktree", "add", "-q", "-b", branch, &dest.to_string_lossy(), base]).await?;
+    let dest = dest.to_string_lossy();
+    match start {
+        Some(start) => git_ok(git, repo, &["worktree", "add", "-q", "-b", branch, &dest, start]).await?,
+        None => git_ok(git, repo, &["worktree", "add", "-q", &dest, branch]).await?,
+    };
     return Ok(());
 }
 
@@ -237,10 +243,63 @@ pub async fn git_worktree_configure(git: &Git, store_dir: &Path, worktree: &Path
     return Ok(());
 }
 
-pub async fn git_worktree_remove(git: &Git, repo: &Path, dest: &Path, branch: &str) -> Result<(), loga::Error> {
+/// Removes a worktree, and its branch when given.
+pub async fn git_worktree_remove(
+    git: &Git,
+    repo: &Path,
+    dest: &Path,
+    branch: Option<&str>,
+) -> Result<(), loga::Error> {
     git_ok(git, repo, &["worktree", "remove", "--force", &dest.to_string_lossy()]).await?;
-    git_ok(git, repo, &["branch", "-q", "-D", branch]).await?;
+    if let Some(branch) = branch {
+        git_ok(git, repo, &["branch", "-q", "-D", branch]).await?;
+    }
     return Ok(());
+}
+
+/// Merges `commit` into the worktree's branch; false means it conflicted and the
+/// merge is left in progress for someone to resolve.
+pub async fn git_merge(git: &Git, worktree: &Path, commit: &str, message: &str) -> Result<bool, loga::Error> {
+    return git_yes(git, worktree, &["merge", "-q", "--no-ff", "--no-edit", "-m", message, commit]).await;
+}
+
+/// The files of an in-progress merge that still need resolving: paths git marks as
+/// unmerged, and the conflict files the structural merge writes.
+pub async fn git_conflicts(git: &Git, worktree: &Path) -> Result<Vec<String>, loga::Error> {
+    let mut files = vec![];
+    for path in git_ok(git, worktree, &["diff", "--name-only", "--diff-filter=U", "-z"]).await?.split(|b| *b == 0) {
+        if !path.is_empty() {
+            files.push(String::from_utf8_lossy(path).into_owned());
+        }
+    }
+    let out = git_ok(git, worktree, &["status", "--porcelain=v1", "-z", "--untracked-files=all"]).await?;
+    let mut records = out.split(|b| *b == 0);
+    while let Some(record) = records.next() {
+        if record.len() < 4 {
+            continue;
+        }
+        let path = String::from_utf8_lossy(&record[3..]).into_owned();
+        if path.ends_with(".merman-conflict.json") && !files.contains(&path) {
+            files.push(path);
+        }
+        if record[0] == b'R' || record[0] == b'C' {
+            records.next();
+        }
+    }
+    return Ok(files);
+}
+
+/// The unified diff between two commits, with the store's attributes so syntax
+/// files show as their JSON.
+pub async fn git_diff(git: &Git, repo: &Path, store_dir: &Path, from: &str, to: &str) -> Result<String, loga::Error> {
+    let attributes = format!("core.attributesFile={}", store_dir.join("gitattributes").to_string_lossy());
+    let out =
+        git_ok(
+            git,
+            repo,
+            &["-c", &attributes, "-c", "diff.merman.textconv=merman-tool show", "diff", "--no-color", from, to],
+        ).await?;
+    return Ok(String::from_utf8_lossy(&out).into_owned());
 }
 
 pub async fn git_worktree_move(git: &Git, repo: &Path, from: &Path, to: &Path) -> Result<(), loga::Error> {
@@ -426,7 +485,7 @@ mod tests {
         let base = git_rev(&git, &repo, "master").await.unwrap();
         assert_eq!(base, branches[0].commit);
         let worktree = dir.join("build").join("p");
-        git_worktree_add(&git, &repo, "master", "forge/b", &worktree).await.unwrap();
+        git_worktree_add(&git, &repo, "forge/b", Some("master"), &worktree).await.unwrap();
         assert!(!git_tree_dirty(&git, &worktree).await.unwrap());
         std::fs::create_dir_all(worktree.join("sub")).unwrap();
         std::fs::write(worktree.join("sub").join("a.txt"), "hello").unwrap();
@@ -491,8 +550,39 @@ mod tests {
         git_clone_bare(&git, &repo, &clone).await.unwrap();
         let names = git_branches(&git, &clone).await.unwrap().into_iter().map(|b| b.name).collect::<Vec<_>>();
         assert!(names.contains(&"master".to_string()) && names.contains(&"merman/b".to_string()));
-        git_worktree_remove(&git, &repo, &worktree, "merman/b").await.unwrap();
+        assert!(git_conflicts(&git, &worktree).await.unwrap().is_empty());
+        let diff = git_diff(&git, &repo, &dir, &base, &head).await.unwrap();
+        assert!(diff.contains("+hello"), "{}", diff);
+        git_worktree_remove(&git, &repo, &worktree, None).await.unwrap();
         assert!(!worktree.exists());
+        git_worktree_add(&git, &repo, "merman/b", None, &worktree).await.unwrap();
+        assert_eq!(git_line(git_ok(&git, &worktree, &["rev-parse", "--abbrev-ref", "HEAD"]).await.unwrap()), "merman/b");
+        let other = dir.join("other");
+        git_worktree_add(&git, &repo, "merman/c", Some("master"), &other).await.unwrap();
+        std::fs::write(other.join("d.txt"), "d").unwrap();
+        git_add_all(&git, &other).await.unwrap();
+        git_commit(&git, &other, "add d").await.unwrap();
+        let d = git_head(&git, &other).await.unwrap();
+        assert!(git_merge(&git, &worktree, &d, "merge d").await.unwrap());
+        assert!(git_is_ancestor(&git, &repo, &d, &git_head(&git, &worktree).await.unwrap()).await.unwrap());
+        std::fs::write(other.join("c.txt"), "theirs").unwrap();
+        git_add_all(&git, &other).await.unwrap();
+        git_commit(&git, &other, "change c").await.unwrap();
+        std::fs::write(worktree.join("c.txt"), "ours").unwrap();
+        git_add_all(&git, &worktree).await.unwrap();
+        git_commit(&git, &worktree, "change c too").await.unwrap();
+        assert!(!git_merge(&git, &worktree, &git_head(&git, &other).await.unwrap(), "merge c").await.unwrap());
+        assert!(git_merge_in_progress(&git, &worktree).await.unwrap());
+        assert_eq!(git_conflicts(&git, &worktree).await.unwrap(), vec!["c.txt".to_string()]);
+        std::fs::write(worktree.join("c.txt"), "both").unwrap();
+        git_add_all(&git, &worktree).await.unwrap();
+        assert!(git_conflicts(&git, &worktree).await.unwrap().is_empty());
+        assert!(git_index_dirty(&git, &worktree).await.unwrap());
+        git_commit(&git, &worktree, "resolved").await.unwrap();
+        assert!(!git_merge_in_progress(&git, &worktree).await.unwrap());
+        git_worktree_remove(&git, &repo, &other, Some("merman/c")).await.unwrap();
+        git_worktree_remove(&git, &repo, &worktree, Some("merman/b")).await.unwrap();
+        assert!(git_branches(&git, &repo).await.unwrap().iter().all(|b| b.name == "master"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -17,7 +17,7 @@ use {
     std::collections::HashMap,
 };
 
-pub const ACTIONS: [(Action, &str); 92] =
+pub const ACTIONS: [(Action, &str); 94] =
     [
         (Action::Undo, "undo"),
         (Action::Redo, "redo"),
@@ -108,6 +108,8 @@ pub const ACTIONS: [(Action, &str); 92] =
         (Action::ThreadAddProject, "thread_add_project"),
         (Action::ThreadCheckpoint, "thread_checkpoint"),
         (Action::ThreadRename, "thread_rename"),
+        (Action::ThreadHalt, "thread_halt"),
+        (Action::ThreadDiff, "thread_diff"),
         (Action::VisibilityToggle, "visibility_toggle"),
         (Action::LogIn, "log_in"),
         (Action::LogOut, "log_out"),
@@ -366,6 +368,8 @@ pub enum Action {
     Suffix,
     ThreadAddProject,
     ThreadCheckpoint,
+    ThreadDiff,
+    ThreadHalt,
     ThreadNew,
     ThreadRename,
     ToolsOpen,
@@ -486,6 +490,8 @@ impl Keymap {
                     (Action::ThreadAddProject, &[&[alt(KeyName::Char('p'))]]),
                     (Action::ThreadCheckpoint, &[&[alt(KeyName::Char('c'))]]),
                     (Action::ThreadRename, &[&[alt(KeyName::Char('i'))]]),
+                    (Action::ThreadHalt, &[&[alt(KeyName::Char('h'))]]),
+                    (Action::ThreadDiff, &[&[alt(KeyName::Char('d'))]]),
                     (Action::Land, &[&[alt(KeyName::Char('l'))]]),
                     (Action::VisibilityToggle, &[&[alt(KeyName::Char('t'))]]),
                     (Action::HistoryBack, &[&[alt(KeyName::Surface)]]),

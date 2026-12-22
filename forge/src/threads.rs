@@ -1,17 +1,21 @@
 use {
     crate::{
         Forge,
+        auth::auth_random,
         git::{
             git_add_all,
             git_commit,
             git_head,
             git_index_dirty,
-            git_merge_in_progress,
+            git_conflicts,
             git_ref_write,
             git_worktree_add,
             git_worktree_configure,
         },
-        store::now_ms,
+        store::{
+            dbm,
+            now_ms,
+        },
     },
     futures::future::BoxFuture,
     loga::{
@@ -32,16 +36,30 @@ use {
     },
     merman_server::{
         ai::{
+            AiCredential,
+            AiResume,
+            AiSandbox,
             AiTurns,
             ai_message,
         },
         langserver::langserver_request,
-        workspace::Workspace,
+        workspace::{
+            Workspace,
+            WorkspaceArgs,
+            workspace_new,
+        },
     },
+    good_ormning::sqlite::good_query,
     std::{
         collections::BTreeMap,
-        path::Path,
-        sync::Weak,
+        path::{
+            Path,
+            PathBuf,
+        },
+        sync::{
+            Arc,
+            Weak,
+        },
     },
 };
 
@@ -53,11 +71,57 @@ pub struct ThreadIndex {
     pub updated_ms: i64,
 }
 
-/// An ai turn in progress: how many times a failing build has been sent back to
-/// claude, and how many lines the transcript had before the prompt.
+/// An ai turn in progress: the transcript it's recorded in, how many times a
+/// failing build has been sent back to claude, and how many lines the transcript
+/// had before the prompt.
 pub struct AiTurn {
+    pub log: PathBuf,
     pub retries: u32,
     pub skip: usize,
+}
+
+/// The messages of an ai turn: what the user and claude said from the prompt on.
+pub fn threads_turn_messages(log: &Path, skip: usize) -> Result<Vec<AiMessage>, loga::Error> {
+    let text =
+        std::fs::read_to_string(log).context_with("Error reading the transcript", ea!(path = log.display()))?;
+    let mut messages = vec![];
+    for line in text.lines().skip(skip) {
+        let message =
+            serde_json::from_str::<AiMessage>(
+                line,
+            ).context_with("Error parsing the transcript", ea!(path = log.display()))?;
+        if message.role == AiRole::User || message.role == AiRole::Assistant {
+            messages.push(message);
+        }
+    }
+    return Ok(messages);
+}
+
+/// Closes a thread's open turn: an ai turn whose claude session is gone (or has been
+/// killed) with what it said so far, else a manual turn with whatever changed.
+pub async fn threads_close(forge: &Forge, thread: &mut Thread) -> Result<Option<u64>, loga::Error> {
+    let ai_turn = forge.ai_turns.lock().unwrap().remove(&thread.id);
+    let (kind, messages) = match ai_turn {
+        Some(AiTurn { log, skip, .. }) => (TurnKind::Ai, threads_turn_messages(&log, skip)?),
+        None => (TurnKind::Manual, vec![]),
+    };
+    return threads_commit(forge, thread, kind, messages, None).await;
+}
+
+/// The thread a thread merges into: its nearest open ancestor, or none for main.
+pub fn threads_target(forge: &Forge, thread: &Thread) -> Option<String> {
+    let threads = forge.threads.lock().unwrap();
+    let mut parent = thread.parent.as_ref().map(|p| p.thread.clone());
+    while let Some(id) = parent {
+        let Some(index) = threads.get(&id) else {
+            return None;
+        };
+        if index.thread.state == ThreadState::Open {
+            return Some(id);
+        }
+        parent = index.thread.parent.as_ref().map(|p| p.thread.clone());
+    }
+    return None;
 }
 
 /// Stages every project's changes and says whether any project has something to
@@ -194,9 +258,16 @@ pub async fn threads_write(forge: &Forge, thread: &Thread, message: &str) -> Res
     return Ok(());
 }
 
-pub async fn threads_worktree_add(forge: &Forge, id: &str, project: &str, commit: &str) -> Result<(), loga::Error> {
+/// Adds a project's worktree to a thread, starting its branch at `commit` or, when
+/// unset, checking out the branch it already has.
+pub async fn threads_worktree_add(
+    forge: &Forge,
+    id: &str,
+    project: &str,
+    commit: Option<&str>,
+) -> Result<(), loga::Error> {
     let worktree = forge.store.store_thread(id).join(project);
-    git_worktree_add(&forge.git, &forge.store.store_repo(project), commit, &threads_branch(id), &worktree).await?;
+    git_worktree_add(&forge.git, &forge.store.store_repo(project), &threads_branch(id), commit, &worktree).await?;
     git_worktree_configure(&forge.git, &forge.store.dir, &worktree).await?;
     return Ok(());
 }
@@ -249,8 +320,14 @@ pub async fn threads_commit(
     let mut commits = BTreeMap::new();
     for (name, project) in &thread.projects {
         let worktree = dir.join(name);
-        if git_merge_in_progress(&forge.git, &worktree).await? {
-            return Err(loga::err_with("The project is in the middle of a merge", ea!(project = name)));
+        let conflicts = git_conflicts(&forge.git, &worktree).await?;
+        if !conflicts.is_empty() {
+            return Err(
+                loga::err_with(
+                    "The project has unresolved merge conflicts",
+                    ea!(project = name, files = conflicts.join(", ")),
+                ),
+            );
         }
         git_add_all(&forge.git, &worktree).await?;
         if git_index_dirty(&forge.git, &worktree).await? {
@@ -320,6 +397,111 @@ pub fn threads_rev(forge: &Forge, project: &str, rev: &str) -> Result<String, lo
     return Ok(turn.commits.get(project).unwrap_or(&base.base_commit).clone());
 }
 
+/// The thread's workspace: its editor over the worktrees, with a claude sandbox
+/// that can write them and talk to the forge as the thread.
+pub async fn threads_workspace(forge: &Arc<Forge>, id: &str) -> Result<Arc<Workspace>, loga::Error> {
+    let mut workspaces = forge.workspaces.lock().await;
+    if let Some(workspace) = workspaces.get(id) {
+        return Ok(workspace.clone());
+    }
+    let thread = threads_get(forge, id)?;
+    if thread.state != ThreadState::Open {
+        return Err(loga::err_with("The thread isn't open", ea!(thread = id)));
+    }
+    let mut roots = vec![PathBuf::from("/nix/store")];
+    for extra in ["/etc/ssl", "/etc/static", "/etc/passwd", "/etc/group", "/etc/nsswitch.conf"] {
+        roots.push(PathBuf::from(extra));
+    }
+    if let Ok(resolv) = std::fs::canonicalize("/etc/resolv.conf") {
+        roots.push(resolv);
+    }
+    roots.push(forge.store.dir.join("gitattributes"));
+    let mut writable = vec![PathBuf::from("/nix/var/nix/daemon-socket")];
+    writable.extend(thread.projects.keys().map(|p| forge.store.store_repo(p)));
+    let names =
+        thread
+            .projects
+            .iter()
+            .map(|(name, p)| format!("`{}/` (from `{}`)", name, p.base_branch))
+            .collect::<Vec<_>>();
+    let workspace = workspace_new(WorkspaceArgs {
+        ai_sandbox: AiSandbox {
+            credential: Some(Box::new({
+                let db = forge.store.db.clone();
+                let thread = id.to_string();
+                move || {
+                    let token = {
+                        let db: &std::sync::Mutex<dbm::Db<rusqlite::Connection>> = &db;
+                        let thread: &str = &thread;
+                        (|| -> Result<String, loga::Error> {
+                            let token = auth_random();
+                            good_query!(
+                                dbm,
+                                "insert into api_token (token, thread, created_ms) values (${string = &token}, ${string = thread}, ${i64 = now_ms()})";
+                                &mut *db.lock().unwrap()
+                            ).map_err(|e| loga::err(e.to_string()))?;
+                            return Ok(token);
+                        })()
+                    }?;
+                    return Ok(AiCredential {
+                        revoke: Box::new({
+                            let db = db.clone();
+                            let token = token.clone();
+                            move || {
+                                _ = {
+                                    let db: &std::sync::Mutex<dbm::Db<rusqlite::Connection>> = &db;
+                                    let token: &str = &token;
+                                    (|| -> Result<(), loga::Error> {
+                                        good_query!(
+                                            dbm,
+                                            "delete from api_token where token = ${string = token}";
+                                            &mut *db.lock().unwrap()
+                                        ).map_err(|e| loga::err(e.to_string()))?;
+                                        return Ok(());
+                                    })()
+                                };
+                            }
+                        }),
+                        token: token,
+                    });
+                }
+            })),
+            env: vec![("MERMAN_CONFIG".to_string(), forge.editor_path.to_string_lossy().into_owned())],
+            notify: false,
+            turns: Some(Arc::new(ThreadTurns {
+                forge: Arc::downgrade(forge),
+                id: id.to_string(),
+            })),
+            prompt: format!(
+                " This directory is a thread of work: one git worktree per project, each named after its \
+    project and on its own branch `merman/{}` made from a base branch: {}. Projects refer to each \
+    other with relative paths (`../other/...`). Don't commit: the forge commits everything in the \
+    worktrees at the end of each turn of work, and the user merges the thread from the forge, which \
+    first merges the thread's target into it. Files in a syntax merge structurally: a conflict \
+    leaves the file as this branch had it and writes `FILE.merman-conflict.json` listing each \
+    conflicting element with its base, ours and theirs; resolve by editing the file with \
+    `merman-tool set` and deleting the conflict file. `merman-tool show FILE` prints a file's JSON, \
+    and git diffs use it.",
+                id,
+                names.join(", ")
+            ),
+            roots: roots,
+            writable: writable,
+        },
+        ai_logs: forge.store.dir.join("ai").join(id),
+        api_url: format!("{}/thread/{}", forge.local_url, id),
+        config: forge.editor.clone(),
+        dir: forge.store.store_thread(id),
+        file: None,
+        history: forge.history.clone(),
+        langserver_logs: forge.store.dir.join("logs").join(id),
+        locations: forge.locations.clone(),
+        log: forge.log.clone(),
+    })?;
+    workspaces.insert(id.to_string(), workspace.clone());
+    return Ok(workspace);
+}
+
 /// A thread's side of its workspace's claude session: the manual turn closes when a
 /// prompt is sent, and the prompt and answer become an ai turn when claude finishes.
 pub struct ThreadTurns {
@@ -328,14 +510,25 @@ pub struct ThreadTurns {
 }
 
 impl AiTurns for ThreadTurns {
-    fn session(&self) -> Option<String> {
+    fn session(&self) -> Option<AiResume> {
         let forge = self.forge.upgrade()?;
         let threads = forge.threads.lock().unwrap();
-        return threads.get(&self.id)?.thread.ai_session.clone();
+        let thread = &threads.get(&self.id)?.thread;
+        if let Some(id) = &thread.ai_session {
+            return Some(AiResume {
+                fork_from: None,
+                id: id.clone(),
+            });
+        }
+        return Some(AiResume {
+            fork_from: Some(thread.ai_fork.clone()?),
+            id: uuid::Uuid::new_v4().to_string(),
+        });
     }
 
-    fn before_send(&self, session: &str, prompt: &str) -> BoxFuture<'_, Result<(), loga::Error>> {
+    fn before_send(&self, session: &str, log: &Path, prompt: &str) -> BoxFuture<'_, Result<(), loga::Error>> {
         let session = session.to_string();
+        let log = log.to_path_buf();
         let prompt = prompt.to_string();
         return Box::pin(async move {
             let Some(forge) = self.forge.upgrade() else {
@@ -349,17 +542,18 @@ impl AiTurns for ThreadTurns {
                 return Ok(());
             }
             let mut thread = threads_get(&forge, &self.id)?;
-            let log = forge.store.dir.join("ai").join(&self.id).join(format!("{}.jsonl", session));
             let lines = match std::fs::read_to_string(&log) {
                 Ok(text) => text.lines().count(),
                 Err(_) => 0,
             };
             if thread.ai_session.as_deref() != Some(&session) {
                 thread.ai_session = Some(session.clone());
+                thread.ai_fork = None;
                 threads_write(&forge, &thread, "Session").await?;
             }
             threads_commit(&forge, &mut thread, TurnKind::Manual, vec![], None).await?;
             forge.ai_turns.lock().unwrap().insert(self.id.clone(), AiTurn {
+                log: log,
                 retries: 0,
                 skip: lines,
             });
@@ -367,8 +561,8 @@ impl AiTurns for ThreadTurns {
         });
     }
 
-    fn after_result(&self, session: &str) -> BoxFuture<'_, Option<String>> {
-        let session = session.to_string();
+    fn after_result(&self, _session: &str, log: &Path) -> BoxFuture<'_, Option<String>> {
+        let log = log.to_path_buf();
         return Box::pin(async move {
             let Some(forge) = self.forge.upgrade() else {
                 return None;
@@ -403,21 +597,7 @@ impl AiTurns for ThreadTurns {
                 let Some(AiTurn { skip, .. }) = forge.ai_turns.lock().unwrap().remove(&self.id) else {
                     return Ok(None);
                 };
-                let log = forge.store.dir.join("ai").join(&self.id).join(format!("{}.jsonl", session));
-                let text =
-                    std::fs::read_to_string(
-                        &log,
-                    ).context_with("Error reading the transcript", ea!(path = log.display()))?;
-                let mut messages = vec![];
-                for line in text.lines().skip(skip) {
-                    let message =
-                        serde_json::from_str::<AiMessage>(
-                            line,
-                        ).context_with("Error parsing the transcript", ea!(path = log.display()))?;
-                    if message.role == AiRole::User || message.role == AiRole::Assistant {
-                        messages.push(message);
-                    }
-                }
+                let messages = threads_turn_messages(&log, skip)?;
                 if thread.title_auto && !thread.turns.iter().any(|t| t.kind == TurnKind::Ai) {
                     if let Some(first) = messages.iter().find(|m| m.role == AiRole::User) {
                         let line = first.text.lines().next().unwrap_or_default().trim();

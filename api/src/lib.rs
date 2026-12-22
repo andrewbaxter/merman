@@ -64,6 +64,9 @@ glove::reqresp!(pub forge {
     ThreadCreate(ReqThreadCreate) => RespThreadCreate,
     ThreadAddProject(ReqThreadAddProject) => RespThreadAddProject,
     ThreadRename(ReqThreadRename) => RespThreadRename,
+    ThreadHalt(ReqThreadHalt) => RespThreadHalt,
+    ThreadUnhalt(ReqThreadUnhalt) => RespThreadUnhalt,
+    ThreadDiff(ReqThreadDiff) => RespThreadDiff,
     ThreadCheckpoint(ReqThreadCheckpoint) => RespThreadCheckpoint,
     ThreadMerge(ReqThreadMerge) => RespThreadMerge,
 });
@@ -517,6 +520,21 @@ pub struct ReqThreadCreate {
     pub base: ThreadBase,
 }
 
+/// The changes of one turn, or of the whole thread against its merge target when
+/// `turn` is unset.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqThreadDiff {
+    pub id: String,
+    pub turn: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqThreadHalt {
+    pub id: String,
+}
+
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReqThreadInfo {
@@ -540,6 +558,12 @@ pub struct ReqThreadMerge {
 pub struct ReqThreadRename {
     pub id: String,
     pub title: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqThreadUnhalt {
+    pub id: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -823,6 +847,16 @@ pub struct RespThreadCreate {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RespThreadDiff {
+    pub projects: Vec<ThreadDiff>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespThreadHalt {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RespThreadInfo {
     pub dir: String,
     pub projects: Vec<ThreadProjectState>,
@@ -839,15 +873,22 @@ pub struct RespThreadList {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum RespThreadMerge {
+    /// The build of the merged result failed; the thread stays open with the failure
+    /// recorded.
+    BuildFailed {
+        errors: Vec<TurnError>,
+    },
     Busy,
+    /// Merging the target into the thread conflicted; the files are left for the
+    /// user or claude to resolve.
+    Conflicts {
+        files: Vec<String>,
+        project: String,
+    },
+    /// Merged into the target thread, or into main when `target` is unset.
     Merged {
         merged: Vec<ThreadMerged>,
-    },
-    Merging {
-        project: String,
-    },
-    NotUpdated {
-        project: String,
+        target: Option<String>,
     },
     Raced {
         merged: Vec<ThreadMerged>,
@@ -858,6 +899,10 @@ pub enum RespThreadMerge {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RespThreadRename {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespThreadUnhalt {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -875,6 +920,9 @@ pub struct RespUndo {
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Thread {
+    /// The claude session of the parent thread, which this thread's own session is
+    /// forked from when it starts; cleared once it has one.
+    pub ai_fork: Option<String>,
     pub ai_session: Option<String>,
     pub created_ms: i64,
     pub id: String,
@@ -898,6 +946,14 @@ pub enum ThreadBase {
         thread: String,
         turn: u64,
     },
+}
+
+/// A project's changes as a unified diff, with syntax files shown as their JSON.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadDiff {
+    pub project: String,
+    pub text: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]

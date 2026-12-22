@@ -493,6 +493,7 @@ fn main() {
                     }
                     let number = forge.threads.lock().unwrap().len() + 1;
                     let thread = Thread {
+                        ai_fork: None,
                         ai_session: None,
                         created_ms: build.created_ms,
                         id: build.id.clone(),

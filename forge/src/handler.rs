@@ -16,11 +16,15 @@ use {
             git_blob_read,
             git_branches,
             git_commit_tree_merge,
+            git_conflicts,
+            git_diff,
             git_head,
             git_index_dirty,
             git_init_bare,
             git_init_commit,
             git_is_ancestor,
+            git_merge,
+            git_merge_base,
             git_merge_ff,
             git_merge_in_progress,
             git_rev,
@@ -37,14 +41,18 @@ use {
         },
         threads::{
             threads_branch,
+            threads_build,
             threads_checkpoint,
+            threads_close,
+            threads_commit,
             threads_get,
             threads_events,
             threads_rev,
+            threads_target,
             threads_working,
+            threads_workspace,
             threads_worktree_add,
             threads_write,
-            ThreadTurns,
         },
     },
     futures::{
@@ -89,6 +97,8 @@ use {
     },
     merman_api::{
         API_PATH,
+        AiMessage,
+        AiRole,
         AiStatus,
         BranchInfo,
         EXPORT_PATH,
@@ -108,18 +118,23 @@ use {
         RespThreadCreate,
         RespThreadInfo,
         RespThreadList,
+        RespThreadDiff,
+        RespThreadHalt,
         RespThreadMerge,
         RespThreadRename,
+        RespThreadUnhalt,
         RespTreeList,
         THREAD_PATH,
         Thread,
         ThreadBase,
         ThreadInfo,
+        ThreadDiff,
         ThreadMerged,
         ThreadParent,
         ThreadProject,
         ThreadProjectState,
         ThreadState,
+        TurnKind,
         TreeEntry,
         WS_PATH,
         api,
@@ -134,17 +149,8 @@ use {
         syntax_load,
     },
     merman_server::{
-        ai::{
-            AiCredential,
-            AiSandbox,
-        },
         static_response,
-        workspace::{
-            Workspace,
-            WorkspaceArgs,
-            workspace_new,
-            workspace_ws,
-        },
+        workspace::workspace_ws,
     },
     openidconnect::{
         AuthorizationCode,
@@ -157,10 +163,7 @@ use {
     },
     std::{
         collections::BTreeMap,
-        path::{
-            Path,
-            PathBuf,
-        },
+        path::Path,
         sync::Arc,
         time::{
             Duration,
@@ -275,7 +278,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
             Err(e) => return response_400(format!("Error reading request body: {}", e)),
         };
         match {
-            let forge: &Forge = forge;
+            let forge: &Arc<Forge> = forge;
             let who: &Who = &who;
             let body: &[u8] = &body;
             let inlined: Result<ServerResp, loga::Error> = async {
@@ -555,7 +558,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         operator()?;
                         let _lock = forge.threads_lock.lock().await;
                         let mut projects = BTreeMap::new();
-                        let parent = match req.base {
+                        let (parent, ai_fork) = match req.base {
                             ThreadBase::Main { branch, project } => {
                                 let row = good_query_opt!(
                                     dbm,
@@ -574,7 +577,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                     base_branch: branch,
                                     base_commit: commit,
                                 });
-                                None
+                                (None, None)
                             },
                             ThreadBase::Turn { thread, turn } => {
                                 let parent = threads_get(forge, &thread)?;
@@ -592,15 +595,16 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                         base_commit: at.commits.get(name).unwrap_or(&project.base_commit).clone(),
                                     });
                                 }
-                                Some(ThreadParent {
+                                (Some(ThreadParent {
                                     thread: thread,
                                     turn: turn,
-                                })
+                                }), parent.ai_session.clone())
                             },
                         };
                         let id = uuid::Uuid::new_v4().to_string();
                         let number = forge.threads.lock().unwrap().len() + 1;
                         let thread = Thread {
+                            ai_fork: ai_fork,
                             ai_session: None,
                             created_ms: now_ms(),
                             id: id.clone(),
@@ -619,7 +623,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         let mut made = vec![];
                         let result: Result<(), loga::Error> = async {
                             for (name, project) in &thread.projects {
-                                threads_worktree_add(forge, &id, name, &project.base_commit).await?;
+                                threads_worktree_add(forge, &id, name, Some(&project.base_commit)).await?;
                                 made.push(name.clone());
                             }
                             threads_write(forge, &thread, "Start").await?;
@@ -632,7 +636,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                         &forge.git,
                                         &forge.store.store_repo(&name),
                                         &dir.join(&name),
-                                        &threads_branch(&id),
+                                        Some(&threads_branch(&id)),
                                     ).await {
                                     forge
                                         .log
@@ -684,7 +688,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             }
                             workspace.workspace_shutdown().await;
                         }
-                        threads_worktree_add(forge, &req.id, &req.project, &commit).await?;
+                        threads_worktree_add(forge, &req.id, &req.project, Some(&commit)).await?;
                         thread.projects.insert(req.project.clone(), ThreadProject {
                             added_turn: thread.turns.len() as u64 + 1,
                             base_branch: req.base_branch,
@@ -714,56 +718,157 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                     ServerReq::ThreadMerge(respond, req) => {
                         operator()?;
                         let _lock = forge.threads_lock.lock().await;
-                        let thread = threads_get(forge, &req.id)?;
+                        let mut thread = threads_get(forge, &req.id)?;
                         if thread.state != ThreadState::Open {
                             return Err(loga::err_with("The thread isn't open", ea!(thread = req.id)));
                         }
-                        if thread.parent.is_some() {
-                            return Err(loga::err("Merging into a parent thread isn't supported yet; only root threads merge"));
-                        }
-                        let workspace = forge.workspaces.lock().await.get(&req.id).cloned();
-                        if let Some(workspace) = &workspace {
-                            if workspace.ai.state.lock().await.status == AiStatus::Thinking || workspace.locks.locks_any() {
-                                return Ok(respond(RespThreadMerge::Busy));
+                        let target = threads_target(forge, &thread);
+                        let mut target_thread = match &target {
+                            Some(id) => Some(threads_get(forge, id)?),
+                            None => None,
+                        };
+                        for id in std::iter::once(&req.id).chain(target.iter()) {
+                            let workspace = forge.workspaces.lock().await.get(id).cloned();
+                            if let Some(workspace) = workspace {
+                                if workspace.ai.state.lock().await.status == AiStatus::Thinking ||
+                                    workspace.locks.locks_any() {
+                                    return Ok(respond(RespThreadMerge::Busy));
+                                }
                             }
                         }
                         let dir = forge.store.store_thread(&req.id);
-                        for name in thread.projects.keys() {
-                            if git_merge_in_progress(&forge.git, &dir.join(name)).await? {
-                                return Ok(respond(RespThreadMerge::Merging { project: name.clone() }));
-                            }
-                        }
-                        threads_checkpoint(forge, &req.id, "").await?;
-                        let mut thread = threads_get(forge, &req.id)?;
-                        let mut bases = vec![];
+                        threads_close(forge, &mut thread).await?;
+                        let target_name = match &target_thread {
+                            Some(t) => format!("thread {}", t.title),
+                            None => "main".to_string(),
+                        };
+                        let mut targets = vec![];
+                        let mut updated = vec![];
                         for (name, project) in &thread.projects {
                             let repo = forge.store.store_repo(name);
-                            let base = git_rev(&forge.git, &repo, &project.base_branch).await?;
+                            let target_commit = match &target_thread {
+                                Some(t) if t.projects.contains_key(name) => git_head(
+                                    &forge.git,
+                                    &forge.store.store_thread(&t.id).join(name),
+                                ).await?,
+                                Some(_) => project.base_commit.clone(),
+                                None => git_rev(&forge.git, &repo, &project.base_branch).await?,
+                            };
                             let head = git_head(&forge.git, &dir.join(name)).await?;
-                            if !git_is_ancestor(&forge.git, &repo, &base, &head).await? {
-                                return Ok(respond(RespThreadMerge::NotUpdated { project: name.clone() }));
+                            if !git_is_ancestor(&forge.git, &repo, &target_commit, &head).await? {
+                                let message = format!("Merge {} into {}\n\nMerman-Thread: {}\n", target_name, name, req.id);
+                                if !git_merge(&forge.git, &dir.join(name), &target_commit, &message).await? {
+                                    return Ok(respond(RespThreadMerge::Conflicts {
+                                        files: git_conflicts(&forge.git, &dir.join(name)).await?,
+                                        project: name.clone(),
+                                    }));
+                                }
+                                updated.push(name.clone());
                             }
-                            bases.push((name.clone(), project.base_branch.clone(), base, head));
+                            targets.push((name.clone(), target_commit));
+                        }
+                        if updated.is_empty() {
+                            if let Some(build) = thread.turns.last().and_then(|t| t.build.as_ref()) {
+                                if !build.passed {
+                                    return Ok(respond(RespThreadMerge::BuildFailed { errors: build.errors.clone() }));
+                                }
+                            }
+                        }
+                        let workspace = threads_workspace(forge, &req.id).await?;
+                        let build = threads_build(forge, &thread, &workspace).await;
+                        let messages = if updated.is_empty() {
+                            vec![]
+                        } else {
+                            vec![AiMessage {
+                                role: AiRole::System,
+                                text: format!("Merged {} into {}", target_name, updated.join(", ")),
+                                time: now_ms() as u64,
+                            }]
+                        };
+                        let passed = build.passed;
+                        let errors = build.errors.clone();
+                        threads_commit(forge, &mut thread, TurnKind::Merge, messages, Some(build)).await?;
+                        if !passed {
+                            return Ok(respond(RespThreadMerge::BuildFailed { errors: errors }));
                         }
                         let message = format!("{}\n\nMerman-Thread: {}\n", thread.title, thread.id);
                         let mut merged = vec![];
-                        for (name, base_branch, base, head) in bases {
-                            if head == base {
-                                continue;
-                            }
-                            let repo = forge.store.store_repo(&name);
-                            let merge = git_commit_tree_merge(&forge.git, &repo, &head, [&base, &head], &message).await?;
-                            if git_update_ref(&forge.git, &repo, &base_branch, &merge, &base).await.is_err() {
-                                return Ok(respond(RespThreadMerge::Raced {
-                                    merged: merged,
-                                    project: name,
-                                }));
-                            }
-                            git_merge_ff(&forge.git, &dir.join(&name), &merge).await?;
-                            merged.push(ThreadMerged {
-                                commit: merge,
-                                project: name,
-                            });
+                        match &mut target_thread {
+                            Some(t) => {
+                                threads_close(forge, t).await?;
+                                let tdir = forge.store.store_thread(&t.id);
+                                let mut added = false;
+                                for (name, target_commit) in &targets {
+                                    let head = git_head(&forge.git, &dir.join(name)).await?;
+                                    if !t.projects.contains_key(name) {
+                                        t.projects.insert(name.clone(), ThreadProject {
+                                            added_turn: t.turns.len() as u64 + 1,
+                                            base_branch: thread.projects[name].base_branch.clone(),
+                                            base_commit: thread.projects[name].base_commit.clone(),
+                                        });
+                                        threads_worktree_add(forge, &t.id, name, Some(&head)).await?;
+                                        added = true;
+                                        merged.push(ThreadMerged {
+                                            commit: head,
+                                            project: name.clone(),
+                                        });
+                                        continue;
+                                    }
+                                    if head == *target_commit {
+                                        continue;
+                                    }
+                                    let merge =
+                                        git_commit_tree_merge(
+                                            &forge.git,
+                                            &forge.store.store_repo(name),
+                                            &head,
+                                            [target_commit, &head],
+                                            &message,
+                                        ).await?;
+                                    git_merge_ff(&forge.git, &tdir.join(name), &merge).await?;
+                                    merged.push(ThreadMerged {
+                                        commit: merge,
+                                        project: name.clone(),
+                                    });
+                                }
+                                if added {
+                                    if let Some(workspace) = forge.workspaces.lock().await.remove(&t.id) {
+                                        workspace.workspace_shutdown().await;
+                                    }
+                                }
+                                threads_commit(forge, t, TurnKind::Merge, vec![AiMessage {
+                                    role: AiRole::System,
+                                    text: format!("Merged thread {} ({})", thread.title, thread.id),
+                                    time: now_ms() as u64,
+                                }], None).await?;
+                            },
+                            None => {
+                                for (name, target_commit) in &targets {
+                                    let head = git_head(&forge.git, &dir.join(name)).await?;
+                                    if head == *target_commit {
+                                        continue;
+                                    }
+                                    let repo = forge.store.store_repo(name);
+                                    let merge =
+                                        git_commit_tree_merge(&forge.git, &repo, &head, [target_commit, &head], &message).await?;
+                                    if git_update_ref(
+                                        &forge.git,
+                                        &repo,
+                                        &thread.projects[name].base_branch,
+                                        &merge,
+                                        target_commit,
+                                    ).await.is_err() {
+                                        return Ok(respond(RespThreadMerge::Raced {
+                                            merged: merged,
+                                            project: name.clone(),
+                                        }));
+                                    }
+                                    merged.push(ThreadMerged {
+                                        commit: merge,
+                                        project: name.clone(),
+                                    });
+                                }
+                            },
                         }
                         thread.state = ThreadState::Merged;
                         threads_write(forge, &thread, "Merge").await?;
@@ -775,14 +880,134 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                 &forge.git,
                                 &forge.store.store_repo(name),
                                 &dir.join(name),
-                                &threads_branch(&req.id),
+                                Some(&threads_branch(&req.id)),
                             ).await?;
                         }
                         if let Err(e) = std::fs::remove_dir_all(&dir) {
                             forge.log.log_err(loga::WARN, loga::err_with(e.to_string(), ea!(path = dir.display())));
                         }
                         _ = forge.events.send(ForgeEvent::Changed { path: "forge:/projects".to_string() });
-                        return Ok(respond(RespThreadMerge::Merged { merged: merged }));
+                        return Ok(respond(RespThreadMerge::Merged {
+                            merged: merged,
+                            target: target,
+                        }));
+                    },
+                    ServerReq::ThreadHalt(respond, req) => {
+                        operator()?;
+                        let _lock = forge.threads_lock.lock().await;
+                        let mut thread = threads_get(forge, &req.id)?;
+                        if thread.state != ThreadState::Open {
+                            return Err(loga::err_with("The thread isn't open", ea!(thread = req.id)));
+                        }
+                        let dir = forge.store.store_thread(&req.id);
+                        for name in thread.projects.keys() {
+                            let conflicts = git_conflicts(&forge.git, &dir.join(name)).await?;
+                            if !conflicts.is_empty() {
+                                return Err(
+                                    loga::err_with(
+                                        "Resolve the project's merge conflicts before halting",
+                                        ea!(project = name, files = conflicts.join(", ")),
+                                    ),
+                                );
+                            }
+                        }
+                        if let Some(workspace) = forge.workspaces.lock().await.remove(&req.id) {
+                            workspace.workspace_shutdown().await;
+                        }
+                        threads_close(forge, &mut thread).await?;
+                        thread.state = ThreadState::Halted;
+                        threads_write(forge, &thread, "Halt").await?;
+                        for name in thread.projects.keys() {
+                            git_worktree_remove(&forge.git, &forge.store.store_repo(name), &dir.join(name), None).await?;
+                        }
+                        if let Err(e) = std::fs::remove_dir_all(&dir) {
+                            forge.log.log_err(loga::WARN, loga::err_with(e.to_string(), ea!(path = dir.display())));
+                        }
+                        return Ok(respond(RespThreadHalt {}));
+                    },
+                    ServerReq::ThreadUnhalt(respond, req) => {
+                        operator()?;
+                        let _lock = forge.threads_lock.lock().await;
+                        let mut thread = threads_get(forge, &req.id)?;
+                        if thread.state != ThreadState::Halted {
+                            return Err(loga::err_with("The thread isn't halted", ea!(thread = req.id)));
+                        }
+                        let dir = forge.store.store_thread(&req.id);
+                        std::fs::create_dir_all(
+                            &dir,
+                        ).context_with("Error creating the thread directory", ea!(path = dir.display()))?;
+                        for name in thread.projects.keys() {
+                            threads_worktree_add(forge, &req.id, name, None).await?;
+                        }
+                        thread.state = ThreadState::Open;
+                        threads_write(forge, &thread, "Unhalt").await?;
+                        return Ok(respond(RespThreadUnhalt {}));
+                    },
+                    ServerReq::ThreadDiff(respond, req) => {
+                        operator()?;
+                        let thread = threads_get(forge, &req.id)?;
+                        let dir = forge.store.store_thread(&req.id);
+                        let mut projects = vec![];
+                        match req.turn {
+                            None => {
+                                let target = match threads_target(forge, &thread) {
+                                    Some(id) => Some(threads_get(forge, &id)?),
+                                    None => None,
+                                };
+                                for (name, project) in &thread.projects {
+                                    let repo = forge.store.store_repo(name);
+                                    let head = match thread.state {
+                                        ThreadState::Open => git_head(&forge.git, &dir.join(name)).await?,
+                                        ThreadState::Halted => git_rev(&forge.git, &repo, &threads_branch(&req.id)).await?,
+                                        ThreadState::Merged => thread
+                                            .turns
+                                            .last()
+                                            .and_then(|t| t.commits.get(name))
+                                            .unwrap_or(&project.base_commit)
+                                            .clone(),
+                                    };
+                                    let from = if thread.state == ThreadState::Merged {
+                                        project.base_commit.clone()
+                                    } else {
+                                        let target_commit = match &target {
+                                            Some(t) if t.projects.contains_key(name) => git_head(
+                                                &forge.git,
+                                                &forge.store.store_thread(&t.id).join(name),
+                                            ).await?,
+                                            Some(_) => project.base_commit.clone(),
+                                            None => git_rev(&forge.git, &repo, &project.base_branch).await?,
+                                        };
+                                        git_merge_base(&forge.git, &repo, &target_commit, &head).await?
+                                    };
+                                    projects.push(ThreadDiff {
+                                        project: name.clone(),
+                                        text: git_diff(&forge.git, &repo, &forge.store.dir, &from, &head).await?,
+                                    });
+                                }
+                            },
+                            Some(turn) => {
+                                if turn == 0 || turn as usize > thread.turns.len() {
+                                    return Err(loga::err_with("There's no such turn", ea!(thread = req.id, turn = turn)));
+                                }
+                                let at = &thread.turns[turn as usize - 1];
+                                for (name, project) in &thread.projects {
+                                    if project.added_turn > turn {
+                                        continue;
+                                    }
+                                    let from = if project.added_turn == turn {
+                                        &project.base_commit
+                                    } else {
+                                        thread.turns[turn as usize - 2].commits.get(name).unwrap_or(&project.base_commit)
+                                    };
+                                    let to = at.commits.get(name).unwrap_or(&project.base_commit);
+                                    projects.push(ThreadDiff {
+                                        project: name.clone(),
+                                        text: git_diff(&forge.git, &forge.store.store_repo(name), &forge.store.dir, from, to).await?,
+                                    });
+                                }
+                            },
+                        }
+                        return Ok(respond(RespThreadDiff { projects: projects }));
                     },
                 }
             }.await;
@@ -803,114 +1028,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
         if !allowed {
             return response_401();
         }
-        let workspace = match {
-            let forge: &Arc<Forge> = forge;
-            let id: &str = id;
-            let inlined: Result<Arc<Workspace>, loga::Error> = async {
-                let mut workspaces = forge.workspaces.lock().await;
-                if let Some(workspace) = workspaces.get(id) {
-                    return Ok(workspace.clone());
-                }
-                let thread = threads_get(forge, id)?;
-                if thread.state != ThreadState::Open {
-                    return Err(loga::err_with("The thread isn't open", ea!(thread = id)));
-                }
-                let mut roots = vec![PathBuf::from("/nix/store")];
-                for extra in ["/etc/ssl", "/etc/static", "/etc/passwd", "/etc/group", "/etc/nsswitch.conf"] {
-                    roots.push(PathBuf::from(extra));
-                }
-                if let Ok(resolv) = std::fs::canonicalize("/etc/resolv.conf") {
-                    roots.push(resolv);
-                }
-                roots.push(forge.store.dir.join("gitattributes"));
-                let mut writable = vec![PathBuf::from("/nix/var/nix/daemon-socket")];
-                writable.extend(thread.projects.keys().map(|p| forge.store.store_repo(p)));
-                let names =
-                    thread
-                        .projects
-                        .iter()
-                        .map(|(name, p)| format!("`{}/` (from `{}`)", name, p.base_branch))
-                        .collect::<Vec<_>>();
-                let workspace = workspace_new(WorkspaceArgs {
-                    ai_sandbox: AiSandbox {
-                        credential: Some(Box::new({
-                            let db = forge.store.db.clone();
-                            let thread = id.to_string();
-                            move || {
-                                let token = {
-                                    let db: &std::sync::Mutex<dbm::Db<rusqlite::Connection>> = &db;
-                                    let thread: &str = &thread;
-                                    (|| -> Result<String, loga::Error> {
-                                        let token = auth_random();
-                                        good_query!(
-                                            dbm,
-                                            "insert into api_token (token, thread, created_ms) values (${string = &token}, ${string = thread}, ${i64 = now_ms()})";
-                                            &mut *db.lock().unwrap()
-                                        ).map_err(|e| loga::err(e.to_string()))?;
-                                        return Ok(token);
-                                    })()
-                                }?;
-                                return Ok(AiCredential {
-                                    revoke: Box::new({
-                                        let db = db.clone();
-                                        let token = token.clone();
-                                        move || {
-                                            _ = {
-                                                let db: &std::sync::Mutex<dbm::Db<rusqlite::Connection>> = &db;
-                                                let token: &str = &token;
-                                                (|| -> Result<(), loga::Error> {
-                                                    good_query!(
-                                                        dbm,
-                                                        "delete from api_token where token = ${string = token}";
-                                                        &mut *db.lock().unwrap()
-                                                    ).map_err(|e| loga::err(e.to_string()))?;
-                                                    return Ok(());
-                                                })()
-                                            };
-                                        }
-                                    }),
-                                    token: token,
-                                });
-                            }
-                        })),
-                        env: vec![("MERMAN_CONFIG".to_string(), forge.editor_path.to_string_lossy().into_owned())],
-                        notify: false,
-                        turns: Some(Arc::new(ThreadTurns {
-                            forge: Arc::downgrade(forge),
-                            id: id.to_string(),
-                        })),
-                        prompt: format!(
-                            " This directory is a thread of work: one git worktree per project, each named after its \
-                project and on its own branch `merman/{}` made from a base branch: {}. Projects refer to each \
-                other with relative paths (`../other/...`). Don't commit: the forge commits everything in the \
-                worktrees at the end of each turn of work, and the user merges the thread from the forge, which \
-                only works once each branch contains its base branch's latest commit. To bring a project up to \
-                date, run `git merge BASE` in its directory. Files in a syntax merge structurally: a conflict \
-                leaves the file as this branch had it and writes `FILE.merman-conflict.json` listing each \
-                conflicting element with its base, ours and theirs; resolve by editing the file with \
-                `merman-tool set` and deleting the conflict file. `merman-tool show FILE` prints a file's JSON, \
-                and git diffs use it.",
-                            id,
-                            names.join(", ")
-                        ),
-                        roots: roots,
-                        writable: writable,
-                    },
-                    ai_logs: forge.store.dir.join("ai").join(id),
-                    api_url: format!("{}/thread/{}", forge.local_url, id),
-                    config: forge.editor.clone(),
-                    dir: forge.store.store_thread(id),
-                    file: None,
-                    history: forge.history.clone(),
-                    langserver_logs: forge.store.dir.join("logs").join(id),
-                    locations: forge.locations.clone(),
-                    log: forge.log.clone(),
-                })?;
-                workspaces.insert(id.to_string(), workspace.clone());
-                return Ok(workspace);
-            }.await;
-            inlined
-        } {
+        let workspace = match threads_workspace(forge, id).await {
             Ok(w) => w,
             Err(_) => return response_404(),
         };

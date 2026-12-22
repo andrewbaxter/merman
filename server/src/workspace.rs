@@ -458,11 +458,12 @@ impl Workspace {
                         return Ok(());
                     }
                     if state.session.is_none() {
-                        let (id, resume) = match ai.sandbox.turns.as_ref().and_then(|t| t.session()) {
-                            Some(id) => (id, true),
-                            None => (uuid::Uuid::new_v4().to_string(), false),
+                        let (id, from) = match ai.sandbox.turns.as_ref().and_then(|t| t.session()) {
+                            Some(ai::AiResume { fork_from: Some(parent), id }) => (id, ai::AiFrom::Fork(parent)),
+                            Some(ai::AiResume { fork_from: None, id }) => (id, ai::AiFrom::Resume),
+                            None => (uuid::Uuid::new_v4().to_string(), ai::AiFrom::New),
                         };
-                        state.session = Some(ai::ai_spawn(ai, id, resume)?);
+                        state.session = Some(ai::ai_spawn(ai, id, from)?);
                         langserver::langservers_pause(&self.langservers, true).await;
                     }
                     let session = state.session.as_mut().unwrap();
@@ -486,7 +487,7 @@ impl Workspace {
                         return Ok(());
                     }
                     if let Some(turns) = &ai.sandbox.turns {
-                        turns.before_send(&session.id, &req.text).await?;
+                        turns.before_send(&session.id, &session.log, &req.text).await?;
                     }
                     ai::ai_message(&session.log, &ai.events, AiRole::User, req.text.clone())?;
                     let line = serde_json::json!({
@@ -1002,7 +1003,7 @@ impl Workspace {
                         session.reader.abort();
                         _ = session.child.kill().await;
                     }
-                    state.session = Some(ai::ai_spawn(&self.ai, id, true)?);
+                    state.session = Some(ai::ai_spawn(&self.ai, id, ai::AiFrom::Resume)?);
                     langserver::langservers_pause(&self.langservers, true).await;
                     ai::ai_status_set(&mut state, &self.ai.events, AiStatus::Waiting);
                     return Ok(());
