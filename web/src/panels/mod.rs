@@ -13,6 +13,7 @@ pub mod sessions;
 pub mod toolbar;
 
 use {
+    gloo_utils::document,
     merman_core::{
         direction::DirectionConvert,
         keys::{
@@ -26,7 +27,6 @@ use {
             default_invalid_style,
         },
     },
-    gloo_utils::document,
     merman_langserver::{
         CompileError,
         Source,
@@ -181,6 +181,14 @@ pub fn panel_key_stroke(e: &KeyboardEvent, convert: DirectionConvert) -> Option<
     return stroke(name);
 }
 
+pub fn panel_path_parent(path: &str) -> Option<&str> {
+    let (parent, _) = path.rsplit_once('/')?;
+    if parent.is_empty() {
+        return Some("/");
+    }
+    return Some(parent);
+}
+
 pub fn panel_theme_apply(theme: &SpecTheme) {
     let style = document().document_element().unwrap().dyn_into::<HtmlElement>().unwrap().style();
     for (
@@ -221,14 +229,6 @@ pub fn panel_theme_apply(theme: &SpecTheme) {
     return;
 }
 
-pub fn panel_path_parent(path: &str) -> Option<&str> {
-    let (parent, _) = path.rsplit_once('/')?;
-    if parent.is_empty() {
-        return Some("/");
-    }
-    return Some(parent);
-}
-
 pub enum PanelChange {
     Handled,
     Reload(bool),
@@ -240,11 +240,22 @@ pub struct PanelHost(pub Rc<dyn Fn(Rc<dyn Panel>, PanelResult)>);
 pub enum PanelResult {
     Detail(Rc<dyn Panel>),
     Ignored,
-    Jump(String, Option<String>),
-    JumpRemote(String, Source, Option<String>),
+    Jump(PanelResultJump),
+    JumpRemote(PanelResultJumpRemote),
     Open(Rc<dyn Panel>),
     Replace(Rc<dyn Panel>),
     Selected,
     Unused(Action),
     Used,
+}
+
+pub struct PanelResultJump {
+    pub location: Option<String>,
+    pub path: String,
+}
+
+pub struct PanelResultJumpRemote {
+    pub location: Option<String>,
+    pub server: String,
+    pub source: Source,
 }

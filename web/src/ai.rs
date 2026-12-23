@@ -26,7 +26,6 @@ use {
         ReqAiClear,
         ReqAiHistory,
         ReqAiSend,
-        RespAiHistory,
     },
     merman_core::{
         cursor::CursorKind,
@@ -85,8 +84,8 @@ pub struct Ai {
     messages_el: El,
     older: El,
     open: RefCell<HashSet<usize>>,
-    start: Cell<usize>,
     single_session: bool,
+    start: Cell<usize>,
     pub status: Cell<AiStatus>,
     stick: Cell<bool>,
     this: Weak<Ai>,
@@ -136,10 +135,10 @@ impl Ai {
             let ai = self.clone();
             async move {
                 match ai.client.client_send(ReqAiHistory {}).await {
-                    Ok(RespAiHistory { status, messages }) => {
-                        *ai.messages.borrow_mut() = messages;
+                    Ok(history) => {
+                        *ai.messages.borrow_mut() = history.messages;
                         ai.open.borrow_mut().clear();
-                        ai.ai_status(status);
+                        ai.ai_status(history.status);
                         ai.ai_render(false);
                     },
                     Err(e) => ai.ai_message(AiMessage {
@@ -439,8 +438,6 @@ impl Panel for Ai {
 
     fn panel_editable(&self, _editable: bool) { }
 
-    fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
-
     fn panel_focusable(&self) -> bool {
         return true;
     }
@@ -486,6 +483,8 @@ impl Panel for Ai {
             };
         return PanelResult::Unused(action);
     }
+
+    fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
 
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult {
         let Some(ai) = self.this.upgrade() else {

@@ -177,15 +177,6 @@ pub async fn git_add_all(git: &Git, worktree: &Path) -> Result<(), loga::Error> 
     return Ok(());
 }
 
-pub fn git_auth_config(token: &str) -> String {
-    use base64::Engine;
-
-    return format!(
-        "http.extraheader=AUTHORIZATION: basic {}",
-        base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{}", token))
-    );
-}
-
 pub async fn git_blob_read(git: &Git, repo: &Path, rev: &str, path: &str) -> Result<Vec<u8>, loga::Error> {
     let commit = git_rev(git, repo, rev).await?;
     return git_ok(git, repo, &["cat-file", "blob", &format!("{}:{}", commit, path)]).await;
@@ -226,22 +217,6 @@ pub async fn git_clone_bare(git: &Git, from: &Path, repo: &Path) -> Result<(), l
         parent,
         &["clone", "-q", "--bare", "--no-local", &from.to_string_lossy(), &repo.to_string_lossy()],
     ).await?;
-    return Ok(());
-}
-
-pub async fn git_clone_github(git: &Git, remote: &str, repo: &Path, token: Option<&str>) -> Result<(), loga::Error> {
-    let parent = repo.parent().unwrap();
-    let url = format!("https://github.com/{}.git", remote);
-    let mut args = vec![];
-    let auth = token.map(git_auth_config);
-    if let Some(auth) = &auth {
-        args.push("-c");
-        args.push(auth);
-    }
-    args.extend(["clone", "-q", "--bare", &url]);
-    let dest = repo.to_string_lossy().into_owned();
-    args.push(&dest);
-    git_ok(git, parent, &args).await?;
     return Ok(());
 }
 
@@ -370,19 +345,6 @@ pub async fn git_ok(git: &Git, dir: &Path, args: &[&str]) -> Result<Vec<u8>, log
         );
     }
     return Ok(ran.stdout);
-}
-
-pub async fn git_push(git: &Git, repo: &Path, branch: &str, token: Option<&str>) -> Result<(), loga::Error> {
-    let mut args = vec![];
-    let auth = token.map(git_auth_config);
-    if let Some(auth) = &auth {
-        args.push("-c");
-        args.push(auth);
-    }
-    let refspec = format!("refs/heads/{}:refs/heads/{}", branch, branch);
-    args.extend(["push", "-q", "origin", &refspec]);
-    git_ok(git, repo, &args).await?;
-    return Ok(());
 }
 
 pub async fn git_ref_read(

@@ -37,17 +37,17 @@ use {
     web_sys::KeyboardEvent,
 };
 
-fn read_embedded(id: &str) -> Result<String, String> {
-    let Some(e) = document().get_element_by_id(id) else {
-        return Err(format!("Page is missing embedded data element `{}`", id));
-    };
-    return Ok(e.text_content().unwrap_or_default());
-}
-
 #[wasm_bindgen]
 pub fn start_demo() {
     console_error_panic_hook::set_once();
     if let Err(e) = (|| -> Result<(), String> {
+        fn read_embedded(id: &str) -> Result<String, String> {
+            let Some(e) = document().get_element_by_id(id) else {
+                return Err(format!("Page is missing embedded data element `{}`", id));
+            };
+            return Ok(e.text_content().unwrap_or_default());
+        }
+
         let spec: SpecSyntax =
             serde_json::from_str(
                 &read_embedded("merman-syntax")?,

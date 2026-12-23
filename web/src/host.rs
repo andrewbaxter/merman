@@ -170,44 +170,6 @@ fn host_ai_open(host: &Rc<Host>, index: usize) {
     return;
 }
 
-fn host_animate(host: &Rc<Host>, now: f64) {
-    let progress = host_progress(host, now);
-    let mut shown = host.shown.borrow_mut();
-    for entry in shown.iter() {
-        _ =
-            entry
-                .element
-                .raw()
-                .dyn_into::<HtmlElement>()
-                .unwrap()
-                .style()
-                .set_property("left", &format!("{}px", (entry.from + (entry.to - entry.from) * progress).round()));
-    }
-    if progress < 1. {
-        *host.animation.borrow_mut() = Some(request_animation_frame({
-            let host: Weak<Host> = Rc::downgrade(host);
-            move |_| {
-                let Some(host) = host.upgrade() else {
-                    return;
-                };
-                host_animate(&host, js_sys::Date::now());
-            }
-        }));
-        return;
-    }
-    let mut i = 0;
-    while i < shown.len() {
-        if !shown[i].leaving {
-            shown[i].from = shown[i].to;
-            i += 1;
-            continue;
-        }
-        host.element.ref_splice(i, 1, vec![]);
-        shown.remove(i).panel.panel_detach();
-    }
-    return;
-}
-
 pub fn host_changed(host: &Rc<Host>, path: String) {
     host.changed.borrow_mut().push(path);
     host_schedule_reload(host);
@@ -244,138 +206,6 @@ pub fn host_code(
     }
 }
 
-fn host_connect(host: &Rc<Host>, workspace: &Rc<HostWorkspace>) {
-    let location = window().location();
-    let scheme = if location.protocol().unwrap() == "https:" {
-        "wss"
-    } else {
-        "ws"
-    };
-    let socket =
-        WebSocket::new(
-            &format!("{}://{}{}", scheme, location.host().unwrap(), workspace.client.client_url(WS_PATH)),
-        ).unwrap();
-    let open = EventListener::new(&socket, "open", {
-        let host: Weak<Host> = Rc::downgrade(host);
-        let workspace: Weak<HostWorkspace> = Rc::downgrade(workspace);
-        let socket = socket.clone();
-        move |_| {
-            let (Some(host), Some(workspace)) = (host.upgrade(), workspace.upgrade()) else {
-                return;
-            };
-            socket.send_with_str(&serde_json::to_string(&WsClient {
-                client: workspace.client.id.to_string(),
-                since: workspace.last_seq.get(),
-            }).unwrap()).unwrap();
-            let held = workspace.held.borrow().iter().cloned().collect::<Vec<_>>();
-            for path in held {
-                host_lock_acquire(&host, &workspace, path);
-            }
-        }
-    });
-    *workspace.ping.borrow_mut() = Some(Interval::new(15000, {
-        let socket = socket.clone();
-        move || {
-            if socket.ready_state() == WebSocket::OPEN {
-                _ = socket.send_with_str("ping");
-            }
-        }
-    }));
-    let message = EventListener::new(&socket, "message", {
-        let host: Weak<Host> = Rc::downgrade(host);
-        let workspace: Weak<HostWorkspace> = Rc::downgrade(workspace);
-        move |e| {
-            let (Some(host), Some(workspace)) = (host.upgrade(), workspace.upgrade()) else {
-                return;
-            };
-            let e: &MessageEvent = e.dyn_ref().unwrap();
-            let data = e.data().as_string().unwrap();
-            let event = match serde_json::from_str::<WsServer>(&data).unwrap() {
-                WsServer::Gap => {
-                    workspace.ai.ai_load();
-                    let paths =
-                        host
-                            .panels
-                            .borrow()
-                            .iter()
-                            .map(|p| p.panel_path())
-                            .filter(|p| host_workspace_contains(&workspace, p))
-                            .collect::<Vec<_>>();
-                    for path in &paths {
-                        if Lang::lang_path_relevant(path) {
-                            workspace.lang.lang_load(path.clone());
-                        }
-                    }
-                    host.changed.borrow_mut().extend(paths);
-                    host_schedule_reload(&host);
-                    return;
-                },
-                WsServer::Event { seq, event } => {
-                    if workspace.last_seq.get().is_some_and(|last| seq <= last) {
-                        return;
-                    }
-                    workspace.last_seq.set(Some(seq));
-                    event
-                },
-            };
-            match event {
-                Event::FileChanged { path } => host_changed(&host, path),
-                Event::Ai { message } => workspace.ai.ai_message(message),
-                Event::AiStatus { status } => workspace.ai.ai_status(status),
-                Event::LangServer { server, announce } => workspace.lang.lang_announce(&server, announce),
-                Event::LangServerStatus { server, running } => {
-                    workspace.lang.lang_status(&server, running);
-                    host_status_refresh(&host);
-                },
-                Event::Marks { marks } => {
-                    workspace.lang.lang_marks_set(marks);
-                    host_status_refresh(&host);
-                },
-                Event::Lock { path, holder, held } => {
-                    if *holder == *workspace.client.id {
-                        return;
-                    }
-                    {
-                        let mut locks = workspace.locks.borrow_mut();
-                        if held {
-                            locks.insert(path, holder);
-                        } else if locks.get(&path) == Some(&holder) {
-                            locks.remove(&path);
-                        }
-                    }
-                    host_editable_refresh(&host);
-                    host_locks_reconcile(&host);
-                    host_status_refresh(&host);
-                },
-            }
-        }
-    });
-    let close = EventListener::new(&socket, "close", {
-        let host: Weak<Host> = Rc::downgrade(host);
-        let workspace: Weak<HostWorkspace> = Rc::downgrade(workspace);
-        move |_| {
-            let Some(workspace_strong) = workspace.upgrade() else {
-                return;
-            };
-            *workspace_strong.reconnect.borrow_mut() = Some(Timeout::new(1000, {
-                let host = host.clone();
-                let workspace = workspace.clone();
-                move || {
-                    let (Some(host), Some(workspace)) = (host.upgrade(), workspace.upgrade()) else {
-                        return;
-                    };
-                    if !host.workspace.borrow().as_ref().is_some_and(|w| Rc::ptr_eq(w, &workspace)) {
-                        return;
-                    }
-                    host_connect(&host, &workspace);
-                }
-            }));
-        }
-    });
-    *workspace.socket.borrow_mut() = Some((socket, vec![open, message, close]));
-    return;
-}
-
 fn host_editable(host: &Host, path: &str) -> bool {
     return host
         .workspace
@@ -403,35 +233,6 @@ fn host_editor_choices(lang: &Lang, path: &str) -> Vec<EditorChoice> {
         }
     }
     return out;
-}
-
-fn host_editor_show(host: &Rc<Host>, index: usize, path: String, program: String, target: EditorTarget, child: bool) {
-    let Some(workspace) = host_workspace(host) else {
-        return;
-    };
-    host.editor_panels.borrow_mut().retain(|(_, _, panel)| host_index(host, panel).is_some());
-    let existing =
-        host
-            .editor_panels
-            .borrow()
-            .iter()
-            .find(|(p, g, _)| *p == path && *g == program)
-            .and_then(|(_, _, panel)| host_index(host, panel));
-    if let Some(existing) = existing {
-        host_focus(host, existing);
-        return;
-    }
-    let panel: Rc<dyn Panel> =
-        Rc::new(
-            EditorPanel::editor_new(host.keys.clone(), workspace.lang.clone(), path.clone(), program.clone(), target),
-        );
-    host.editor_panels.borrow_mut().push((path, program, panel.clone()));
-    if child {
-        host_open_child(host, index, panel);
-    } else {
-        host_replace(host, index, panel);
-    }
-    return;
 }
 
 fn host_editors_open(host: &Rc<Host>, index: usize) {
@@ -469,6 +270,55 @@ fn host_editors_open(host: &Rc<Host>, index: usize) {
             let host: Weak<Host> = Rc::downgrade(host);
             let path = path.clone();
             move |_, action, selected| {
+                fn host_replace(host: &Rc<Host>, index: usize, panel: Rc<dyn Panel>) {
+                    let count = host.panels.borrow().len();
+                    host_splice(host, index, count - index, vec![panel]);
+                    host_focus(host, index);
+                    return;
+                }
+
+                fn host_editor_show(
+                    host: &Rc<Host>,
+                    index: usize,
+                    path: String,
+                    program: String,
+                    target: EditorTarget,
+                    child: bool,
+                ) {
+                    let Some(workspace) = host_workspace(host) else {
+                        return;
+                    };
+                    host.editor_panels.borrow_mut().retain(|(_, _, panel)| host_index(host, panel).is_some());
+                    let existing =
+                        host
+                            .editor_panels
+                            .borrow()
+                            .iter()
+                            .find(|(p, g, _)| *p == path && *g == program)
+                            .and_then(|(_, _, panel)| host_index(host, panel));
+                    if let Some(existing) = existing {
+                        host_focus(host, existing);
+                        return;
+                    }
+                    let panel: Rc<dyn Panel> =
+                        Rc::new(
+                            EditorPanel::editor_new(
+                                host.keys.clone(),
+                                workspace.lang.clone(),
+                                path.clone(),
+                                program.clone(),
+                                target,
+                            ),
+                        );
+                    host.editor_panels.borrow_mut().push((path, program, panel.clone()));
+                    if child {
+                        host_open_child(host, index, panel);
+                    } else {
+                        host_replace(host, index, panel);
+                    }
+                    return;
+                }
+
                 if action != Action::Enter {
                     return PanelResult::Unused(action);
                 }
@@ -967,17 +817,6 @@ pub fn host_panel_host(host: &Rc<Host>) -> PanelHost {
     }));
 }
 
-fn host_progress(host: &Host, now: f64) -> f64 {
-    return ezing::quad_out(((now - host.animation_start.get()) / 250.).clamp(0., 1.));
-}
-
-fn host_replace(host: &Rc<Host>, index: usize, panel: Rc<dyn Panel>) {
-    let count = host.panels.borrow().len();
-    host_splice(host, index, count - index, vec![panel]);
-    host_focus(host, index);
-    return;
-}
-
 pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
     let action = match result {
         PanelResult::Ignored => return false,
@@ -1008,28 +847,28 @@ pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
             host_open_child(host, index, child);
             return true;
         },
-        PanelResult::Jump(path, location) => {
-            host_jump(host, path, location);
+        PanelResult::Jump(jump) => {
+            host_jump(host, jump.path, jump.location);
             return true;
         },
-        PanelResult::JumpRemote(server, source, select) => {
+        PanelResult::JumpRemote(jump) => {
             let Some(workspace) = host_workspace(host) else {
                 return true;
             };
             let request = spawn_rooted({
                 let host: Weak<Host> = Rc::downgrade(host);
-                let name = lang_source_key(&source).to_string();
+                let name = lang_source_key(&jump.source).to_string();
                 async move {
                     let response = workspace.client.client_send(ReqLangSourceRead {
-                        server: server,
-                        source: source,
+                        server: jump.server,
+                        source: jump.source,
                     }).await;
                     let Some(host) = host.upgrade() else {
                         return;
                     };
                     let panel: Rc<dyn Panel> = match response {
                         Ok(response) => match response.text {
-                            Some(text) => host_code(&host, name, &response.syntax, &text, select, None),
+                            Some(text) => host_code(&host, name, &response.syntax, &text, jump.location, None),
                             None => Rc::new(
                                 ErrorPanel::error_new(name, false, "The language server has no text for this source"),
                             ),
@@ -1483,6 +1322,51 @@ fn host_schedule_reload(host: &Rc<Host>) {
 }
 
 fn host_show(host: &Rc<Host>) {
+    fn host_progress(host: &Host, now: f64) -> f64 {
+        return ezing::quad_out(((now - host.animation_start.get()) / 250.).clamp(0., 1.));
+    }
+
+    fn host_animate(host: &Rc<Host>, now: f64) {
+        let progress = host_progress(host, now);
+        let mut shown = host.shown.borrow_mut();
+        for entry in shown.iter() {
+            _ =
+                entry
+                    .element
+                    .raw()
+                    .dyn_into::<HtmlElement>()
+                    .unwrap()
+                    .style()
+                    .set_property(
+                        "left",
+                        &format!("{}px", (entry.from + (entry.to - entry.from) * progress).round()),
+                    );
+        }
+        if progress < 1. {
+            *host.animation.borrow_mut() = Some(request_animation_frame({
+                let host: Weak<Host> = Rc::downgrade(host);
+                move |_| {
+                    let Some(host) = host.upgrade() else {
+                        return;
+                    };
+                    host_animate(&host, js_sys::Date::now());
+                }
+            }));
+            return;
+        }
+        let mut i = 0;
+        while i < shown.len() {
+            if !shown[i].leaving {
+                shown[i].from = shown[i].to;
+                i += 1;
+                continue;
+            }
+            host.element.ref_splice(i, 1, vec![]);
+            shown.remove(i).panel.panel_detach();
+        }
+        return;
+    }
+
     let panels = host.panels.borrow();
     let focus = host.focus.get();
     let width = host.element.raw().client_width() as f64;
@@ -1840,6 +1724,138 @@ pub fn host_workspace_new(
 }
 
 pub fn host_workspace_set(host: &Rc<Host>, workspace: Option<Rc<HostWorkspace>>) {
+    fn host_connect(host: &Rc<Host>, workspace: &Rc<HostWorkspace>) {
+        let location = window().location();
+        let scheme = if location.protocol().unwrap() == "https:" {
+            "wss"
+        } else {
+            "ws"
+        };
+        let socket =
+            WebSocket::new(
+                &format!("{}://{}{}", scheme, location.host().unwrap(), workspace.client.client_url(WS_PATH)),
+            ).unwrap();
+        let open = EventListener::new(&socket, "open", {
+            let host: Weak<Host> = Rc::downgrade(host);
+            let workspace: Weak<HostWorkspace> = Rc::downgrade(workspace);
+            let socket = socket.clone();
+            move |_| {
+                let (Some(host), Some(workspace)) = (host.upgrade(), workspace.upgrade()) else {
+                    return;
+                };
+                socket.send_with_str(&serde_json::to_string(&WsClient {
+                    client: workspace.client.id.to_string(),
+                    since: workspace.last_seq.get(),
+                }).unwrap()).unwrap();
+                let held = workspace.held.borrow().iter().cloned().collect::<Vec<_>>();
+                for path in held {
+                    host_lock_acquire(&host, &workspace, path);
+                }
+            }
+        });
+        *workspace.ping.borrow_mut() = Some(Interval::new(15000, {
+            let socket = socket.clone();
+            move || {
+                if socket.ready_state() == WebSocket::OPEN {
+                    _ = socket.send_with_str("ping");
+                }
+            }
+        }));
+        let message = EventListener::new(&socket, "message", {
+            let host: Weak<Host> = Rc::downgrade(host);
+            let workspace: Weak<HostWorkspace> = Rc::downgrade(workspace);
+            move |e| {
+                let (Some(host), Some(workspace)) = (host.upgrade(), workspace.upgrade()) else {
+                    return;
+                };
+                let e: &MessageEvent = e.dyn_ref().unwrap();
+                let data = e.data().as_string().unwrap();
+                let event = match serde_json::from_str::<WsServer>(&data).unwrap() {
+                    WsServer::Gap => {
+                        workspace.ai.ai_load();
+                        let paths =
+                            host
+                                .panels
+                                .borrow()
+                                .iter()
+                                .map(|p| p.panel_path())
+                                .filter(|p| host_workspace_contains(&workspace, p))
+                                .collect::<Vec<_>>();
+                        for path in &paths {
+                            if Lang::lang_path_relevant(path) {
+                                workspace.lang.lang_load(path.clone());
+                            }
+                        }
+                        host.changed.borrow_mut().extend(paths);
+                        host_schedule_reload(&host);
+                        return;
+                    },
+                    WsServer::Event(event) => {
+                        if workspace.last_seq.get().is_some_and(|last| event.seq <= last) {
+                            return;
+                        }
+                        workspace.last_seq.set(Some(event.seq));
+                        event.event
+                    },
+                };
+                match event {
+                    Event::FileChanged(changed) => host_changed(&host, changed.path),
+                    Event::Ai(ai) => workspace.ai.ai_message(ai.message),
+                    Event::AiStatus(status) => workspace.ai.ai_status(status.status),
+                    Event::LangServer(lang) => workspace.lang.lang_announce(&lang.server, lang.announce),
+                    Event::LangServerStatus(status) => {
+                        workspace.lang.lang_status(&status.server, status.running);
+                        host_status_refresh(&host);
+                    },
+                    Event::Marks(marks) => {
+                        workspace.lang.lang_marks_set(marks.marks);
+                        host_status_refresh(&host);
+                    },
+                    Event::Lock(lock) => {
+                        if *lock.holder == *workspace.client.id {
+                            return;
+                        }
+                        {
+                            let mut locks = workspace.locks.borrow_mut();
+                            if lock.held {
+                                locks.insert(lock.path, lock.holder);
+                            } else if locks.get(&lock.path) == Some(&lock.holder) {
+                                locks.remove(&lock.path);
+                            }
+                        }
+                        host_editable_refresh(&host);
+                        host_locks_reconcile(&host);
+                        host_status_refresh(&host);
+                    },
+                }
+            }
+        });
+        let close = EventListener::new(&socket, "close", {
+            let host: Weak<Host> = Rc::downgrade(host);
+            let workspace: Weak<HostWorkspace> = Rc::downgrade(workspace);
+            move |_| {
+                let Some(workspace_strong) = workspace.upgrade() else {
+                    return;
+                };
+                *workspace_strong.reconnect.borrow_mut() = Some(Timeout::new(1000, {
+                    let host = host.clone();
+                    let workspace = workspace.clone();
+                    move || {
+                        let (Some(host), Some(workspace)) = (host.upgrade(), workspace.upgrade()) else {
+                            return;
+                        };
+                        if !host.workspace.borrow().as_ref().is_some_and(|w| Rc::ptr_eq(w, &workspace)) {
+                            return;
+                        }
+                        host_connect(&host, &workspace);
+                    }
+                }));
+            }
+        });
+        *workspace.socket.borrow_mut() = Some((socket, vec![open, message, close]));
+        return;
+    }
+
     let same = match (&*host.workspace.borrow(), &workspace) {
         (Some(a), Some(b)) => Rc::ptr_eq(a, b),
         (None, None) => true,

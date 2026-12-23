@@ -2,20 +2,13 @@ use {
     crate::{
         Forge,
         auth::{
-            Callback,
-            LOGIN_COOKIE,
-            SESSION_COOKIE,
+            Auth,
             SESSION_MS,
-            Who,
-            auth_client,
-            auth_cookie,
-            auth_cookie_set,
             auth_random,
         },
         git::{
             git_blob_read,
             git_branches,
-            git_clone_github,
             git_commit_tree_merge,
             git_conflicts,
             git_diff,
@@ -28,32 +21,27 @@ use {
             git_merge_base,
             git_merge_ff,
             git_merge_in_progress,
-            git_push,
+            git_ok,
             git_rev,
             git_tree_dirty,
             git_tree_list,
             git_update_ref,
+            git_worktree_add,
+            git_worktree_configure,
             git_worktree_remove,
         },
         store::{
             dbm,
             now_ms,
-            store_folder_valid,
             store_name_valid,
         },
         threads::{
-            threads_branch,
             threads_build,
-            threads_checkpoint,
-            threads_close,
             threads_commit,
             threads_events,
             threads_get,
-            threads_rev,
-            threads_target,
-            threads_working,
+            threads_turn_messages,
             threads_workspace,
-            threads_worktree_add,
             threads_write,
         },
     },
@@ -73,6 +61,7 @@ use {
         header::{
             AUTHORIZATION,
             CONTENT_TYPE,
+            COOKIE,
             LOCATION,
             SET_COOKIE,
         },
@@ -108,6 +97,7 @@ use {
         FORGE_API_PATH,
         FORGE_WS_PATH,
         ForgeEvent,
+        ForgeEventChanged,
         GithubRepo,
         ProjectConfig,
         ProjectInfo,
@@ -135,6 +125,10 @@ use {
         RespThreadInfo,
         RespThreadList,
         RespThreadMerge,
+        RespThreadMergeBuildFailed,
+        RespThreadMergeConflicts,
+        RespThreadMergeMerged,
+        RespThreadMergeRaced,
         RespThreadRename,
         RespThreadUnhalt,
         RespTreeList,
@@ -168,12 +162,20 @@ use {
     },
     openidconnect::{
         AuthorizationCode,
+        ClientId,
+        ClientSecret,
         CsrfToken,
+        IssuerUrl,
         Nonce,
         PkceCodeChallenge,
+        RedirectUrl,
         Scope,
         TokenResponse,
-        core::CoreAuthenticationFlow,
+        core::{
+            CoreAuthenticationFlow,
+            CoreClient,
+            CoreProviderMetadata,
+        },
     },
     std::{
         collections::BTreeMap,
@@ -187,20 +189,73 @@ use {
     tokio::sync::broadcast,
 };
 
-#[derive(serde::Deserialize)]
-struct GithubRepoJson {
-    full_name: String,
-}
-
-fn handler_github_token(forge: &Forge) -> Result<Option<String>, loga::Error> {
-    return good_query_opt!(
-        dbm,
-        "select token from github";
-        &mut *forge.store.db.lock().unwrap()
-    ).map_err(|e| loga::err(e.to_string()));
-}
-
 pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> Response<Body> {
+    #[derive(PartialEq, Eq)]
+    enum Who {
+        Anonymous,
+        Operator,
+        Token(String),
+    }
+
+    const SESSION_COOKIE: &str = "forge_session";
+    const LOGIN_COOKIE: &str = "forge_login";
+
+    fn auth_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+        for header in headers.get_all(COOKIE) {
+            let Ok(text) = header.to_str() else {
+                continue;
+            };
+            for pair in text.split(';') {
+                if let Some((key, value)) = pair.trim().split_once('=') {
+                    if key == name {
+                        return Some(value);
+                    }
+                }
+            }
+        }
+        return None;
+    }
+
+    fn auth_cookie_set(auth: &Auth, name: &str, value: &str, max_age_s: i64) -> String {
+        return format!("{}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}", name, value, max_age_s, if auth.secure {
+            "; Secure"
+        } else {
+            ""
+        });
+    }
+
+    async fn auth_client(
+        auth: &Auth,
+    ) -> Result<
+        CoreClient<
+            openidconnect::EndpointSet,
+            openidconnect::EndpointNotSet,
+            openidconnect::EndpointNotSet,
+            openidconnect::EndpointNotSet,
+            openidconnect::EndpointMaybeSet,
+            openidconnect::EndpointMaybeSet,
+        >,
+        loga::Error,
+    > {
+        let mut provider = auth.provider.lock().await;
+        if provider.is_none() {
+            let issuer = IssuerUrl::new(auth.issuer.clone()).context("The oidc issuer isn't a url")?;
+            *provider =
+                Some(
+                    CoreProviderMetadata::discover_async(issuer, &auth.http)
+                        .await
+                        .map_err(|e| loga::err_with("Error discovering the oidc provider", ea!(err = e)))?,
+                );
+        }
+        return Ok(
+            CoreClient::from_provider_metadata(
+                provider.clone().unwrap(),
+                ClientId::new(auth.client_id.clone()),
+                Some(ClientSecret::new(auth.client_secret.clone())),
+            ).set_redirect_uri(RedirectUrl::new(auth.redirect.clone()).context("The oidc redirect isn't a url")?),
+        );
+    }
+
     let who = {
         let forge: &Forge = forge;
         let headers: &HeaderMap = req.headers();
@@ -257,7 +312,10 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             }
                         },
                         Err(broadcast::error::RecvError::Lagged(_)) => {
-                            let all = merman_api::ForgeEvent::Changed { path: "forge:".to_string() };
+                            let all =
+                                merman_api::ForgeEvent::Changed(
+                                    merman_api::ForgeEventChanged { path: "forge:".to_string() }
+                                );
                             if ws.send(Message::text(serde_json::to_string(&all).unwrap())).await.is_err() {
                                 return;
                             }
@@ -275,6 +333,14 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
         return response.map(|body| body.map_err(|e| match e { }).boxed());
     }
     if path == FORGE_API_PATH {
+        fn handler_json(body: Vec<u8>) -> Response<Body> {
+            return Response::builder()
+                .status(200)
+                .header(CONTENT_TYPE, "application/json")
+                .body(body_full(body))
+                .unwrap();
+        }
+
         let body = match req.into_body().collect().await {
             Ok(b) => b.to_bytes(),
             Err(e) => return response_400(format!("Error reading request body: {}", e)),
@@ -284,6 +350,135 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
             let who: &Who = &who;
             let body: &[u8] = &body;
             let inlined: Result<ServerResp, loga::Error> = async {
+                fn threads_branch(id: &str) -> String {
+                    return format!("merman/{}", id);
+                }
+
+                fn git_auth_config(token: &str) -> String {
+                    use base64::Engine;
+
+                    return format!(
+                        "http.extraheader=AUTHORIZATION: basic {}",
+                        base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{}", token))
+                    );
+                }
+
+                fn handler_github_token(forge: &Forge) -> Result<Option<String>, loga::Error> {
+                    return good_query_opt!(
+                        dbm,
+                        "select token from github";
+                        &mut *forge.store.db.lock().unwrap()
+                    ).map_err(|e| loga::err(e.to_string()));
+                }
+
+                fn store_folder_valid(folder: &str) -> bool {
+                    return folder.is_empty() || folder.split('/').all(store_name_valid);
+                }
+
+                async fn threads_close(forge: &Forge, thread: &mut Thread) -> Result<Option<u64>, loga::Error> {
+                    let ai_turn = forge.ai_turns.lock().unwrap().remove(&thread.id);
+                    let (kind, messages) = match ai_turn {
+                        Some(ai_turn) => (TurnKind::Ai, threads_turn_messages(&ai_turn.log, ai_turn.skip)?),
+                        None => (TurnKind::Manual, vec![]),
+                    };
+                    return threads_commit(forge, thread, kind, messages, None).await;
+                }
+
+                fn threads_target(forge: &Forge, thread: &Thread) -> Option<String> {
+                    let threads = forge.threads.lock().unwrap();
+                    let mut parent = thread.parent.as_ref().map(|p| p.thread.clone());
+                    while let Some(id) = parent {
+                        let Some(index) = threads.get(&id) else {
+                            return None;
+                        };
+                        if index.thread.state == ThreadState::Open {
+                            return Some(id);
+                        }
+                        parent = index.thread.parent.as_ref().map(|p| p.thread.clone());
+                    }
+                    return None;
+                }
+
+                async fn threads_working(forge: &Forge, id: &str) -> Option<String> {
+                    if forge.building.lock().unwrap().contains(id) {
+                        return Some("build".to_string());
+                    }
+                    let workspace = forge.workspaces.lock().await.get(id).cloned();
+                    if let Some(workspace) = workspace {
+                        if workspace.ai.state.lock().await.status == AiStatus::Thinking {
+                            return Some("ai".to_string());
+                        }
+                    }
+                    return None;
+                }
+
+                async fn threads_worktree_add(
+                    forge: &Forge,
+                    id: &str,
+                    project: &str,
+                    commit: Option<&str>,
+                ) -> Result<(), loga::Error> {
+                    let worktree = forge.store.store_thread(id).join(project);
+                    git_worktree_add(
+                        &forge.git,
+                        &forge.store.store_repo(project),
+                        &threads_branch(id),
+                        commit,
+                        &worktree,
+                    ).await?;
+                    git_worktree_configure(&forge.git, &forge.store.dir, &worktree).await?;
+                    return Ok(());
+                }
+
+                fn threads_rev(forge: &Forge, project: &str, rev: &str) -> Result<String, loga::Error> {
+                    let Some(rest) = rev.strip_prefix("thread:") else {
+                        return Ok(rev.to_string());
+                    };
+                    let (id, turn) = rest.split_once(':').context_with("Not a thread turn", ea!(rev = rev))?;
+                    let turn = turn.parse::<usize>().ok().context_with("Not a thread turn", ea!(rev = rev))?;
+                    let thread = threads_get(forge, id)?;
+                    let Some(base) = thread.projects.get(project) else {
+                        return Err(
+                            loga::err_with(
+                                "The thread doesn't include the project",
+                                ea!(thread = id, project = project),
+                            ),
+                        );
+                    };
+                    if turn == 0 {
+                        return Ok(base.base_commit.clone());
+                    }
+                    let Some(turn) = thread.turns.get(turn - 1) else {
+                        return Err(loga::err_with("There's no such turn", ea!(thread = id, turn = turn)));
+                    };
+                    return Ok(turn.commits.get(project).unwrap_or(&base.base_commit).clone());
+                }
+
+                async fn handler_marks_reload(forge: &Forge) -> Result<(), loga::Error> {
+                    let workspaces = forge.workspaces.lock().await.values().cloned().collect::<Vec<_>>();
+                    for workspace in workspaces {
+                        workspace.workspace_marks_reload()?;
+                    }
+                    return Ok(());
+                }
+
+                fn handler_path_valid(path: &str) -> bool {
+                    return path.is_empty() ||
+                        path.split('/').all(|c| !c.is_empty() && c != "." && c != ".." && !c.contains('\0'));
+                }
+
+                fn handler_visible(forge: &Forge, who: &Who, project: &str) -> Result<(), loga::Error> {
+                    let row = good_query_opt!(
+                        dbm,
+                        "select public from project where name = ${string = project}";
+                        &mut *forge.store.db.lock().unwrap()
+                    ).map_err(|e| loga::err(e.to_string()))?;
+                    match row {
+                        Some(public) if public != 0 || *who == Who::Operator => return Ok(()),
+                        _ => return Err(loga::err_with("There's no such project", ea!(project = project))),
+                    }
+                }
+
                 let req =
                     serde_json::from_slice::<Req>(
                         body,
@@ -463,7 +658,11 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         _ =
                             forge
                                 .events
-                                .send(merman_api::ForgeEvent::Changed { path: "forge:/projects".to_string() });
+                                .send(
+                                    merman_api::ForgeEvent::Changed(
+                                        merman_api::ForgeEventChanged { path: "forge:/projects".to_string() },
+                                    ),
+                                );
                         return Ok(respond(RespProjectCreate {}));
                     },
                     ServerReq::FolderCreate(respond, req) => {
@@ -488,7 +687,11 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         _ =
                             forge
                                 .events
-                                .send(merman_api::ForgeEvent::Changed { path: "forge:/projects".to_string() });
+                                .send(
+                                    merman_api::ForgeEvent::Changed(
+                                        merman_api::ForgeEventChanged { path: "forge:/projects".to_string() },
+                                    ),
+                                );
                         return Ok(respond(RespFolderCreate {}));
                     },
                     ServerReq::ProjectVisibility(respond, req) => {
@@ -501,7 +704,11 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         _ =
                             forge
                                 .events
-                                .send(merman_api::ForgeEvent::Changed { path: "forge:/projects".to_string() });
+                                .send(
+                                    merman_api::ForgeEvent::Changed(
+                                        merman_api::ForgeEventChanged { path: "forge:/projects".to_string() },
+                                    ),
+                                );
                         return Ok(respond(RespProjectVisibility {}));
                     },
                     ServerReq::ProjectHidden(respond, req) => {
@@ -512,7 +719,14 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             &mut *forge.store.db.lock().unwrap()
                         ).map_err(|e| loga::err(e.to_string()))?;
                         for path in ["forge:/projects", "forge:/configuration/projects"] {
-                            _ = forge.events.send(merman_api::ForgeEvent::Changed { path: path.to_string() });
+                            _ =
+                                forge
+                                    .events
+                                    .send(
+                                        merman_api::ForgeEvent::Changed(
+                                            merman_api::ForgeEventChanged { path: path.to_string() },
+                                        ),
+                                    );
                         }
                         return Ok(respond(RespProjectHidden {}));
                     },
@@ -549,12 +763,15 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             ),
                         }
                         let token = handler_github_token(forge)?;
-                        git_push(
-                            &forge.git,
-                            &forge.store.store_repo(&req.project),
-                            &req.branch,
-                            token.as_deref(),
-                        ).await?;
+                        let mut args = vec![];
+                        let auth = token.as_deref().map(git_auth_config);
+                        if let Some(auth) = &auth {
+                            args.push("-c");
+                            args.push(auth);
+                        }
+                        let refspec = format!("refs/heads/{}:refs/heads/{}", req.branch, req.branch);
+                        args.extend(["push", "-q", "origin", &refspec]);
+                        git_ok(&forge.git, &forge.store.store_repo(&req.project), &args).await?;
                         return Ok(respond(RespProjectPush {}));
                     },
                     ServerReq::EditorList(respond, _) => {
@@ -588,9 +805,11 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             forge
                                 .events
                                 .send(
-                                    merman_api::ForgeEvent::Changed {
-                                        path: "forge:/configuration/editors".to_string(),
-                                    },
+                                    merman_api::ForgeEvent::Changed(
+                                        merman_api::ForgeEventChanged {
+                                            path: "forge:/configuration/editors".to_string(),
+                                        },
+                                    ),
                                 );
                         return Ok(respond(RespEditorSet {}));
                     },
@@ -602,9 +821,11 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             forge
                                 .events
                                 .send(
-                                    merman_api::ForgeEvent::Changed {
-                                        path: "forge:/configuration/editors".to_string(),
-                                    },
+                                    merman_api::ForgeEvent::Changed(
+                                        merman_api::ForgeEventChanged {
+                                            path: "forge:/configuration/editors".to_string(),
+                                        },
+                                    ),
                                 );
                         return Ok(respond(RespEditorRemove {}));
                     },
@@ -624,6 +845,11 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                     .collect::<std::collections::BTreeSet<_>>();
                             let mut page = 1;
                             loop {
+                                #[derive(serde::Deserialize)]
+                                struct GithubRepoJson {
+                                    full_name: String,
+                                }
+
                                 let response =
                                     forge
                                         .http
@@ -693,9 +919,11 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             forge
                                 .events
                                 .send(
-                                    merman_api::ForgeEvent::Changed {
-                                        path: "forge:/configuration/github".to_string(),
-                                    },
+                                    merman_api::ForgeEvent::Changed(
+                                        merman_api::ForgeEventChanged {
+                                            path: "forge:/configuration/github".to_string(),
+                                        },
+                                    ),
                                 );
                         return Ok(respond(RespGithubTokenSet {}));
                     },
@@ -719,14 +947,32 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             return Err(loga::err_with("A project with this name already exists", ea!(name = name)));
                         }
                         let token = handler_github_token(forge)?;
-                        git_clone_github(&forge.git, repo, &forge.store.store_repo(name), token.as_deref()).await?;
+                        let repo_path = forge.store.store_repo(name);
+                        let url = format!("https://github.com/{}.git", repo);
+                        let mut args = vec![];
+                        let auth = token.as_deref().map(git_auth_config);
+                        if let Some(auth) = &auth {
+                            args.push("-c");
+                            args.push(auth);
+                        }
+                        args.extend(["clone", "-q", "--bare", &url]);
+                        let dest = repo_path.to_string_lossy().into_owned();
+                        args.push(&dest);
+                        git_ok(&forge.git, repo_path.parent().unwrap(), &args).await?;
                         good_query!(
                             dbm,
                             "insert into project (name, folder, public, created_ms, hidden, remote) values (${string = name}, '', 0, ${i64 = now_ms()}, 0, ${string = repo})";
                             &mut *forge.store.db.lock().unwrap()
                         ).map_err(|e| loga::err(e.to_string()))?;
                         for path in ["forge:/projects", "forge:/configuration/github"] {
-                            _ = forge.events.send(merman_api::ForgeEvent::Changed { path: path.to_string() });
+                            _ =
+                                forge
+                                    .events
+                                    .send(
+                                        merman_api::ForgeEvent::Changed(
+                                            merman_api::ForgeEventChanged { path: path.to_string() },
+                                        ),
+                                    );
                         }
                         return Ok(respond(RespGithubImport { name: name.to_string() }));
                     },
@@ -803,39 +1049,44 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         let _lock = forge.threads_lock.lock().await;
                         let mut projects = BTreeMap::new();
                         let (parent, ai_fork) = match req.base {
-                            ThreadBase::Main { branch, project } => {
+                            ThreadBase::Main(main) => {
                                 let row = good_query_opt!(
                                     dbm,
-                                    "select rowid from project where name = ${string = &project}";
+                                    "select rowid from project where name = ${string = &main.project}";
                                     &mut *forge.store.db.lock().unwrap()
                                 ).map_err(|e| loga::err(e.to_string()))?;
                                 if row.is_none() {
-                                    return Err(loga::err_with("There's no such project", ea!(project = project)));
+                                    return Err(
+                                        loga::err_with("There's no such project", ea!(project = main.project)),
+                                    );
                                 }
                                 let commit =
-                                    git_rev(&forge.git, &forge.store.store_repo(&project), &branch)
+                                    git_rev(&forge.git, &forge.store.store_repo(&main.project), &main.branch)
                                         .await
                                         .context_with(
                                             "There's no such branch",
-                                            ea!(project = project, branch = branch),
+                                            ea!(project = main.project, branch = main.branch),
                                         )?;
-                                projects.insert(project, ThreadProject {
+                                projects.insert(main.project, ThreadProject {
                                     added_turn: 1,
-                                    base_branch: branch,
+                                    base_branch: main.branch,
                                     base_commit: commit,
                                 });
                                 (None, None)
                             },
-                            ThreadBase::Turn { thread, turn } => {
-                                let parent = threads_get(forge, &thread)?;
-                                if turn == 0 || turn as usize > parent.turns.len() {
+                            ThreadBase::Turn(base) => {
+                                let parent = threads_get(forge, &base.thread)?;
+                                if base.turn == 0 || base.turn as usize > parent.turns.len() {
                                     return Err(
-                                        loga::err_with("There's no such turn", ea!(thread = thread, turn = turn)),
+                                        loga::err_with(
+                                            "There's no such turn",
+                                            ea!(thread = base.thread, turn = base.turn),
+                                        ),
                                     );
                                 }
-                                let at = &parent.turns[turn as usize - 1];
+                                let at = &parent.turns[base.turn as usize - 1];
                                 for (name, project) in &parent.projects {
-                                    if project.added_turn > turn {
+                                    if project.added_turn > base.turn {
                                         continue;
                                     }
                                     projects.insert(name.clone(), ThreadProject {
@@ -845,8 +1096,8 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                     });
                                 }
                                 (Some(ThreadParent {
-                                    thread: thread,
-                                    turn: turn,
+                                    thread: base.thread,
+                                    turn: base.turn,
                                 }), parent.ai_session.clone())
                             },
                         };
@@ -964,9 +1215,28 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                     ServerReq::ThreadCheckpoint(respond, req) => {
                         operator()?;
                         let _lock = forge.threads_lock.lock().await;
+                        let mut thread = threads_get(forge, &req.id)?;
+                        let workspace = forge.workspaces.lock().await.get(req.id.as_str()).cloned();
+                        if let Some(workspace) = &workspace {
+                            if workspace.ai.state.lock().await.status == AiStatus::Thinking {
+                                return Err(loga::err("Claude is working; wait for it or cancel it first"));
+                            }
+                        }
+                        let note = req.note.trim();
+                        let messages = if note.is_empty() {
+                            vec![]
+                        } else {
+                            vec![AiMessage {
+                                role: AiRole::User,
+                                text: note.to_string(),
+                                time: now_ms() as u64,
+                            }]
+                        };
                         return Ok(
                             respond(
-                                RespThreadCheckpoint { turn: threads_checkpoint(forge, &req.id, &req.note).await? },
+                                RespThreadCheckpoint {
+                                    turn: threads_commit(forge, &mut thread, TurnKind::Manual, messages, None).await?,
+                                },
                             ),
                         );
                     },
@@ -1017,10 +1287,10 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                 let message =
                                     format!("Merge {} into {}\n\nMerman-Thread: {}\n", target_name, name, req.id);
                                 if !git_merge(&forge.git, &dir.join(name), &target_commit, &message).await? {
-                                    return Ok(respond(RespThreadMerge::Conflicts {
+                                    return Ok(respond(RespThreadMerge::Conflicts(RespThreadMergeConflicts {
                                         files: git_conflicts(&forge.git, &dir.join(name)).await?,
                                         project: name.clone(),
-                                    }));
+                                    })));
                                 }
                                 updated.push(name.clone());
                             }
@@ -1030,7 +1300,11 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             if let Some(build) = thread.turns.last().and_then(|t| t.build.as_ref()) {
                                 if !build.passed {
                                     return Ok(
-                                        respond(RespThreadMerge::BuildFailed { errors: build.errors.clone() }),
+                                        respond(
+                                            RespThreadMerge::BuildFailed(
+                                                RespThreadMergeBuildFailed { errors: build.errors.clone() },
+                                            ),
+                                        ),
                                     );
                                 }
                             }
@@ -1050,7 +1324,9 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         let errors = build.errors.clone();
                         threads_commit(forge, &mut thread, TurnKind::Merge, messages, Some(build)).await?;
                         if !passed {
-                            return Ok(respond(RespThreadMerge::BuildFailed { errors: errors }));
+                            return Ok(
+                                respond(RespThreadMerge::BuildFailed(RespThreadMergeBuildFailed { errors: errors })),
+                            );
                         }
                         let message = format!("{}\n\nMerman-Thread: {}\n", thread.title, thread.id);
                         let mut merged = vec![];
@@ -1126,10 +1402,10 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                     )
                                         .await
                                         .is_err() {
-                                        return Ok(respond(RespThreadMerge::Raced {
+                                        return Ok(respond(RespThreadMerge::Raced(RespThreadMergeRaced {
                                             merged: merged,
                                             project: name.clone(),
-                                        }));
+                                        })));
                                     }
                                     merged.push(ThreadMerged {
                                         commit: merge,
@@ -1154,11 +1430,16 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         if let Err(e) = std::fs::remove_dir_all(&dir) {
                             forge.log.log_err(loga::WARN, loga::err_with(e.to_string(), ea!(path = dir.display())));
                         }
-                        _ = forge.events.send(ForgeEvent::Changed { path: "forge:/projects".to_string() });
-                        return Ok(respond(RespThreadMerge::Merged {
+                        _ =
+                            forge
+                                .events
+                                .send(
+                                    ForgeEvent::Changed(ForgeEventChanged { path: "forge:/projects".to_string() }),
+                                );
+                        return Ok(respond(RespThreadMerge::Merged(RespThreadMergeMerged {
                             merged: merged,
                             target: target,
-                        }));
+                        })));
                     },
                     ServerReq::ThreadHalt(respond, req) => {
                         operator()?;
@@ -1405,6 +1686,11 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
             Err(e) => return response_400(e.to_string()),
         },
         (&Method::GET, "/oidc/callback") => {
+            enum Callback {
+                LoggedIn(Response<Body>),
+                Refused,
+            }
+
             let query = req.uri().query().unwrap_or_default().to_string();
             match {
                 let forge: &Forge = forge;
@@ -1506,37 +1792,4 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
         _ => { },
     }
     return static_response(&path).unwrap_or_else(response_404);
-}
-
-fn handler_json(body: Vec<u8>) -> Response<Body> {
-    return Response::builder()
-        .status(200)
-        .header(CONTENT_TYPE, "application/json")
-        .body(body_full(body))
-        .unwrap();
-}
-
-async fn handler_marks_reload(forge: &Forge) -> Result<(), loga::Error> {
-    let workspaces = forge.workspaces.lock().await.values().cloned().collect::<Vec<_>>();
-    for workspace in workspaces {
-        workspace.workspace_marks_reload()?;
-    }
-    return Ok(());
-}
-
-fn handler_path_valid(path: &str) -> bool {
-    return path.is_empty() ||
-        path.split('/').all(|c| !c.is_empty() && c != "." && c != ".." && !c.contains('\0'));
-}
-
-fn handler_visible(forge: &Forge, who: &Who, project: &str) -> Result<(), loga::Error> {
-    let row = good_query_opt!(
-        dbm,
-        "select public from project where name = ${string = project}";
-        &mut *forge.store.db.lock().unwrap()
-    ).map_err(|e| loga::err(e.to_string()))?;
-    match row {
-        Some(public) if public != 0 || *who == Who::Operator => return Ok(()),
-        _ => return Err(loga::err_with("There's no such project", ea!(project = project))),
-    }
 }

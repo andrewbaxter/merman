@@ -1,4 +1,5 @@
 use {
+    base64::Engine,
     crate::{
         lang::Lang,
         panels::{
@@ -8,11 +9,8 @@ use {
             panel_key_stroke,
         },
     },
-    base64::Engine,
     merman_api::{
         EXPORT_PATH,
-        ReqLangExportOpen,
-        ReqLangExportRead,
         ReqDocEdit,
         ReqDocOpen,
         ReqDocStep,
@@ -21,6 +19,8 @@ use {
         ReqFileRead,
         ReqFileWrite,
         ReqFlush,
+        ReqLangExportOpen,
+        ReqLangExportRead,
         ReqLangFlush,
     },
     merman_core::{
@@ -61,82 +61,10 @@ use {
     },
 };
 
-pub struct EditorPanel(Rc<State>);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum EditorTarget {
-    Export,
-    File,
-    Module,
-}
-
-struct State {
-    closures: RefCell<Vec<Box<dyn Any>>>,
-    doc: RefCell<Option<Doc>>,
-    element: El,
-    instance: RefCell<Option<Instance>>,
-    keys: Keymap,
-    lang: Rc<Lang>,
-    loaded: Cell<Option<(i64, i64)>>,
-    path: String,
-    pending: RefCell<Vec<KeyStroke>>,
-    program: String,
-    root: El,
-    status: El,
-    target: EditorTarget,
-}
-
-struct Instance {
-    exports: js_sys::Object,
-    memory: js_sys::WebAssembly::Memory,
-}
-
 struct Doc {
     editor: String,
     path: String,
     revision: u64,
-}
-
-impl EditorPanel {
-    pub fn editor_new(
-        keys: Keymap,
-        lang: Rc<Lang>,
-        path: String,
-        program: String,
-        target: EditorTarget,
-    ) -> EditorPanel {
-        let root = el("div").classes(&["merman_editor_root"]);
-        let status = el("div").classes(&["merman_editor_status"]).text("Loading");
-        let element = el("div").classes(&["merman_editor"]).push(root.clone()).push(status.clone());
-        let state = Rc::new(State {
-            closures: RefCell::new(vec![]),
-            doc: RefCell::new(None),
-            element: element,
-            instance: RefCell::new(None),
-            keys: keys,
-            lang: lang,
-            loaded: Cell::new(None),
-            path: path,
-            pending: RefCell::new(vec![]),
-            program: program,
-            root: root,
-            status: status,
-            target: target,
-        });
-        editor_refresh(&state);
-        return EditorPanel(state);
-    }
-}
-
-impl Drop for State {
-    fn drop(&mut self) {
-        editor_stop(self);
-    }
-}
-
-fn editor_status(state: &State, text: &str) {
-    state.status.ref_text(text);
-    return;
 }
 
 fn editor_call(state: &State, name: &str, args: &[JsValue]) -> Option<JsValue> {
@@ -167,49 +95,6 @@ fn editor_call(state: &State, name: &str, args: &[JsValue]) -> Option<JsValue> {
             return None;
         },
     }
-}
-
-fn editor_stop(state: &State) {
-    if state.instance.borrow().is_some() {
-        editor_call(state, "stop", &[]);
-    }
-    *state.instance.borrow_mut() = None;
-    *state.doc.borrow_mut() = None;
-    state.closures.borrow_mut().clear();
-    state.root.ref_clear();
-    return;
-}
-
-/// A view of the editor's memory at `ptr` for `len` bytes; a region outside the
-/// memory (the editor's bug) is reported and none.
-fn editor_memory_view(state: &State, instance: &Instance, ptr: i32, len: i32) -> Option<js_sys::Uint8Array> {
-    let buffer: js_sys::ArrayBuffer = instance.memory.buffer().unchecked_into();
-    if ptr < 0 || len < 0 || (ptr as u64) + (len as u64) > buffer.byte_length() as u64 {
-        editor_status(state, &format!("The editor passed a memory region outside its memory ({}, {})", ptr, len));
-        return None;
-    }
-    return Some(js_sys::Uint8Array::new_with_byte_offset_and_length(&buffer, ptr as u32, len as u32));
-}
-
-fn editor_memory_read(state: &State, ptr: i32, len: i32) -> Option<Vec<u8>> {
-    let instance = state.instance.borrow();
-    let instance = instance.as_ref()?;
-    return Some(editor_memory_view(state, instance, ptr, len)?.to_vec());
-}
-
-/// The path of the file `name` beside the editor's module; a name reaching outside
-/// the module's directory (a path separator, `.`, `..`) is reported and none.
-fn editor_target_file(state: &State, name: &str) -> Option<String> {
-    if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
-        editor_status(state, &format!("The editor named a file outside its working directory: {}", name));
-        return None;
-    }
-    let parent = state.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-    return Some(format!("{}/{}", parent, name));
-}
-
-fn editor_string(state: &State, ptr: i32, len: i32) -> Option<String> {
-    return Some(String::from_utf8_lossy(&editor_memory_read(state, ptr, len)?).into_owned());
 }
 
 fn editor_deliver(state: &State, bytes: &[u8]) -> Option<i32> {
@@ -299,29 +184,61 @@ fn editor_flush(state: &Rc<State>, path: String) {
     return;
 }
 
-fn editor_fs_done(state: &State, req: i32, result: Result<Vec<u8>, String>) {
-    let (status, ptr, len) = match result {
-        Ok(bytes) if bytes.is_empty() => (0, 0, 0),
-        Ok(bytes) => match editor_deliver(state, &bytes) {
-            Some(ptr) => (0, ptr, bytes.len() as i32),
-            None => return,
-        },
-        Err(_) => (1, 0, 0),
-    };
-    editor_call(
-        state,
-        "on_fs",
-        &[
-            JsValue::from_f64(req as f64),
-            JsValue::from_f64(status as f64),
-            JsValue::from_f64(ptr as f64),
-            JsValue::from_f64(len as f64),
-        ],
-    );
-    return;
+fn editor_memory_read(state: &State, ptr: i32, len: i32) -> Option<Vec<u8>> {
+    let instance = state.instance.borrow();
+    let instance = instance.as_ref()?;
+    return Some(editor_memory_view(state, instance, ptr, len)?.to_vec());
+}
+
+/// A view of the editor's memory at `ptr` for `len` bytes; a region outside the
+/// memory (the editor's bug) is reported and none.
+fn editor_memory_view(state: &State, instance: &Instance, ptr: i32, len: i32) -> Option<js_sys::Uint8Array> {
+    let buffer: js_sys::ArrayBuffer = instance.memory.buffer().unchecked_into();
+    if ptr < 0 || len < 0 || (ptr as u64) + (len as u64) > buffer.byte_length() as u64 {
+        editor_status(state, &format!("The editor passed a memory region outside its memory ({}, {})", ptr, len));
+        return None;
+    }
+    return Some(js_sys::Uint8Array::new_with_byte_offset_and_length(&buffer, ptr as u32, len as u32));
 }
 
 fn editor_refresh(state: &Rc<State>) {
+    /// The path of the file `name` beside the editor's module; a name reaching outside
+    /// the module's directory (a path separator, `.`, `..`) is reported and none.
+    fn editor_target_file(state: &State, name: &str) -> Option<String> {
+        if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+            editor_status(state, &format!("The editor named a file outside its working directory: {}", name));
+            return None;
+        }
+        let parent = state.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+        return Some(format!("{}/{}", parent, name));
+    }
+
+    fn editor_string(state: &State, ptr: i32, len: i32) -> Option<String> {
+        return Some(String::from_utf8_lossy(&editor_memory_read(state, ptr, len)?).into_owned());
+    }
+
+    fn editor_fs_done(state: &State, req: i32, result: Result<Vec<u8>, String>) {
+        let (status, ptr, len) = match result {
+            Ok(bytes) if bytes.is_empty() => (0, 0, 0),
+            Ok(bytes) => match editor_deliver(state, &bytes) {
+                Some(ptr) => (0, ptr, bytes.len() as i32),
+                None => return,
+            },
+            Err(_) => (1, 0, 0),
+        };
+        editor_call(
+            state,
+            "on_fs",
+            &[
+                JsValue::from_f64(req as f64),
+                JsValue::from_f64(status as f64),
+                JsValue::from_f64(ptr as f64),
+                JsValue::from_f64(len as f64),
+            ],
+        );
+        return;
+    }
+
     let Some(program) = state.lang.lang_export(&state.program) else {
         if state.loaded.get().is_none() {
             editor_status(state, "Waiting for the editor's build");
@@ -669,6 +586,55 @@ fn editor_refresh(state: &Rc<State>) {
     return;
 }
 
+fn editor_status(state: &State, text: &str) {
+    state.status.ref_text(text);
+    return;
+}
+
+fn editor_stop(state: &State) {
+    if state.instance.borrow().is_some() {
+        editor_call(state, "stop", &[]);
+    }
+    *state.instance.borrow_mut() = None;
+    *state.doc.borrow_mut() = None;
+    state.closures.borrow_mut().clear();
+    state.root.ref_clear();
+    return;
+}
+
+pub struct EditorPanel(Rc<State>);
+
+impl EditorPanel {
+    pub fn editor_new(
+        keys: Keymap,
+        lang: Rc<Lang>,
+        path: String,
+        program: String,
+        target: EditorTarget,
+    ) -> EditorPanel {
+        let root = el("div").classes(&["merman_editor_root"]);
+        let status = el("div").classes(&["merman_editor_status"]).text("Loading");
+        let element = el("div").classes(&["merman_editor"]).push(root.clone()).push(status.clone());
+        let state = Rc::new(State {
+            closures: RefCell::new(vec![]),
+            doc: RefCell::new(None),
+            element: element,
+            instance: RefCell::new(None),
+            keys: keys,
+            lang: lang,
+            loaded: Cell::new(None),
+            path: path,
+            pending: RefCell::new(vec![]),
+            program: program,
+            root: root,
+            status: status,
+            target: target,
+        });
+        editor_refresh(&state);
+        return EditorPanel(state);
+    }
+}
+
 impl Panel for EditorPanel {
     fn panel_attach(&self) -> El {
         return el("div").classes(&["merman_panel", "merman_panel_editor"]).push(self.0.element.clone());
@@ -832,5 +798,39 @@ impl Panel for EditorPanel {
 
     fn panel_size(&self) -> f64 {
         return 30.;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EditorTarget {
+    Export,
+    File,
+    Module,
+}
+
+struct Instance {
+    exports: js_sys::Object,
+    memory: js_sys::WebAssembly::Memory,
+}
+
+struct State {
+    closures: RefCell<Vec<Box<dyn Any>>>,
+    doc: RefCell<Option<Doc>>,
+    element: El,
+    instance: RefCell<Option<Instance>>,
+    keys: Keymap,
+    lang: Rc<Lang>,
+    loaded: Cell<Option<(i64, i64)>>,
+    path: String,
+    pending: RefCell<Vec<KeyStroke>>,
+    program: String,
+    root: El,
+    status: El,
+    target: EditorTarget,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        editor_stop(self);
     }
 }

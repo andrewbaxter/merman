@@ -8,6 +8,8 @@ use {
             Panel,
             PanelChange,
             PanelResult,
+            PanelResultJump,
+            PanelResultJumpRemote,
             list::{
                 List,
                 ListRow,
@@ -34,6 +36,121 @@ use {
         MouseEvent,
     },
 };
+
+fn lang_activate(s: &State) -> PanelResult {
+    let Some(selected) = s.list.selected else {
+        return PanelResult::Unused(Action::Enter);
+    };
+    match &s.targets[selected] {
+        Target::None => return PanelResult::Used,
+        Target::Local(target) => return PanelResult::Jump(PanelResultJump {
+            location: target.location.clone(),
+            path: target.path.clone(),
+        }),
+        Target::Remote(target) => return PanelResult::JumpRemote(PanelResultJumpRemote {
+            location: target.location.clone(),
+            server: target.server.clone(),
+            source: target.source.clone(),
+        }),
+    }
+}
+
+fn lang_fill(s: &mut State) {
+    let mut rows = vec![];
+    let mut targets = vec![];
+    let Some(file) = s.lang.lang_file(&s.path) else {
+        s.list.rows = rows;
+        s.targets = targets;
+        return;
+    };
+    if !file.dirty.is_empty() {
+        rows.push(ListRow {
+            marks: vec![],
+            icon: Some("\u{e863}"),
+            spans: vec![],
+            text: format!("Compiling ({})", file.dirty.iter().cloned().collect::<Vec<_>>().join(", ")),
+        });
+        targets.push(Target::None);
+    }
+    for ((server, import_state), compiled) in &file.compiles {
+        let started =
+            js_sys::Date::new(&JsValue::from_f64(compiled.started_ms as f64))
+                .to_locale_time_string("default")
+                .as_string()
+                .unwrap_or_default();
+        rows.push(ListRow {
+            marks: vec![],
+            icon: None,
+            spans: vec![],
+            text: format!(
+                "{} \u{2014} import state {} \u{2014} {} ({} ms)",
+                server,
+                import_state,
+                started,
+                compiled.ended_ms - compiled.started_ms
+            ),
+        });
+        targets.push(Target::None);
+        for log in &compiled.logs {
+            rows.push(ListRow {
+                marks: vec![],
+                icon: Some("\u{e0ee}"),
+                spans: vec![],
+                text: log.message.clone(),
+            });
+            targets.push(Target::None);
+        }
+        for error in &compiled.errors {
+            fn lang_location_text(location: &Location, here: &str) -> String {
+                let key = lang_source_key(&location.source);
+                let name = if key == here {
+                    ""
+                } else {
+                    key.rsplit('/').next().unwrap_or(key)
+                };
+                return match location.expr {
+                    Some(expr) => format!("{}#{}", name, expr),
+                    None => name.to_string(),
+                };
+            }
+
+            fn lang_target(server: &str, location: &Location) -> Target {
+                let reference = location.expr.map(|expr| format!("#{}", expr));
+                match &location.source {
+                    Source::Local { path } => return Target::Local(TargetLocal {
+                        location: reference,
+                        path: path.clone(),
+                    }),
+                    Source::Remote { .. } => return Target::Remote(TargetRemote {
+                        location: reference,
+                        server: server.to_string(),
+                        source: location.source.clone(),
+                    }),
+                }
+            }
+
+            rows.push(ListRow {
+                marks: vec![],
+                icon: Some("\u{e000}"),
+                spans: vec![],
+                text: format!("{} {}", lang_location_text(&error.location, &s.path), error.message),
+            });
+            targets.push(lang_target(server, &error.location));
+            for related in &error.related {
+                rows.push(ListRow {
+                    marks: vec![],
+                    icon: None,
+                    spans: vec![],
+                    text: format!("    {}: {}", related.description, lang_location_text(&related.location, &s.path)),
+                });
+                targets.push(lang_target(server, &related.location));
+            }
+        }
+    }
+    s.list.rows = rows;
+    s.targets = targets;
+    return;
+}
 
 pub struct LangPanel(Rc<RefCell<State>>);
 
@@ -129,111 +246,6 @@ impl Panel for LangPanel {
     }
 }
 
-fn lang_activate(s: &State) -> PanelResult {
-    let Some(selected) = s.list.selected else {
-        return PanelResult::Unused(Action::Enter);
-    };
-    match &s.targets[selected] {
-        Target::None => return PanelResult::Used,
-        Target::Local(path, location) => return PanelResult::Jump(path.clone(), location.clone()),
-        Target::Remote(server, source, location) => return PanelResult::JumpRemote(
-            server.clone(),
-            source.clone(),
-            location.clone(),
-        ),
-    }
-}
-
-fn lang_fill(s: &mut State) {
-    let mut rows = vec![];
-    let mut targets = vec![];
-    let Some(file) = s.lang.lang_file(&s.path) else {
-        s.list.rows = rows;
-        s.targets = targets;
-        return;
-    };
-    if !file.dirty.is_empty() {
-        rows.push(ListRow {
-            marks: vec![],
-            icon: Some("\u{e863}"),
-            spans: vec![],
-            text: format!("Compiling ({})", file.dirty.iter().cloned().collect::<Vec<_>>().join(", ")),
-        });
-        targets.push(Target::None);
-    }
-    for ((server, import_state), compiled) in &file.compiles {
-        let started =
-            js_sys::Date::new(&JsValue::from_f64(compiled.started_ms as f64))
-                .to_locale_time_string("default")
-                .as_string()
-                .unwrap_or_default();
-        rows.push(ListRow {
-            marks: vec![],
-            icon: None,
-            spans: vec![],
-            text: format!(
-                "{} \u{2014} import state {} \u{2014} {} ({} ms)",
-                server,
-                import_state,
-                started,
-                compiled.ended_ms - compiled.started_ms
-            ),
-        });
-        targets.push(Target::None);
-        for log in &compiled.logs {
-            rows.push(ListRow {
-                marks: vec![],
-                icon: Some("\u{e0ee}"),
-                spans: vec![],
-                text: log.message.clone(),
-            });
-            targets.push(Target::None);
-        }
-        for error in &compiled.errors {
-            rows.push(ListRow {
-                marks: vec![],
-                icon: Some("\u{e000}"),
-                spans: vec![],
-                text: format!("{} {}", lang_location_text(&error.location, &s.path), error.message),
-            });
-            targets.push(lang_target(server, &error.location));
-            for related in &error.related {
-                rows.push(ListRow {
-                    marks: vec![],
-                    icon: None,
-                    spans: vec![],
-                    text: format!("    {}: {}", related.description, lang_location_text(&related.location, &s.path)),
-                });
-                targets.push(lang_target(server, &related.location));
-            }
-        }
-    }
-    s.list.rows = rows;
-    s.targets = targets;
-    return;
-}
-
-fn lang_location_text(location: &Location, here: &str) -> String {
-    let key = lang_source_key(&location.source);
-    let name = if key == here {
-        ""
-    } else {
-        key.rsplit('/').next().unwrap_or(key)
-    };
-    return match location.expr {
-        Some(expr) => format!("{}#{}", name, expr),
-        None => name.to_string(),
-    };
-}
-
-fn lang_target(server: &str, location: &Location) -> Target {
-    let reference = location.expr.map(|expr| format!("#{}", expr));
-    match &location.source {
-        Source::Local { path } => return Target::Local(path.clone(), reference),
-        Source::Remote { .. } => return Target::Remote(server.to_string(), location.source.clone(), reference),
-    }
-}
-
 struct State {
     lang: Rc<Lang>,
     list: List,
@@ -242,7 +254,18 @@ struct State {
 }
 
 enum Target {
+    Local(TargetLocal),
     None,
-    Local(String, Option<String>),
-    Remote(String, Source, Option<String>),
+    Remote(TargetRemote),
+}
+
+struct TargetLocal {
+    location: Option<String>,
+    path: String,
+}
+
+struct TargetRemote {
+    location: Option<String>,
+    server: String,
+    source: Source,
 }

@@ -12,7 +12,10 @@ use {
     },
     crate::{
         auth::Auth,
-        config::SpecForge,
+        config::{
+            SpecForgeGit,
+            SpecForgeOidc,
+        },
         git::{
             Git,
             git_branch_rename,
@@ -68,12 +71,14 @@ use {
         locations_open,
         workspace::Workspace,
     },
+    serde::Deserialize,
     std::{
         collections::{
             BTreeMap,
             HashMap,
             HashSet,
         },
+        net::SocketAddr,
         path::{
             Path,
             PathBuf,
@@ -85,11 +90,6 @@ use {
     },
     tokio::sync::broadcast,
 };
-
-#[derive(Aargvark)]
-struct Args {
-    config: PathBuf,
-}
 
 pub struct Forge {
     /// Threads with an ai turn in progress.
@@ -116,6 +116,32 @@ pub struct Forge {
 
 fn main() {
     match (|| -> Result<(), loga::Error> {
+        #[derive(Aargvark)]
+        struct Args {
+            config: PathBuf,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct SpecForge {
+            pub build_retries: Option<u32>,
+            pub editor: PathBuf,
+            pub git: SpecForgeGit,
+            pub import: PathBuf,
+            pub listen: SocketAddr,
+            pub oidc: SpecForgeOidc,
+            pub public_url: String,
+            pub store: PathBuf,
+        }
+
+        /// A build from before threads, read from the database before it's migrated.
+        struct OldBuild {
+            created_ms: i64,
+            id: String,
+            projects: Vec<(String, String, String)>,
+            updated_ms: i64,
+        }
+
         let args = vark::<Args>();
         let log = loga::Log::new_root(loga::INFO);
         let config_path =
@@ -124,7 +150,7 @@ fn main() {
             ).context_with("Error resolving the config file", ea!(path = args.config.display()))?;
         let config_dir = config_path.parent().unwrap().to_path_buf();
         let spec =
-            serde_json::from_str::<config::SpecForge>(
+            serde_json::from_str::<SpecForge>(
                 &std::fs::read_to_string(
                     &config_path,
                 ).context_with("Error reading the config file", ea!(path = config_path.display()))?,
@@ -574,12 +600,4 @@ fn main() {
         Ok(_) => (),
         Err(e) => loga::fatal(e),
     }
-}
-
-/// A build from before threads, read from the database before it's migrated.
-struct OldBuild {
-    created_ms: i64,
-    id: String,
-    projects: Vec<(String, String, String)>,
-    updated_ms: i64,
 }

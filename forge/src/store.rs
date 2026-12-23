@@ -12,6 +12,10 @@ use std::{
 
 good_ormning::good_module!(pub dbm);
 
+pub fn now_ms() -> i64 {
+    return SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+}
+
 pub struct Store {
     pub db: Arc<Mutex<dbm::Db<rusqlite::Connection>>>,
     pub dir: PathBuf,
@@ -34,12 +38,4 @@ pub fn store_name_valid(name: &str) -> bool {
     };
     return name.len() <= 100 && first.is_ascii_alphanumeric() && !name.contains("..") && !name.ends_with(".git") &&
         chars.all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
-}
-
-pub fn store_folder_valid(folder: &str) -> bool {
-    return folder.is_empty() || folder.split('/').all(store_name_valid);
-}
-
-pub fn now_ms() -> i64 {
-    return SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
 }
