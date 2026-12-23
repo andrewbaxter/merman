@@ -14,7 +14,6 @@ use {
         },
         langserver,
         locks,
-        syntax_load,
     },
     futures::{
         SinkExt,
