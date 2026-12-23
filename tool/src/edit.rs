@@ -5,11 +5,11 @@ use {
         alligatorus_types,
         load,
         pattern::{
+            Node,
+            node,
             pattern_match,
             pattern_validate,
             strip_ids,
-            template_fill,
-            template_validate,
         },
         reference_at,
         reference_parse,
@@ -35,215 +35,164 @@ use {
     },
 };
 
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "snake_case")]
-pub enum Place {
-    Before,
-    After,
-    Into,
-}
-
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
-    Set {
-        reference: String,
-        value: Value,
-    },
-    Delete {
-        reference: String,
-    },
-    Insert {
-        reference: String,
-        place: Place,
-        #[serde(default)]
-        index: Option<usize>,
-        value: Value,
-    },
-    Replace {
-        pattern: Value,
-        template: Value,
-        #[serde(default)]
-        within: Option<String>,
-        #[serde(default)]
-        all: bool,
-    },
-    DeleteMatching {
-        pattern: Value,
-        #[serde(default)]
-        within: Option<String>,
-        #[serde(default)]
-        all: bool,
-    },
-    Copy {
-        #[serde(default)]
-        from_file: Option<PathBuf>,
-        from: String,
-        reference: String,
-        place: Place,
-        #[serde(default)]
-        index: Option<usize>,
-    },
-    Move {
-        from: String,
-        reference: String,
-        place: Place,
-        #[serde(default)]
-        index: Option<usize>,
-    },
-    Extract {
-        reference: String,
-        name: String,
-        #[serde(default)]
-        all: bool,
-    },
-}
-
-pub struct Region {
-    pub path: Vec<Segment>,
-    pub slice: Option<(usize, usize)>,
-    pub fresh: bool,
-}
-
-fn matches_collect(
-    id_key: Option<&str>,
-    pattern: &Value,
-    value: &Value,
-    path: &mut Vec<Segment>,
-    out: &mut Vec<(Vec<Segment>, HashMap<String, Value>)>,
-) {
-    let mut bindings = HashMap::new();
-    if pattern_match(id_key, pattern, value, false, &mut bindings) {
-        out.push((path.clone(), bindings));
-        return;
-    }
-    match value {
-        Value::Object(o) => {
-            for (k, v) in o {
-                path.push(Segment::Key(k.clone()));
-                matches_collect(id_key, pattern, v, path, out);
-                path.pop();
-            }
-        },
-        Value::Array(a) => {
-            for (i, v) in a.iter().enumerate() {
-                path.push(Segment::Index(i));
-                matches_collect(id_key, pattern, v, path, out);
-                path.pop();
-            }
-        },
-        _ => { },
-    }
-}
-
-fn matches_find(
-    loaded: &Loaded,
-    root: &Value,
-    pattern: &Value,
-    within: &Option<String>,
-    all: bool,
-) -> Result<Vec<(Vec<Segment>, HashMap<String, Value>)>, loga::Error> {
-    pattern_validate(pattern, false)?;
-    let mut path = match within {
-        Some(w) => reference_path(loaded, &reference_parse(w)?)?.0,
-        None => vec![],
-    };
-    let mut at = root;
-    for segment in &path {
-        at = match segment {
-            Segment::Key(k) => &at[k.as_str()],
-            Segment::Index(i) => &at[*i],
-        };
-    }
-    let mut out = vec![];
-    matches_collect(loaded.id_key.as_deref(), pattern, at, &mut path, &mut out);
-    if out.is_empty() {
-        return Err(loga::err_with("The pattern matches nothing", ea!(pattern = pattern)));
-    }
-    if out.len() > 1 && !all {
-        let references =
-            out.iter().map(|(p, _)| reference_at(loaded, p, None).0).collect::<Vec<_>>().join(", ");
-        return Err(
-            loga::err_with(
-                "The pattern matches more than once; pass `all` to edit every match",
-                ea!(count = out.len(), matches = references),
-            ),
-        );
-    }
-    return Ok(out);
-}
-
-fn place_resolve(
-    loaded: &Loaded,
-    root: &Value,
-    reference: &str,
-    place: Place,
-    index: Option<usize>,
-) -> Result<(Vec<Segment>, usize), loga::Error> {
-    let (mut path, range) = reference_path(loaded, &reference_parse(reference)?)?;
-    if range.is_some() {
-        return Err(loga::err_with("Insertion references can't have a slice", ea!(reference = reference)));
-    }
-    match place {
-        Place::Into => {
-            let mut at = root;
-            for segment in &path {
-                at = match segment {
-                    Segment::Key(k) => &at[k.as_str()],
-                    Segment::Index(i) => &at[*i],
-                };
-            }
-            let Value::Array(elements) = at else {
-                return Err(
-                    loga::err_with(
-                        "`into` needs a reference to an array (e.g. `#12.variant.seq`)",
-                        ea!(reference = reference),
-                    ),
-                );
-            };
-            let at = index.unwrap_or(elements.len());
-            if at > elements.len() {
-                return Err(loga::err_with("The index is past the end of the array", ea!(index = at)));
-            }
-            return Ok((path, at));
-        },
-        Place::Before | Place::After => {
-            let Some(Segment::Index(i)) = path.pop() else {
-                return Err(
-                    loga::err_with(
-                        "`before`/`after` need a reference to an array element",
-                        ea!(reference = reference),
-                    ),
-                );
-            };
-            return Ok((path, if place == Place::After {
-                i + 1
-            } else {
-                i
-            }));
-        },
-    }
-}
-
-fn array_at<'a>(root: &'a mut Value, path: &[Segment]) -> &'a mut Vec<Value> {
-    let Value::Array(elements) = value_walk(root, path) else {
-        unreachable!();
-    };
-    return elements;
+    Copy(OpCopy),
+    Delete(OpDelete),
+    DeleteMatching(OpDeleteMatching),
+    Extract(OpExtract),
+    Insert(OpInsert),
+    Move(OpMove),
+    Replace(OpReplace),
+    Set(OpSet),
 }
 
 pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
+    struct Region {
+        fresh: bool,
+        path: Vec<Segment>,
+        slice: Option<(usize, usize)>,
+    }
+
+    fn matches_find(
+        loaded: &Loaded,
+        root: &Value,
+        pattern: &Value,
+        within: &Option<String>,
+        all: bool,
+    ) -> Result<Vec<(Vec<Segment>, HashMap<String, Value>)>, loga::Error> {
+        fn matches_collect(
+            id_key: Option<&str>,
+            pattern: &Value,
+            value: &Value,
+            path: &mut Vec<Segment>,
+            out: &mut Vec<(Vec<Segment>, HashMap<String, Value>)>,
+        ) {
+            let mut bindings = HashMap::new();
+            if pattern_match(id_key, pattern, value, false, &mut bindings) {
+                out.push((path.clone(), bindings));
+                return;
+            }
+            match value {
+                Value::Object(o) => {
+                    for (k, v) in o {
+                        path.push(Segment::Key(k.clone()));
+                        matches_collect(id_key, pattern, v, path, out);
+                        path.pop();
+                    }
+                },
+                Value::Array(a) => {
+                    for (i, v) in a.iter().enumerate() {
+                        path.push(Segment::Index(i));
+                        matches_collect(id_key, pattern, v, path, out);
+                        path.pop();
+                    }
+                },
+                _ => { },
+            }
+        }
+
+        pattern_validate(pattern, false)?;
+        let mut path = match within {
+            Some(w) => reference_path(loaded, &reference_parse(w)?)?.0,
+            None => vec![],
+        };
+        let mut at = root;
+        for segment in &path {
+            at = match segment {
+                Segment::Key(k) => &at[k.as_str()],
+                Segment::Index(i) => &at[*i],
+            };
+        }
+        let mut out = vec![];
+        matches_collect(loaded.id_key.as_deref(), pattern, at, &mut path, &mut out);
+        if out.is_empty() {
+            return Err(loga::err_with("The pattern matches nothing", ea!(pattern = pattern)));
+        }
+        if out.len() > 1 && !all {
+            let references =
+                out.iter().map(|(p, _)| reference_at(loaded, p, None).0).collect::<Vec<_>>().join(", ");
+            return Err(
+                loga::err_with(
+                    "The pattern matches more than once; pass `all` to edit every match",
+                    ea!(count = out.len(), matches = references),
+                ),
+            );
+        }
+        return Ok(out);
+    }
+
+    fn place_resolve(
+        loaded: &Loaded,
+        root: &Value,
+        reference: &str,
+        place: Place,
+        index: Option<usize>,
+    ) -> Result<(Vec<Segment>, usize), loga::Error> {
+        let (mut path, range) = reference_path(loaded, &reference_parse(reference)?)?;
+        if range.is_some() {
+            return Err(loga::err_with("Insertion references can't have a slice", ea!(reference = reference)));
+        }
+        match place {
+            Place::Into => {
+                let mut at = root;
+                for segment in &path {
+                    at = match segment {
+                        Segment::Key(k) => &at[k.as_str()],
+                        Segment::Index(i) => &at[*i],
+                    };
+                }
+                let Value::Array(elements) = at else {
+                    return Err(
+                        loga::err_with(
+                            "`into` needs a reference to an array (e.g. `#12.variant.seq`)",
+                            ea!(reference = reference),
+                        ),
+                    );
+                };
+                let at = index.unwrap_or(elements.len());
+                if at > elements.len() {
+                    return Err(loga::err_with("The index is past the end of the array", ea!(index = at)));
+                }
+                return Ok((path, at));
+            },
+            Place::Before | Place::After => {
+                let Some(Segment::Index(i)) = path.pop() else {
+                    return Err(
+                        loga::err_with(
+                            "`before`/`after` need a reference to an array element",
+                            ea!(reference = reference),
+                        ),
+                    );
+                };
+                return Ok((path, if place == Place::After {
+                    i + 1
+                } else {
+                    i
+                }));
+            },
+        }
+    }
+
+    fn array_at<'a>(root: &'a mut Value, path: &[Segment]) -> &'a mut Vec<Value> {
+        let Value::Array(elements) = value_walk(root, path) else {
+            unreachable!();
+        };
+        return elements;
+    }
+
     let mut root = root_serialize(loaded);
     let mut regions = vec![];
     let mut report = serde_json::Map::new();
     match op {
-        Op::Set { reference, value } => {
-            let (path, range) = reference_path(loaded, &reference_parse(reference)?)?;
+        Op::Set(set) => {
+            let (path, range) = reference_path(loaded, &reference_parse(&set.reference)?)?;
             let at = value_walk(&mut root, &path);
             let mut slice = None;
             match range {
-                None => *at = value.clone(),
-                Some((begin, end)) => match (at, value) {
+                None => *at = set.value.clone(),
+                Some((begin, end)) => match (at, &set.value) {
                     (Value::Array(elements), Value::Array(new)) => {
                         let end = end.min(elements.len());
                         let begin = begin.min(end);
@@ -272,8 +221,8 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
                 fresh: false,
             });
         },
-        Op::Delete { reference } => {
-            let (mut path, range) = reference_path(loaded, &reference_parse(reference)?)?;
+        Op::Delete(delete) => {
+            let (mut path, range) = reference_path(loaded, &reference_parse(&delete.reference)?)?;
             if let Some((begin, end)) = range {
                 match value_walk(&mut root, &path) {
                     Value::Array(elements) => {
@@ -309,11 +258,11 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
                     _ => unreachable!(),
                 }
             }
-            report.insert("deleted".to_string(), Value::String(reference.clone()));
+            report.insert("deleted".to_string(), Value::String(delete.reference.clone()));
         },
-        Op::Insert { reference, place, index, value } => {
-            let (path, at) = place_resolve(loaded, &root, reference, *place, *index)?;
-            array_at(&mut root, &path).insert(at, value.clone());
+        Op::Insert(insert) => {
+            let (path, at) = place_resolve(loaded, &root, &insert.reference, insert.place, insert.index)?;
+            array_at(&mut root, &path).insert(at, insert.value.clone());
             let mut element = path.clone();
             element.push(Segment::Index(at));
             regions.push(Region {
@@ -322,11 +271,58 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
                 fresh: false,
             });
         },
-        Op::Replace { pattern, template, within, all } => {
-            template_validate(template)?;
-            let found = matches_find(loaded, &root, pattern, within, *all)?;
+        Op::Replace(replace) => {
+            fn template_validate(template: &Value) -> Result<(), loga::Error> {
+                match node(template, "template")? {
+                    Node::Hole(_) | Node::Literal(_) => return Ok(()),
+                    Node::Plain(Value::Object(o)) => {
+                        for v in o.values() {
+                            template_validate(v)?;
+                        }
+                    },
+                    Node::Plain(Value::Array(a)) => {
+                        for v in a {
+                            template_validate(v)?;
+                        }
+                    },
+                    Node::Plain(_) => { },
+                }
+                return Ok(());
+            }
+
+            template_validate(&replace.template)?;
+            let found = matches_find(loaded, &root, &replace.pattern, &replace.within, replace.all)?;
             for (path, bindings) in found {
-                *value_walk(&mut root, &path) = template_fill(template, &bindings)?;
+                fn template_fill(
+                    template: &Value,
+                    bindings: &HashMap<String, Value>,
+                ) -> Result<Value, loga::Error> {
+                    match node(template, "template").unwrap() {
+                        Node::Hole(name) => return bindings
+                            .get(name)
+                            .cloned()
+                            .ok_or_else(
+                                || loga::err_with(
+                                    "The template uses a hole the pattern doesn't bind",
+                                    ea!(hole = name),
+                                ),
+                            ),
+                        Node::Literal(literal) => return Ok(literal.clone()),
+                        Node::Plain(Value::Object(o)) => {
+                            let mut out = serde_json::Map::new();
+                            for (k, v) in o {
+                                out.insert(k.clone(), template_fill(v, bindings)?);
+                            }
+                            return Ok(Value::Object(out));
+                        },
+                        Node::Plain(Value::Array(a)) => return Ok(
+                            Value::Array(a.iter().map(|v| template_fill(v, bindings)).collect::<Result<_, _>>()?),
+                        ),
+                        Node::Plain(other) => return Ok(other.clone()),
+                    }
+                }
+
+                *value_walk(&mut root, &path) = template_fill(&replace.template, &bindings)?;
                 regions.push(Region {
                     path: path,
                     slice: None,
@@ -334,8 +330,8 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
                 });
             }
         },
-        Op::DeleteMatching { pattern, within, all } => {
-            let found = matches_find(loaded, &root, pattern, within, *all)?;
+        Op::DeleteMatching(delete) => {
+            let found = matches_find(loaded, &root, &delete.pattern, &delete.within, delete.all)?;
             let mut deleted = vec![];
             for (path, _) in found.iter().rev() {
                 let mut parent = path.clone();
@@ -353,19 +349,19 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
             deleted.reverse();
             report.insert("deleted".to_string(), Value::Array(deleted));
         },
-        Op::Copy { from_file, from, reference, place, index } => {
-            let value = match from_file {
+        Op::Copy(copy) => {
+            let value = match &copy.from_file {
                 Some(file) => {
                     let source = load(&mut Syntaxes::default(), file)?;
-                    let (path, _) = reference_path(&source, &reference_parse(from)?)?;
+                    let (path, _) = reference_path(&source, &reference_parse(&copy.from)?)?;
                     value_walk(&mut root_serialize(&source), &path).take()
                 },
                 None => {
-                    let (path, _) = reference_path(loaded, &reference_parse(from)?)?;
+                    let (path, _) = reference_path(loaded, &reference_parse(&copy.from)?)?;
                     value_walk(&mut root.clone(), &path).take()
                 },
             };
-            let (path, at) = place_resolve(loaded, &root, reference, *place, *index)?;
+            let (path, at) = place_resolve(loaded, &root, &copy.reference, copy.place, copy.index)?;
             array_at(&mut root, &path).insert(at, value);
             let mut element = path.clone();
             element.push(Segment::Index(at));
@@ -375,19 +371,19 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
                 fresh: true,
             });
         },
-        Op::Move { from, reference, place, index } => {
-            let (mut source, _) = reference_path(loaded, &reference_parse(from)?)?;
+        Op::Move(m) => {
+            let (mut source, _) = reference_path(loaded, &reference_parse(&m.from)?)?;
             let Some(Segment::Index(source_index)) = source.pop() else {
-                return Err(loga::err_with("`move` needs a reference to an array element", ea!(from = from)));
+                return Err(loga::err_with("`move` needs a reference to an array element", ea!(from = m.from)));
             };
-            let (mut path, mut at) = place_resolve(loaded, &root, reference, *place, *index)?;
+            let (mut path, mut at) = place_resolve(loaded, &root, &m.reference, m.place, m.index)?;
             let mut moved = source.clone();
             moved.push(Segment::Index(source_index));
             if path.starts_with(&moved) {
                 return Err(
                     loga::err_with(
                         "`move` can't put an element inside itself",
-                        ea!(from = from, reference = reference),
+                        ea!(from = m.from, reference = m.reference),
                     ),
                 );
             }
@@ -411,7 +407,7 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
                 fresh: false,
             });
         },
-        Op::Extract { reference, name, all } => {
+        Op::Extract(extract) => {
             alligatorus_types(loaded, "extract", ["bind_literal", "scope_use_literal", "literal_str", "seq"])?;
             let Some(id_key) = loaded.id_key.clone() else {
                 return Err(
@@ -427,10 +423,10 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
                 element.insert("variant".to_string(), variant);
                 return Value::Object(element);
             };
-            let (path, range) = reference_path(loaded, &reference_parse(reference)?)?;
+            let (path, range) = reference_path(loaded, &reference_parse(&extract.reference)?)?;
             if range.is_some() {
                 return Err(
-                    loga::err_with("`extract` takes an expression, not a slice", ea!(reference = reference)),
+                    loga::err_with("`extract` takes an expression, not a slice", ea!(reference = extract.reference)),
                 );
             }
             let Some(statement) = ({
@@ -458,7 +454,7 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
                 return Err(
                     loga::err_with(
                         "The expression isn't inside a statement list (a `seq` or the module) in its own phase",
-                        ea!(reference = reference),
+                        ea!(reference = extract.reference),
                     ),
                 );
             };
@@ -474,10 +470,10 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
                 }
             }));
             let usage = element(serde_json::json!({
-                "scope_use": literal(name)
+                "scope_use": literal(&extract.name)
             }));
             let mut replaced = vec![path.clone()];
-            if *all {
+            if extract.all {
                 let elements = array_at(&mut root, &list).clone();
                 for (offset, element) in elements.iter().enumerate().skip(position) {
                     let mut element_path = list.clone();
@@ -516,7 +512,7 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
             }
             let bind = element(serde_json::json!({
                 "bind": {
-                    "name": literal(name),
+                    "name": literal(&extract.name),
                     "value": expression
                 }
             }));
@@ -616,4 +612,87 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
         report.insert("references".to_string(), Value::Array(references));
     }
     return Ok(Value::Object(report));
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpCopy {
+    pub from: String,
+    #[serde(default)]
+    pub from_file: Option<PathBuf>,
+    #[serde(default)]
+    pub index: Option<usize>,
+    pub place: Place,
+    pub reference: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpDelete {
+    pub reference: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpDeleteMatching {
+    #[serde(default)]
+    pub all: bool,
+    pub pattern: Value,
+    #[serde(default)]
+    pub within: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpExtract {
+    #[serde(default)]
+    pub all: bool,
+    pub name: String,
+    pub reference: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpInsert {
+    #[serde(default)]
+    pub index: Option<usize>,
+    pub place: Place,
+    pub reference: String,
+    pub value: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpMove {
+    pub from: String,
+    #[serde(default)]
+    pub index: Option<usize>,
+    pub place: Place,
+    pub reference: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpReplace {
+    #[serde(default)]
+    pub all: bool,
+    pub pattern: Value,
+    pub template: Value,
+    #[serde(default)]
+    pub within: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpSet {
+    pub reference: String,
+    pub value: Value,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    After,
+    Before,
+    Into,
 }
