@@ -79,7 +79,15 @@ pub fn start_ide() {
         host_workspace_set(
             &host,
             Some(
-                host_workspace_new(keys, client, start.dir.clone(), start.locks, start.marks, start.editor_defaults),
+                host_workspace_new(
+                    keys,
+                    client,
+                    start.dir.clone(),
+                    start.locks,
+                    start.marks,
+                    start.editor_defaults,
+                    start.single_session,
+                ),
             ),
         );
         *host.start_focus.borrow_mut() = start.file.clone();

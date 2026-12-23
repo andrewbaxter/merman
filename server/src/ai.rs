@@ -6,6 +6,7 @@ use {
             langservers_pause,
         },
     },
+    futures::future::BoxFuture,
     loga::{
         ErrContext,
         ResultContext,
@@ -129,7 +130,15 @@ pub fn ai_notify(ai: &Arc<Ai>, status: AiStatus, summary: &str, body: String) {
     return;
 }
 
-pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, loga::Error> {
+/// Where a claude session starts from: fresh, resuming the session with its id, or
+/// resuming another session as a new one with this id.
+pub enum AiFrom {
+    Fork(String),
+    New,
+    Resume,
+}
+
+pub fn ai_spawn(ai: &Arc<Ai>, id: String, from: AiFrom) -> Result<AiSession, loga::Error> {
     std::fs::create_dir_all(
         &ai.logs,
     ).context_with("Error creating the transcript directory", ea!(path = ai.logs.display()))?;
@@ -286,16 +295,20 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
             "--verbose",
             "--permission-mode",
             "bypassPermissions",
-            if resume {
-                "--resume"
-            } else {
-                "--session-id"
-            },
-            &id,
-            "--append-system-prompt",
-            &prompt,
         ],
     );
+    match &from {
+        AiFrom::Fork(parent) => {
+            cmd.args(["--resume", parent, "--fork-session", "--session-id", &id]);
+        },
+        AiFrom::New => {
+            cmd.args(["--session-id", &id]);
+        },
+        AiFrom::Resume => {
+            cmd.args(["--resume", &id]);
+        },
+    }
+    cmd.args(["--append-system-prompt", &prompt]);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
@@ -313,6 +326,7 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
     let reader = tokio::spawn({
         let ai = ai.clone();
         let log = log.clone();
+        let mut id = id.clone();
         async move {
             let stderr_task = tokio::spawn(async move {
                 let mut out = String::new();
@@ -335,6 +349,17 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
                     },
                 };
                 match value["type"].as_str() {
+                    Some("system") if value["subtype"].as_str() == Some("init") => {
+                        let Some(actual) = value["session_id"].as_str() else {
+                            continue;
+                        };
+                        if actual != id {
+                            id = actual.to_string();
+                            if let Some(session) = ai.state.lock().await.session.as_mut() {
+                                session.id = id.clone();
+                            }
+                        }
+                    },
                     Some("assistant") => {
                         let Some(blocks) = value["message"]["content"].as_array() else {
                             continue;
@@ -390,6 +415,25 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
                                     value["result"].as_str().unwrap_or("Claude reported an error").to_string(),
                                 );
                         }
+                        if let Some(turns) = &ai.sandbox.turns {
+                            if let Some(prompt) = turns.after_result(&id, &log).await {
+                                let mut state = ai.state.lock().await;
+                                let Some(session) = state.session.as_mut() else {
+                                    return;
+                                };
+                                _ = ai_message(&log, &ai.events, AiRole::User, prompt.clone());
+                                let line = serde_json::json!({
+                                    "type": "user",
+                                    "message": {
+                                        "role": "user",
+                                        "content": prompt
+                                    }
+                                });
+                                if session.stdin.write_all(format!("{}\n", line).as_bytes()).await.is_ok() {
+                                    continue;
+                                }
+                            }
+                        }
                         let mut state = ai.state.lock().await;
                         ai_status_set(&mut state, &ai.events, AiStatus::Waiting);
                         ai_notify(
@@ -429,6 +473,7 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
     });
     return Ok(AiSession {
         child: child,
+        id: id,
         stdin: stdin,
         log: log,
         reader: reader,
@@ -458,6 +503,7 @@ pub struct AiSandbox {
     pub notify: bool,
     pub prompt: String,
     pub roots: Vec<PathBuf>,
+    pub turns: Option<Arc<dyn AiTurns>>,
     pub writable: Vec<PathBuf>,
 }
 
@@ -472,13 +518,38 @@ impl AiSandbox {
                 .into_iter()
                 .map(PathBuf::from)
                 .collect(),
+            turns: None,
             writable: vec![],
         };
     }
 }
 
+/// How a host that records the conversation as turns of work takes part in it: a
+/// workspace with these has exactly one claude session, which it resumes.
+pub trait AiTurns: Send + Sync {
+    /// The claude session to start, if the workspace has one to resume or fork; else
+    /// a fresh one is started.
+    fn session(&self) -> Option<AiResume>;
+
+    /// Called before a prompt goes to claude, with the session's id and transcript.
+    /// An error refuses the prompt.
+    fn before_send(&self, session: &str, log: &Path, prompt: &str) -> BoxFuture<'_, Result<(), loga::Error>>;
+
+    /// Called when claude has finished answering, before the workspace reports it as
+    /// waiting. A returned prompt is sent to claude as the user's next message and the
+    /// session stays thinking.
+    fn after_result(&self, session: &str, log: &Path) -> BoxFuture<'_, Option<String>>;
+}
+
+pub struct AiResume {
+    /// Another session to fork into `id` rather than resuming `id` itself.
+    pub fork_from: Option<String>,
+    pub id: String,
+}
+
 pub struct AiSession {
     pub child: Child,
+    pub id: String,
     pub log: PathBuf,
     pub reader: tokio::task::JoinHandle<()>,
     revoke: Option<Box<dyn FnOnce() + Send>>,

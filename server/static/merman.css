@@ -80,6 +80,7 @@ body {
 /* Files have an icon box too, just an empty one, so the names line up. */
 .merman_icon { flex: none; width: 1em; font-family: "Material Symbols Outlined"; line-height: 1; color: var(--merman-icon-color); }
 .merman_mark { opacity: 0.7; }
+.merman_icon_spin { animation: merman_spin 2s linear infinite; }
 .merman_row_empty { padding: var(--merman-spacing-row_transverse) var(--merman-spacing-row_converse); opacity: 0.6; }
 
 .merman_error {

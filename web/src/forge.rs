@@ -38,26 +38,36 @@ use {
     gloo_timers::callback::Timeout,
     gloo_utils::window,
     merman_api::{
-        BuildProject,
         FORGE_API_PATH,
         FORGE_WS_PATH,
         ForgeEvent,
         ListEntry,
         ReqBlobRead,
         ReqBranchList,
-        ReqBuildCreate,
-        ReqBuildInfo,
-        ReqBuildLand,
-        ReqBuildList,
         ReqFolderCreate,
         ReqForgeStart,
         ReqProjectCreate,
         ReqProjectList,
         ReqProjectVisibility,
         ReqStart,
+        ReqThreadAddProject,
+        ReqThreadCheckpoint,
+        ReqThreadCreate,
+        ReqThreadDiff,
+        ReqThreadHalt,
+        ReqThreadInfo,
+        ReqThreadList,
+        ReqThreadMerge,
+        ReqThreadRename,
+        ReqThreadUnhalt,
         ReqTreeList,
-        RespBuildLand,
         RespList,
+        RespThreadMerge,
+        THREAD_PATH,
+        ThreadBase,
+        ThreadInfo,
+        ThreadState,
+        TurnKind,
         forge::ReqTrait,
     },
     merman_core::{
@@ -74,10 +84,7 @@ use {
         set_root_non_dom,
     },
     std::{
-        cell::{
-            Cell,
-            RefCell,
-        },
+        cell::RefCell,
         collections::HashMap,
         rc::{
             Rc,
@@ -96,14 +103,12 @@ use {
 };
 
 struct Forge {
-    builds: RefCell<HashMap<String, Rc<HostWorkspace>>>,
-    composing: RefCell<HashMap<u64, Vec<BuildProject>>>,
     host: RefCell<Weak<Host>>,
     keys: Keymap,
     logged_in: bool,
-    next_compose: Cell<u64>,
     reconnect: RefCell<Option<Timeout>>,
     socket: RefCell<Option<(WebSocket, Vec<EventListener>)>>,
+    threads: RefCell<HashMap<String, Rc<HostWorkspace>>>,
 }
 
 async fn forge_send<I: ReqTrait>(req: I) -> Result<I::Resp, String> {
@@ -157,15 +162,67 @@ fn forge_prompt<
 }
 
 async fn forge_workspace(forge: &Forge, id: &str) -> Result<Rc<HostWorkspace>, String> {
-    if let Some(workspace) = forge.builds.borrow().get(id) {
+    if let Some(workspace) = forge.threads.borrow().get(id) {
         return Ok(workspace.clone());
     }
-    let client = Client::client_new(&format!("/build/{}", id));
+    let client = Client::client_new(&format!("{}{}", THREAD_PATH.trim_end_matches('/'), format!("/{}", id)));
     let start = client.client_send(ReqStart {}).await?;
     let workspace =
-        host_workspace_new(forge.keys.clone(), client, start.dir, start.locks, start.marks, start.editor_defaults);
-    forge.builds.borrow_mut().insert(id.to_string(), workspace.clone());
+        host_workspace_new(
+            forge.keys.clone(),
+            client,
+            start.dir,
+            start.locks,
+            start.marks,
+            start.editor_defaults,
+            start.single_session,
+        );
+    forge.threads.borrow_mut().insert(id.to_string(), workspace.clone());
     return Ok(workspace);
+}
+
+fn forge_rev_encode(rev: &str) -> String {
+    return rev.replace('%', "%25").replace('/', "%2F");
+}
+
+fn forge_thread_row(project: &str, thread: &ThreadInfo) -> MenuRow {
+    let others = thread.projects.iter().filter(|p| *p != project).cloned().collect::<Vec<_>>();
+    let mut text = format!("{}  {}", thread.title, forge_age(thread.updated_ms));
+    if !others.is_empty() {
+        text.push_str(&format!("  with {}", others.join(", ")));
+    }
+    if let Some(working) = &thread.working {
+        text.push_str(&format!("  ({})", working));
+    }
+    return MenuRow {
+        icon: Some(if thread.working.is_some() {
+            "\u{e863}"
+        } else {
+            match thread.state {
+                ThreadState::Open => "\u{e3c9}",
+                ThreadState::Halted => "\u{e034}",
+                ThreadState::Merged => "\u{e876}",
+            }
+        }),
+        target: Some((true, format!("forge:/thread/{}", thread.id))),
+        text: text,
+    };
+}
+
+/// Creates a thread and opens its panel from `panel`.
+fn forge_thread_create(forge: &Rc<Forge>, panel: Rc<dyn Panel>, base: ThreadBase) -> PanelResult {
+    let forge = forge.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let host = forge.host.borrow().clone();
+        match forge_send(ReqThreadCreate { base: base }).await {
+            Ok(created) => {
+                let thread = forge_thread(&forge, format!("forge:/thread/{}", created.id), created.id, None).await;
+                forge_post(&host, &panel, PanelResult::Open(thread));
+            },
+            Err(e) => forge_post(&host, &panel, PanelResult::Open(forge_error(String::new(), &e))),
+        }
+    });
+    return PanelResult::Used;
 }
 
 async fn forge_projects(forge: &Rc<Forge>, base: String, folder: String, select: Option<String>) -> Rc<dyn Panel> {
@@ -209,6 +266,7 @@ async fn forge_projects(forge: &Rc<Forge>, base: String, folder: String, select:
             (Action::ProjectNew, "\u{e145}", "New project"),
             (Action::FolderNew, "\u{e2cc}", "New folder"),
             (Action::VisibilityToggle, "\u{e8f4}", "Make the selected project public or private"),
+            (Action::LogOut, "\u{e9ba}", "Log out"),
         ]
     };
     let folders = listing.folders.len();
@@ -219,6 +277,18 @@ async fn forge_projects(forge: &Rc<Forge>, base: String, folder: String, select:
                 match action {
                     Action::LogIn => {
                         _ = window().location().set_href("/login");
+                        return PanelResult::Used;
+                    },
+                    Action::LogOut if forge.logged_in && !pick => {
+                        wasm_bindgen_futures::spawn_local(async {
+                            let init = RequestInit::new();
+                            init.set_method("POST");
+                            _ =
+                                wasm_bindgen_futures::JsFuture::from(
+                                    window().fetch_with_str_and_init("/logout", &init),
+                                ).await;
+                            _ = window().location().reload();
+                        });
                         return PanelResult::Used;
                     },
                     Action::ProjectNew if forge.logged_in && !pick => {
@@ -341,52 +411,248 @@ async fn forge_projects(forge: &Rc<Forge>, base: String, folder: String, select:
     });
 }
 
-fn forge_compose(forge: &Rc<Forge>, compose: u64) -> Rc<dyn Panel> {
-    let path = format!("forge:/compose/{}", compose);
-    let projects = forge.composing.borrow().get(&compose).cloned().unwrap_or_default();
-    let mut rows = projects.iter().map(|p| MenuRow {
-        icon: Some("\u{e8f9}"),
-        target: None,
-        text: format!("{} from {}", p.name, p.base_branch),
-    }).collect::<Vec<_>>();
+async fn forge_thread(forge: &Rc<Forge>, path: String, id: String, select: Option<String>) -> Rc<dyn Panel> {
+    let info = match forge_send(ReqThreadInfo { id: id.clone() }).await {
+        Ok(info) => info,
+        Err(e) => return forge_error(path, &e),
+    };
+    let open = info.thread.state == ThreadState::Open;
+    if open {
+        match forge_workspace(forge, &id).await {
+            Ok(workspace) => {
+                if let Some(host) = forge.host.borrow().upgrade() {
+                    host_workspace_set(&host, Some(workspace));
+                }
+            },
+            Err(e) => return forge_error(path, &e),
+        }
+    }
+    let mut detail = vec![format!("{}  {}", info.thread.title, match info.thread.state {
+        ThreadState::Open => match &info.working {
+            Some(working) => format!("(working: {})", working),
+            None => "(waiting on you)".to_string(),
+        },
+        ThreadState::Halted => "(halted)".to_string(),
+        ThreadState::Merged => "(merged)".to_string(),
+    })];
+    for p in &info.projects {
+        let mut state = vec![if p.updated {
+            "up to date with its base"
+        } else {
+            "behind its base"
+        }];
+        if p.changed {
+            state.push("uncommitted changes");
+        }
+        if p.merging {
+            state.push("merging");
+        }
+        detail.push(
+            format!("{} from {} at {}: {}", p.name, p.base_branch, &p.head[..p.head.len().min(10)], state.join(", ")),
+        );
+    }
+    if !open {
+        for name in info.thread.projects.keys() {
+            detail.push(name.clone());
+        }
+    }
+    let mut rows = vec![];
+    if open {
+        rows.push(MenuRow {
+            icon: Some("\u{e0b7}"),
+            target: Some((false, format!("{}/ai", path))),
+            text: "AI".to_string(),
+        });
+        rows.push(MenuRow {
+            icon: Some("\u{e2c7}"),
+            target: Some((true, info.dir.clone())),
+            text: "Code".to_string(),
+        });
+    }
     rows.push(MenuRow {
-        icon: Some("\u{e145}"),
-        target: Some((true, format!("forge:/pick/{}/projects", compose))),
-        text: "Add a project".to_string(),
+        icon: Some("\u{e86f}"),
+        target: Some((true, format!("{}/diff", path))),
+        text: "Diff".to_string(),
     });
-    let add = rows.len() - 1;
+    rows.push(MenuRow {
+        icon: Some("\u{e889}"),
+        target: Some((true, format!("{}/turns", path))),
+        text: format!("Turns ({})", info.thread.turns.len()),
+    });
+    rows.push(match &info.thread.parent {
+        Some(parent) => MenuRow {
+            icon: Some("\u{e5c4}"),
+            target: Some((true, format!("forge:/thread/{}/turns/{}", parent.thread, parent.turn))),
+            text: format!("Parent (from turn {})", parent.turn),
+        },
+        None => MenuRow {
+            icon: Some("\u{e5c4}"),
+            target: Some(
+                (
+                    true,
+                    format!(
+                        "forge:/project/{}",
+                        info.thread.projects.keys().next().cloned().unwrap_or_default()
+                    ),
+                ),
+            ),
+            text: "Parent (main)".to_string(),
+        },
+    });
+    let toolbar = match info.thread.state {
+        ThreadState::Open => vec![
+            (Action::ThreadCheckpoint, "\u{e86c}", "Checkpoint: commit the changes so far as a turn"),
+            (Action::ThreadRename, "\u{e3c9}", "Rename the thread"),
+            (Action::ThreadAddProject, "\u{e145}", "Add a project to the thread"),
+            (Action::Land, "\u{e2c6}", "Merge the thread into its parent thread, or into main"),
+            (Action::ThreadHalt, "\u{e034}", "Halt: close the turn and put the thread away, keeping its branches"),
+        ],
+        ThreadState::Halted => vec![
+            (Action::ThreadRename, "\u{e3c9}", "Rename the thread"),
+            (Action::ThreadHalt, "\u{e037}", "Unhalt: check the thread's branches out again"),
+        ],
+        ThreadState::Merged => vec![(Action::ThreadRename, "\u{e3c9}", "Rename the thread")],
+    };
+    let halted = info.thread.state == ThreadState::Halted;
+    let title = info.thread.title.clone();
     return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
         act: Rc::new({
             let forge = forge.clone();
+            let id = id.clone();
+            let path = path.clone();
             move |panel, action, _| {
                 match action {
-                    Action::BuildAdd => {
-                        panel.panel_select(&format!("forge:/pick/{}/projects", compose));
-                        return PanelResult::Selected;
+                    Action::ThreadCheckpoint => {
+                        let id = id.clone();
+                        return PanelResult::Open(
+                            forge_prompt(&forge, "Checkpoint: a note for the turn (optional)", path.clone(), move |note| {
+                                let id = id.clone();
+                                return async move {
+                                    forge_send(ReqThreadCheckpoint {
+                                        id: id,
+                                        note: note,
+                                    }).await?;
+                                    return Ok(());
+                                };
+                            }),
+                        );
                     },
-                    Action::BuildCreate => {
-                        let projects = forge.composing.borrow().get(&compose).cloned().unwrap_or_default();
+                    Action::ThreadRename => {
+                        let id = id.clone();
+                        let forge2 = forge.clone();
+                        let path = path.clone();
+                        return PanelResult::Open(
+                            PromptPanel::prompt_new("Rename the thread", &title, Rc::new(move |panel, title| {
+                                let host = forge2.host.borrow().clone();
+                                let id = id.clone();
+                                let path = path.clone();
+                                wasm_bindgen_futures::spawn_local(async move {
+                                    match forge_send(ReqThreadRename {
+                                        id: id,
+                                        title: title,
+                                    }).await {
+                                        Ok(_) => {
+                                            forge_post(&host, &panel, PanelResult::Unused(Action::PanelExit));
+                                            if let Some(host) = host.upgrade() {
+                                                host_changed(&host, path);
+                                            }
+                                        },
+                                        Err(e) => forge_post(
+                                            &host,
+                                            &panel,
+                                            PanelResult::Replace(forge_error(String::new(), &e)),
+                                        ),
+                                    }
+                                });
+                                return PanelResult::Used;
+                            })),
+                        );
+                    },
+                    Action::ThreadAddProject => {
+                        let forge = forge.clone();
+                        let id = id.clone();
+                        wasm_bindgen_futures::spawn_local(async move {
+                            let host = forge.host.borrow().clone();
+                            let pick =
+                                forge_projects(
+                                    &forge,
+                                    format!("forge:/pick/{}/projects", id),
+                                    String::new(),
+                                    None,
+                                ).await;
+                            forge_post(&host, &panel, PanelResult::Open(pick));
+                        });
+                        return PanelResult::Used;
+                    },
+                    Action::ThreadDiff => {
+                        return PanelResult::Jump(format!("{}/diff", path), None);
+                    },
+                    Action::ThreadHalt => {
+                        let id = id.clone();
+                        let forge = forge.clone();
+                        wasm_bindgen_futures::spawn_local(async move {
+                            let result = if halted {
+                                forge_send(ReqThreadUnhalt { id: id }).await.map(|_| ())
+                            } else {
+                                forge_send(ReqThreadHalt { id: id }).await.map(|_| ())
+                            };
+                            if let Err(e) = result {
+                                let host = forge.host.borrow().clone();
+                                forge_post(&host, &panel, PanelResult::Open(forge_error(String::new(), &e)));
+                            }
+                        });
+                        return PanelResult::Used;
+                    },
+                    Action::Land => {
+                        let id = id.clone();
                         let forge = forge.clone();
                         wasm_bindgen_futures::spawn_local(async move {
                             let host = forge.host.borrow().clone();
-                            match forge_send(ReqBuildCreate { projects: projects }).await {
-                                Ok(created) => {
-                                    forge.composing.borrow_mut().remove(&compose);
-                                    let build =
-                                        forge_build(
-                                            &forge,
-                                            format!("forge:/build/{}", created.id),
-                                            created.id,
-                                            None,
-                                        ).await;
-                                    forge_post(&host, &panel, PanelResult::Replace(build));
+                            let lines = match forge_send(ReqThreadMerge { id: id.clone() }).await {
+                                Ok(RespThreadMerge::Merged { merged, target }) => {
+                                    let mut lines = vec![match target {
+                                        Some(_) => "Merged into the parent thread.".to_string(),
+                                        None => "Merged into main.".to_string(),
+                                    }];
+                                    lines.extend(merged.iter().map(|m| format!("{}: {}", m.project, m.commit)));
+                                    if merged.is_empty() {
+                                        lines = vec!["Nothing to merge: every branch is at its target.".to_string()];
+                                    }
+                                    lines
                                 },
-                                Err(e) => forge_post(
-                                    &host,
-                                    &panel,
-                                    PanelResult::Open(forge_error(String::new(), &e)),
-                                ),
-                            }
+                                Ok(RespThreadMerge::Busy) => vec![
+                                    "Not merged: claude is working or a file is being edited, here or in the parent thread."
+                                        .to_string(),
+                                ],
+                                Ok(RespThreadMerge::BuildFailed { errors }) => {
+                                    let mut lines = vec!["Not merged: the build of the merged result failed.".to_string()];
+                                    lines.extend(errors.iter().map(|e| format!("{} {}: {}", e.server, e.source, e.message)));
+                                    lines
+                                },
+                                Ok(RespThreadMerge::Conflicts { files, project }) => {
+                                    let mut lines =
+                                        vec![format!("Not merged: merging the target into {} conflicted. Resolve these files, then merge again:", project)];
+                                    lines.extend(files);
+                                    lines
+                                },
+                                Ok(RespThreadMerge::Raced { merged, project }) => {
+                                    let mut lines =
+                                        vec![format!("Stopped: {}'s base branch moved while merging.", project)];
+                                    lines.extend(merged.iter().map(|m| format!("Merged {}: {}", m.project, m.commit)));
+                                    lines
+                                },
+                                Err(e) => vec![e],
+                            };
+                            forge_post(&host, &panel, PanelResult::Open(MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
+                                act: Rc::new(|_, action, _| PanelResult::Unused(action)),
+                                detail: lines,
+                                empty: "",
+                                path: String::new(),
+                                rows: vec![],
+                                select: None,
+                                toolbar: vec![],
+                                watch: vec![],
+                            })));
                         });
                         return PanelResult::Used;
                     },
@@ -394,149 +660,188 @@ fn forge_compose(forge: &Rc<Forge>, compose: u64) -> Rc<dyn Panel> {
                 }
             }
         }),
-        detail: vec!["A new build: pick projects and the branch each starts from, then create it.".to_string()],
-        empty: "",
-        path: path.clone(),
-        rows: rows,
-        select: Some(format!("forge:/pick/{}/projects", compose)).filter(|_| add == 0),
-        toolbar: vec![
-            (Action::BuildAdd, "\u{e145}", "Add a project"),
-            (Action::BuildCreate, "\u{e86c}", "Create the build"),
-        ],
-        watch: vec![path],
-    });
-}
-
-async fn forge_build(forge: &Rc<Forge>, path: String, id: String, select: Option<String>) -> Rc<dyn Panel> {
-    let info = match forge_send(ReqBuildInfo { id: id.clone() }).await {
-        Ok(info) => info,
-        Err(e) => return forge_error(path, &e),
-    };
-    let workspace = match forge_workspace(forge, &id).await {
-        Ok(workspace) => workspace,
-        Err(e) => return forge_error(path, &e),
-    };
-    if let Some(host) = forge.host.borrow().upgrade() {
-        host_workspace_set(&host, Some(workspace));
-    }
-    let detail = info.projects.iter().map(|p| {
-        let mut state = vec![if p.updated {
-            "up to date with its base"
-        } else {
-            "behind its base"
-        }];
-        if p.staged {
-            state.push("staged changes");
-        }
-        if p.unstaged {
-            state.push("unstaged changes");
-        }
-        if p.merging {
-            state.push("merging");
-        }
-        return format!(
-            "{} from {} at {}: {}",
-            p.name,
-            p.base_branch,
-            &p.head[..p.head.len().min(10)],
-            state.join(", ")
-        );
-    }).collect();
-    return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
-        act: Rc::new({
-            let forge = forge.clone();
-            let id = id.clone();
-            move |_, action, _| {
-                if action != Action::Land {
-                    return PanelResult::Unused(action);
-                }
-                let id = id.clone();
-                let forge2 = forge.clone();
-                return PanelResult::Open(
-                    PromptPanel::prompt_new("Land: the merge commit's message", "", Rc::new(move |panel, message| {
-                        let host = forge2.host.borrow().clone();
-                        let id = id.clone();
-                        let forge = forge2.clone();
-                        wasm_bindgen_futures::spawn_local(async move {
-                            let lines = match forge_send(ReqBuildLand {
-                                id: id.clone(),
-                                message: message,
-                            }).await {
-                                Ok(RespBuildLand::Landed { landed }) => {
-                                    let mut lines = vec!["Landed.".to_string()];
-                                    lines.extend(landed.iter().map(|l| format!("{}: {}", l.project, l.commit)));
-                                    if landed.is_empty() {
-                                        lines =
-                                            vec!["Nothing to land: every build branch is at its base.".to_string()];
-                                    }
-                                    lines
-                                },
-                                Ok(RespBuildLand::Busy) => vec![
-                                    "Not landed: an ai session is running or a file is being edited.".to_string(),
-                                ],
-                                Ok(RespBuildLand::Merging { project }) => vec![
-                                    format!("Not landed: {} is in the middle of a merge.", project),
-                                ],
-                                Ok(RespBuildLand::Unstaged { project }) => vec![
-                                    format!("Not landed: {} has changes that aren't staged.", project),
-                                ],
-                                Ok(RespBuildLand::NotUpdated { project }) => vec![
-                                    format!(
-                                        "Not landed: {}'s build branch doesn't contain its base branch's latest commit; merge the base in first.",
-                                        project
-                                    ),
-                                ],
-                                Ok(RespBuildLand::Raced { landed, project }) => {
-                                    let mut lines =
-                                        vec![format!("Stopped: {}'s base branch moved while landing.", project)];
-                                    lines.extend(
-                                        landed.iter().map(|l| format!("Landed {}: {}", l.project, l.commit)),
-                                    );
-                                    lines
-                                },
-                                Err(e) => vec![e],
-                            };
-                            forge_post(&host, &panel, PanelResult::Replace({
-                                let forge: &Forge = &forge;
-                                let path: String = String::new();
-                                let lines: Vec<String> = lines;
-                                (|| -> Rc<dyn Panel> {
-                                    return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
-                                        act: Rc::new(|_, action, _| PanelResult::Unused(action)),
-                                        detail: lines,
-                                        empty: "",
-                                        path: path,
-                                        rows: vec![],
-                                        select: None,
-                                        toolbar: vec![],
-                                        watch: vec![],
-                                    });
-                                })()
-                            }));
-                            if let Some(host) = host.upgrade() {
-                                host_changed(&host, format!("forge:/build/{}", id));
-                            }
-                        });
-                        return PanelResult::Used;
-                    })),
-                );
-            }
-        }),
         detail: detail,
         empty: "",
         path: path.clone(),
-        rows: vec![MenuRow {
-            icon: Some("\u{e2c7}"),
-            target: Some((true, info.dir.clone())),
-            text: "Files".to_string(),
-        }, MenuRow {
-            icon: Some("\u{e0b7}"),
-            target: Some((false, format!("{}/ai", path))),
-            text: "AI".to_string(),
-        }],
+        rows: rows,
         select: select,
-        toolbar: vec![(Action::Land, "\u{e2c6}", "Land: merge every build branch into its base")],
+        toolbar: toolbar,
         watch: vec!["forge:".to_string(), path],
+    });
+}
+
+async fn forge_thread_turns(forge: &Rc<Forge>, path: String, id: String, select: Option<String>) -> Rc<dyn Panel> {
+    let info = match forge_send(ReqThreadInfo { id: id.clone() }).await {
+        Ok(info) => info,
+        Err(e) => return forge_error(path, &e),
+    };
+    let mut rows = vec![MenuRow {
+        icon: Some("\u{e5c4}"),
+        target: Some((true, format!("{}/0", path))),
+        text: "Start".to_string(),
+    }];
+    for turn in &info.thread.turns {
+        let kind = match turn.kind {
+            TurnKind::Ai => "ai",
+            TurnKind::Manual => "manual",
+            TurnKind::Merge => "merge",
+        };
+        let note = turn.messages.first().map(|m| m.text.lines().next().unwrap_or_default().to_string());
+        rows.push(MenuRow {
+            icon: Some(match turn.kind {
+                TurnKind::Ai => "\u{e0b7}",
+                TurnKind::Manual => "\u{e3c9}",
+                TurnKind::Merge => "\u{e2c6}",
+            }),
+            target: Some((true, format!("{}/{}", path, turn.number))),
+            text: format!("{}. {}  {}{}{}", turn.number, kind, forge_age(turn.ended_ms), match &turn.build {
+                Some(build) if !build.passed => "  (build failed)",
+                _ => "",
+            }, match note {
+                Some(note) => format!("  {}", note),
+                None => String::new(),
+            }),
+        });
+    }
+    let select = select.or_else(|| info.thread.turns.last().map(|t| format!("{}/{}", path, t.number)));
+    let watch = vec!["forge:".to_string(), format!("forge:/thread/{}", id)];
+    return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
+        act: Rc::new({
+            let forge = forge.clone();
+            move |panel, action, selected| {
+                if action != Action::ThreadNew {
+                    return PanelResult::Unused(action);
+                }
+                let Some(turn) = selected.filter(|i| *i > 0) else {
+                    return PanelResult::Open(forge_error(String::new(), "Select a turn to start the thread from"));
+                };
+                return forge_thread_create(&forge, panel, ThreadBase::Turn {
+                    thread: id.clone(),
+                    turn: turn as u64,
+                });
+            }
+        }),
+        detail: vec![],
+        empty: "",
+        path: path.clone(),
+        rows: rows,
+        select: select,
+        toolbar: vec![(Action::ThreadNew, "\u{e145}", "New thread from the selected turn")],
+        watch: watch,
+    });
+}
+
+async fn forge_thread_turn(
+    forge: &Rc<Forge>,
+    path: String,
+    id: String,
+    turn: u64,
+    select: Option<String>,
+) -> Rc<dyn Panel> {
+    let info = match forge_send(ReqThreadInfo { id: id.clone() }).await {
+        Ok(info) => info,
+        Err(e) => return forge_error(path, &e),
+    };
+    let mut detail = vec![];
+    let mut projects = vec![];
+    if turn == 0 {
+        detail.push("The code the thread started from.".to_string());
+        for (name, project) in &info.thread.projects {
+            projects.push((name.clone(), project.base_commit.clone()));
+        }
+    } else {
+        let Some(at) = info.thread.turns.get(turn as usize - 1) else {
+            return forge_error(path, "There's no such turn");
+        };
+        for message in &at.messages {
+            detail.push(format!("{}: {}", serde_json::to_value(message.role).unwrap().as_str().unwrap(), message.text));
+        }
+        if let Some(build) = &at.build {
+            detail.push(if build.passed {
+                "Build passed".to_string()
+            } else {
+                format!("Build failed: {} errors", build.errors.len())
+            });
+            for error in &build.errors {
+                detail.push(format!("{} {}: {}", error.server, error.source, error.message));
+            }
+        }
+        for (name, project) in &info.thread.projects {
+            if project.added_turn > turn {
+                continue;
+            }
+            projects.push((name.clone(), at.commits.get(name).unwrap_or(&project.base_commit).clone()));
+        }
+    }
+    let mut rows = vec![];
+    if turn > 0 {
+        rows.push(MenuRow {
+            icon: Some("\u{e86f}"),
+            target: Some((true, format!("{}/diff", path))),
+            text: "Diff".to_string(),
+        });
+    }
+    rows.extend(projects.iter().map(|(name, commit)| MenuRow {
+        icon: Some("\u{e2c7}"),
+        target: Some((true, format!("forge:/project/{}/{}", name, forge_rev_encode(&format!("thread:{}:{}", id, turn))))),
+        text: format!("{} at {}", name, &commit[..commit.len().min(10)]),
+    }));
+    let watch = vec!["forge:".to_string(), format!("forge:/thread/{}", id)];
+    return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
+        act: Rc::new({
+            let forge = forge.clone();
+            let path = path.clone();
+            move |panel, action, _| {
+                if action == Action::ThreadDiff && turn > 0 {
+                    return PanelResult::Jump(format!("{}/diff", path), None);
+                }
+                if action != Action::ThreadNew {
+                    return PanelResult::Unused(action);
+                }
+                if turn == 0 {
+                    return PanelResult::Open(forge_error(String::new(), "A thread starts from a turn, not the start"));
+                }
+                return forge_thread_create(&forge, panel, ThreadBase::Turn {
+                    thread: id.clone(),
+                    turn: turn,
+                });
+            }
+        }),
+        detail: detail,
+        empty: "No projects",
+        path: path.clone(),
+        rows: rows,
+        select: select,
+        toolbar: vec![(Action::ThreadNew, "\u{e145}", "New thread from this turn")],
+        watch: watch,
+    });
+}
+
+async fn forge_thread_diff(forge: &Rc<Forge>, path: String, id: String, turn: Option<u64>) -> Rc<dyn Panel> {
+    let diff = match forge_send(ReqThreadDiff {
+        id: id.clone(),
+        turn: turn,
+    }).await {
+        Ok(diff) => diff,
+        Err(e) => return forge_error(path, &e),
+    };
+    let mut detail = vec![];
+    for project in diff.projects {
+        if project.text.trim().is_empty() {
+            continue;
+        }
+        detail.push(format!("{}\n{}", project.project, project.text));
+    }
+    let watch = vec!["forge:".to_string(), format!("forge:/thread/{}", id)];
+    return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
+        act: Rc::new(|_, action, _| PanelResult::Unused(action)),
+        detail: detail,
+        empty: "No changes",
+        path: path,
+        rows: vec![],
+        select: None,
+        toolbar: vec![],
+        watch: watch,
     });
 }
 
@@ -549,7 +854,7 @@ async fn forge_open(
 ) -> Rc<dyn Panel> {
     if path.starts_with('/') {
         let Some(workspace) = host_workspace(&host) else {
-            return forge_error(path, "Open a build first");
+            return forge_error(path, "Open a thread first");
         };
         if dir {
             return host_list(&host, &workspace, path, select).await;
@@ -561,49 +866,16 @@ async fn forge_open(
     };
     let parts = rest.split('/').collect::<Vec<_>>();
     match parts.as_slice() {
-        [""] => {
-            return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
-                act: Rc::new(|_, action, _| {
-                    if action != Action::LogOut {
-                        return PanelResult::Unused(action);
-                    }
-                    wasm_bindgen_futures::spawn_local(async {
-                        let init = RequestInit::new();
-                        init.set_method("POST");
-                        _ =
-                            wasm_bindgen_futures::JsFuture::from(
-                                window().fetch_with_str_and_init("/logout", &init),
-                            ).await;
-                        _ = window().location().reload();
-                    });
-                    return PanelResult::Used;
-                }),
-                detail: vec![],
-                empty: "",
-                path: path,
-                rows: vec![MenuRow {
-                    icon: Some("\u{e2c7}"),
-                    target: Some((true, "forge:/projects".to_string())),
-                    text: "Projects".to_string(),
-                }, MenuRow {
-                    icon: Some("\u{e869}"),
-                    target: Some((true, "forge:/builds".to_string())),
-                    text: "Builds".to_string(),
-                }],
-                select: select,
-                toolbar: vec![(Action::LogOut, "\u{e9ba}", "Log out")],
-                watch: vec![],
-            });
-        },
+        [""] | ["projects"] => return forge_projects(&forge, "forge:/projects".to_string(), String::new(), select).await,
         ["projects", folder @ ..] => return forge_projects(
             &forge,
             "forge:/projects".to_string(),
             folder.join("/"),
             select,
         ).await,
-        ["pick", compose, "projects", folder @ ..] => return forge_projects(
+        ["pick", thread, "projects", folder @ ..] => return forge_projects(
             &forge,
-            format!("forge:/pick/{}/projects", compose),
+            format!("forge:/pick/{}/projects", thread),
             folder.join("/"),
             select,
         ).await,
@@ -618,46 +890,97 @@ async fn forge_open(
                     Err(e) => return forge_error(path, &e),
                 };
                 let pick =
-                    path
-                        .strip_prefix("forge:/pick/")
-                        .and_then(|rest| rest.split('/').next())
-                        .and_then(|n| n.parse::<u64>().ok());
+                    path.strip_prefix("forge:/pick/").and_then(|rest| rest.split('/').next()).map(|t| t.to_string());
                 let branches = listing.branches.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
-                let rows = listing.branches.iter().map(|branch| MenuRow {
+                let mut rows = listing.branches.iter().map(|branch| MenuRow {
                     icon: Some("\u{e0b6}"),
                     target: match pick {
                         Some(_) => None,
-                        None => Some((true, format!("forge:/project/{}/{}", project, {
-                            let branch: &str = &branch.name;
-                            (|| -> String {
-                                return branch.replace('%', "%25").replace('/', "%2F");
-                            })()
-                        }))),
+                        None => Some((true, format!("forge:/project/{}/{}", project, forge_rev_encode(&branch.name)))),
                     },
                     text: format!("{}  {}", branch.name, forge_age(branch.time_ms)),
-                }).collect();
+                }).collect::<Vec<_>>();
+                let mut merged = 0;
+                let mut watch = vec!["forge:".to_string(), "forge:/projects".to_string()];
+                if forge.logged_in && pick.is_none() {
+                    match forge_send(ReqThreadList { project: project.clone() }).await {
+                        Ok(listing) => {
+                            for thread in &listing.threads {
+                                if thread.state == ThreadState::Merged {
+                                    merged += 1;
+                                    continue;
+                                }
+                                rows.push(forge_thread_row(&project, thread));
+                            }
+                            if merged > 0 {
+                                rows.push(MenuRow {
+                                    icon: Some("\u{e876}"),
+                                    target: Some((true, format!("forge:/merged/{}", project))),
+                                    text: format!("Merged threads ({})", merged),
+                                });
+                            }
+                        },
+                        Err(e) => return forge_error(path, &e),
+                    }
+                    watch.push(format!("forge:/project/{}/threads", project));
+                }
+                let toolbar = if pick.is_none() && forge.logged_in {
+                    vec![(Action::ThreadNew, "\u{e145}", "New thread from the selected branch")]
+                } else {
+                    vec![]
+                };
                 return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
                     act: Rc::new({
                         let forge = forge.clone();
-                        move |_, action, selected| {
-                            let (Some(compose), Some(index), Action::Enter | Action::Choose) =
-                                (pick, selected, action) else {
-                                    return PanelResult::Unused(action);
-                                };
-                            if let Some(projects) = forge.composing.borrow_mut().get_mut(&compose) {
-                                projects.retain(|p| p.name != project);
-                                projects.push(BuildProject {
-                                    name: project.clone(),
-                                    base_branch: branches[index].clone(),
-                                });
+                        move |panel, action, selected| {
+                            match (&pick, action) {
+                                (Some(thread), Action::Enter | Action::Choose) => {
+                                    let Some(index) = selected else {
+                                        return PanelResult::Unused(action);
+                                    };
+                                    let thread = thread.clone();
+                                    let forge = forge.clone();
+                                    let project = project.clone();
+                                    let branch = branches[index].clone();
+                                    wasm_bindgen_futures::spawn_local(async move {
+                                        let host = forge.host.borrow().clone();
+                                        let result = forge_send(ReqThreadAddProject {
+                                            base_branch: branch,
+                                            id: thread.clone(),
+                                            project: project,
+                                        }).await;
+                                        let Some(host) = host.upgrade() else {
+                                            return;
+                                        };
+                                        match result {
+                                            Ok(_) => {
+                                                forge.threads.borrow_mut().remove(&thread);
+                                                host_workspace_set(&host, None);
+                                                let thread_path = format!("forge:/thread/{}", thread);
+                                                host_focus_path(&host, &thread_path);
+                                                host_changed(&host, thread_path);
+                                            },
+                                            Err(e) => (host_panel_host(&host).0)(
+                                                panel,
+                                                PanelResult::Open(forge_error(String::new(), &e)),
+                                            ),
+                                        }
+                                    });
+                                    return PanelResult::Used;
+                                },
+                                (None, Action::ThreadNew) => {
+                                    let Some(branch) = selected.and_then(|i| branches.get(i)) else {
+                                        return PanelResult::Open(
+                                            forge_error(String::new(), "Select a branch to start the thread from"),
+                                        );
+                                    };
+                                    return forge_thread_create(&forge, panel, ThreadBase::Main {
+                                        branch: branch.clone(),
+                                        project: project.clone(),
+                                    });
+                                },
+                                (_, action) => return PanelResult::Unused(action),
                             }
-                            let Some(host) = forge.host.borrow().upgrade() else {
-                                return PanelResult::Used;
-                            };
-                            let compose_path = format!("forge:/compose/{}", compose);
-                            host_focus_path(&host, &compose_path);
-                            host_changed(&host, compose_path);
-                            return PanelResult::Used;
                         }
                     }),
                     detail: vec![],
@@ -665,8 +988,38 @@ async fn forge_open(
                     path: path,
                     rows: rows,
                     select: select,
+                    toolbar: toolbar,
+                    watch: watch,
+                });
+            }.await;
+            inlined
+        },
+        ["merged", project] => return {
+            let forge: &Rc<Forge> = &forge;
+            let path: String = path.clone();
+            let project: String = project.to_string();
+            let select: Option<String> = select;
+            let inlined: Rc<dyn Panel> = async {
+                let listing = match forge_send(ReqThreadList { project: project.clone() }).await {
+                    Ok(listing) => listing,
+                    Err(e) => return forge_error(path, &e),
+                };
+                let rows =
+                    listing
+                        .threads
+                        .iter()
+                        .filter(|t| t.state == ThreadState::Merged)
+                        .map(|t| forge_thread_row(&project, t))
+                        .collect();
+                return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
+                    act: Rc::new(|_, action, _| PanelResult::Unused(action)),
+                    detail: vec![],
+                    empty: "No merged threads",
+                    path: path,
+                    rows: rows,
+                    select: select,
                     toolbar: vec![],
-                    watch: vec!["forge:".to_string(), "forge:/projects".to_string()],
+                    watch: vec!["forge:".to_string(), format!("forge:/project/{}/threads", project)],
                 });
             }.await;
             inlined
@@ -720,61 +1073,8 @@ async fn forge_open(
                 Err(e) => return Rc::new(ErrorPanel::error_new(path, false, &e)),
             }
         },
-        ["builds"] => return {
-            let forge: &Rc<Forge> = &forge;
-            let select: Option<String> = select;
-            let inlined: Rc<dyn Panel> = async {
-                let path = "forge:/builds".to_string();
-                let listing = match forge_send(ReqBuildList {}).await {
-                    Ok(listing) => listing,
-                    Err(e) => return forge_error(path, &e),
-                };
-                let rows = listing.builds.iter().map(|build| MenuRow {
-                    icon: Some("\u{e869}"),
-                    target: Some((true, format!("forge:/build/{}", build.id))),
-                    text: format!(
-                        "{}  {}",
-                        build
-                            .projects
-                            .iter()
-                            .map(|p| format!("{}@{}", p.name, p.base_branch))
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        forge_age(build.updated_ms)
-                    ),
-                }).collect();
-                return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
-                    act: Rc::new({
-                        let forge = forge.clone();
-                        move |_, action, _| {
-                            if action != Action::BuildNew {
-                                return PanelResult::Unused(action);
-                            }
-                            let compose = forge.next_compose.get();
-                            forge.next_compose.set(compose + 1);
-                            forge.composing.borrow_mut().insert(compose, vec![]);
-                            return PanelResult::Open(forge_compose(&forge, compose));
-                        }
-                    }),
-                    detail: vec![],
-                    empty: "No builds",
-                    path: path,
-                    rows: rows,
-                    select: select,
-                    toolbar: vec![(Action::BuildNew, "\u{e145}", "New build")],
-                    watch: vec!["forge:".to_string(), "forge:/builds".to_string()],
-                });
-            }.await;
-            inlined
-        },
-        ["compose", compose] => {
-            let Ok(compose) = compose.parse::<u64>() else {
-                return forge_error(path, "Not a build being composed");
-            };
-            return forge_compose(&forge, compose);
-        },
-        ["build", id] => return forge_build(&forge, path.clone(), id.to_string(), select).await,
-        ["build", id, "ai"] => {
+        ["thread", id] => return forge_thread(&forge, path.clone(), id.to_string(), select).await,
+        ["thread", id, "ai"] => {
             return match forge_workspace(&forge, id).await {
                 Ok(workspace) => {
                     host_workspace_set(&host, Some(workspace.clone()));
@@ -782,6 +1082,20 @@ async fn forge_open(
                 },
                 Err(e) => forge_error(path, &e),
             };
+        },
+        ["thread", id, "diff"] => return forge_thread_diff(&forge, path.clone(), id.to_string(), None).await,
+        ["thread", id, "turns"] => return forge_thread_turns(&forge, path.clone(), id.to_string(), select).await,
+        ["thread", id, "turns", turn] => {
+            let Ok(turn) = turn.parse::<u64>() else {
+                return forge_error(path, "Not a turn");
+            };
+            return forge_thread_turn(&forge, path.clone(), id.to_string(), turn, select).await;
+        },
+        ["thread", id, "turns", turn, "diff"] => {
+            let Ok(turn) = turn.parse::<u64>() else {
+                return forge_error(path, "Not a turn");
+            };
+            return forge_thread_diff(&forge, path.clone(), id.to_string(), Some(turn)).await;
         },
         _ => return forge_error(path, "Not a forge path"),
     }
@@ -876,14 +1190,12 @@ pub fn start_forge() {
         };
         panel_theme_apply(&theme);
         let forge = Rc::new(Forge {
-            builds: RefCell::new(HashMap::new()),
-            composing: RefCell::new(HashMap::new()),
             host: RefCell::new(Weak::new()),
             keys: keys.clone(),
             logged_in: start.logged_in,
-            next_compose: Cell::new(0),
             reconnect: RefCell::new(None),
             socket: RefCell::new(None),
+            threads: RefCell::new(HashMap::new()),
         });
         let open: HostOpen = Rc::new({
             let forge = forge.clone();
@@ -893,12 +1205,7 @@ pub fn start_forge() {
         });
         let host = host_new(keys, theme, open);
         *forge.host.borrow_mut() = Rc::downgrade(&host);
-        let root = if start.logged_in {
-            "forge:/"
-        } else {
-            "forge:/projects"
-        };
-        let root = forge_open(forge.clone(), host.clone(), true, root.to_string(), None).await;
+        let root = forge_open(forge.clone(), host.clone(), true, "forge:/projects".to_string(), None).await;
         forge_connect(&forge);
         set_root(vec![host.root.clone()]);
         host_start(&host, root);

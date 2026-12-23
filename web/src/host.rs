@@ -1821,9 +1821,10 @@ pub fn host_workspace_new(
     locks: Vec<Lock>,
     marks: Marks,
     editor_defaults: EditorDefaults,
+    single_session: bool,
 ) -> Rc<HostWorkspace> {
     return Rc::new(HostWorkspace {
-        ai: Ai::ai_new(keys, client.clone()),
+        ai: Ai::ai_new(keys, client.clone(), single_session),
         lang: Lang::lang_new(client.clone(), marks, editor_defaults),
         held: RefCell::new(HashSet::new()),
         locks: RefCell::new(

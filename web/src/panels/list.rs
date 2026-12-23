@@ -93,7 +93,12 @@ impl List {
                 row.ref_classes(&["merman_row_select"]);
             }
             if let Some(icon) = entry.icon {
-                row.ref_push(el("span").classes(&["merman_icon"]).text(icon));
+                let icon_el = el("span").classes(&["merman_icon"]).text(icon);
+                if icon == "\u{e863}" {
+                    // The autorenew glyph turns, so a row with it reads as working on something.
+                    icon_el.ref_classes(&["merman_icon_spin"]);
+                }
+                row.ref_push(icon_el);
             }
             for (text, color, font) in &entry.spans {
                 row.ref_push(

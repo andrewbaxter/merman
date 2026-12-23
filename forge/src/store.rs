@@ -22,8 +22,8 @@ impl Store {
         return self.dir.join("repos").join(format!("{}.git", project));
     }
 
-    pub fn store_build(&self, build: &str) -> PathBuf {
-        return self.dir.join("builds").join(build);
+    pub fn store_thread(&self, thread: &str) -> PathBuf {
+        return self.dir.join("threads").join(thread);
     }
 }
 

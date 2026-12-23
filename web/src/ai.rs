@@ -86,6 +86,7 @@ pub struct Ai {
     older: El,
     open: RefCell<HashSet<usize>>,
     start: Cell<usize>,
+    single_session: bool,
     pub status: Cell<AiStatus>,
     stick: Cell<bool>,
     this: Weak<Ai>,
@@ -158,17 +159,18 @@ impl Ai {
         return;
     }
 
-    pub fn ai_new(keys: Keymap, client: Client) -> Rc<Ai> {
+    pub fn ai_new(keys: Keymap, client: Client, single_session: bool) -> Rc<Ai> {
         let icon = el("span").classes(&["merman_status_icon"]);
-        let toolbar =
-            toolbar_new(
-                &[
-                    ("clear", "\u{e0b8}", "Clear: start a new session"),
-                    ("compact", "\u{e94d}", "Compact: summarize the session so far to free up context"),
-                    ("sessions", "\u{e889}", "Session: resume an earlier session"),
-                    ("model", "\u{ea4a}", "Model: choose the model"),
-                ],
-            );
+        let mut buttons = vec![];
+        if !single_session {
+            buttons.push(("clear", "\u{e0b8}", "Clear: start a new session"));
+        }
+        buttons.push(("compact", "\u{e94d}", "Compact: summarize the session so far to free up context"));
+        if !single_session {
+            buttons.push(("sessions", "\u{e889}", "Session: resume an earlier session"));
+        }
+        buttons.push(("model", "\u{ea4a}", "Model: choose the model"));
+        let toolbar = toolbar_new(&buttons);
         let older = el("div").classes(&["merman_ai_older"]).attr("hidden", "");
         let messages_el = el("div").classes(&["merman_ai_messages"]);
         let log = el("div").classes(&["merman_ai_log"]).push(older.clone()).push(messages_el.clone());
@@ -192,6 +194,7 @@ impl Ai {
             keys: keys,
             messages: RefCell::new(vec![]),
             history: Cell::new(false),
+            single_session: single_session,
             this: this.clone(),
         });
         older.ref_on("click", {
@@ -463,11 +466,11 @@ impl Panel for Ai {
             let Some(ai) = self.this.upgrade() else {
                 return PanelResult::Used;
             };
-            if text == "/clear" {
+            if text == "/clear" && !self.single_session {
                 ai.ai_clear();
                 return PanelResult::Used;
             }
-            if text == "/resume" {
+            if text == "/resume" && !self.single_session {
                 return self.ai_sessions();
             }
             ai.ai_send(text);

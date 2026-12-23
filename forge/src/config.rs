@@ -9,6 +9,9 @@ use {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpecForge {
+    /// How many times a failing build is sent back to claude before an ai turn closes
+    /// with the failure recorded. Default 3.
+    pub build_retries: Option<u32>,
     pub editor: PathBuf,
     pub git: SpecForgeGit,
     pub import: PathBuf,
