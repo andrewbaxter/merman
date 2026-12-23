@@ -1,4 +1,5 @@
 use good_ormning::sqlite::{
+    query::expr::SerialExpr,
     GenerateArgs,
     Version,
     VersionHandle,
@@ -9,6 +10,23 @@ use good_ormning::sqlite::{
         field_str,
     },
 };
+
+fn docs(version: &VersionHandle) {
+    let doc = version.table("doc");
+    doc.rowid_field(None);
+    let doc_path = doc.field("path", field_str().build());
+    doc.field("position", field_i64().build());
+    doc.field("contents", field_bytes().build());
+    doc.unique_index("doc_path", &[&doc_path]);
+    let doc_level = version.table("doc_level");
+    doc_level.rowid_field(None);
+    let doc_level_doc = doc_level.field("doc", field_i64().build());
+    let doc_seq = doc_level.field("seq", field_i64().build());
+    doc_level.field("editor", field_str().build());
+    doc_level.field("data", field_bytes().build());
+    doc_level.unique_index("doc_level_doc_seq", &[&doc_level_doc, &doc_seq]);
+    return;
+}
 
 fn history(version: &VersionHandle) {
     let file = version.table("file");
@@ -26,23 +44,6 @@ fn history(version: &VersionHandle) {
     level.field("select_before", field_str().opt().build());
     level.field("select_after", field_str().opt().build());
     level.unique_index("level_file_seq", &[&level_file, &seq]);
-    return;
-}
-
-fn docs(version: &VersionHandle) {
-    let doc = version.table("doc");
-    doc.rowid_field(None);
-    let doc_path = doc.field("path", field_str().build());
-    doc.field("position", field_i64().build());
-    doc.field("contents", field_bytes().build());
-    doc.unique_index("doc_path", &[&doc_path]);
-    let doc_level = version.table("doc_level");
-    doc_level.rowid_field(None);
-    let doc_level_doc = doc_level.field("doc", field_i64().build());
-    let doc_seq = doc_level.field("seq", field_i64().build());
-    doc_level.field("editor", field_str().build());
-    doc_level.field("data", field_bytes().build());
-    doc_level.unique_index("doc_level_doc_seq", &[&doc_level_doc, &doc_seq]);
     return;
 }
 
@@ -64,8 +65,20 @@ fn main() {
     editor.rowid_field(None);
     let editor_path = editor.field("path", field_str().build());
     editor.unique_index("editor_path", &[&editor_path]);
+    let v3 = Version::new();
+    history(&v3);
+    docs(&v3);
+    let root = v3.table("root");
+    root.rowid_field(None);
+    let root_path = root.field("path", field_str().build());
+    root.unique_index("root_path", &[&root_path]);
+    let editor = v3.table("editor");
+    editor.rowid_field(None);
+    let editor_path = editor.field("path", field_str().build());
+    editor.field("disabled", field_i64().migrate_fill(SerialExpr::LitI64(0)).build());
+    editor.unique_index("editor_path", &[&editor_path]);
     generate(GenerateArgs {
-        versions: vec![(0usize, v0.build()), (1usize, v1.build()), (2usize, v2.build())],
+        versions: vec![(0usize, v0.build()), (1usize, v1.build()), (2usize, v2.build()), (3usize, v3.build())],
         ..Default::default()
     }).unwrap();
 }

@@ -3191,6 +3191,7 @@ name = "merman_forge"
 version = "0.1.0"
 dependencies = [
  "aargvark",
+ "base64 0.22.1",
  "foyer",
  "futures",
  "glove",

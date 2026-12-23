@@ -1,10 +1,59 @@
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doc_history() {
+        let dir = std::env::temp_dir().join(format!("merman_doc_history_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("strokes.bin");
+        let history = History {
+            db: Mutex::new(dbm::migrate(rusqlite::Connection::open_in_memory().unwrap(), None).unwrap()),
+            docs: Mutex::new(HashMap::new()),
+            files: Mutex::new(HashMap::new()),
+            written: Box::new(|_| { }),
+        };
+        let mut docs = HashMap::new();
+        {
+            let mut db = history.db.lock().unwrap();
+            let state = history.history_doc_state(&mut db, &mut docs, &path).unwrap();
+            assert!(state.contents.is_empty());
+            assert_eq!(state.position, 0);
+            history_doc_level_push(&mut db, state, "e1", b"L1", b"AB".to_vec()).unwrap();
+            assert_eq!((state.position, state.revision, state.dirty), (1, 1, true));
+        }
+        {
+            let mut held = history.docs.lock().unwrap();
+            held.insert(path.clone(), docs.remove(&path).unwrap());
+        }
+        history.history_doc_write(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"AB");
+        let mut docs = HashMap::new();
+        docs.insert(path.clone(), history.docs.lock().unwrap().remove(&path).unwrap());
+        let mut db = history.db.lock().unwrap();
+        let state = docs.get_mut(&path).unwrap();
+        assert!(!state.dirty);
+        std::fs::write(&path, b"XY").unwrap();
+        assert!(history_doc_take_disk(&mut db, state, &path).unwrap());
+        assert_eq!((state.contents.clone(), state.position, state.dirty), (b"XY".to_vec(), 2, false));
+        let level = good_query_opt!(
+            dbm,
+            "select editor, data from doc_level where doc = ${i64 = state.id} and seq = ${i64 = 1}";
+            &mut *db
+        ).unwrap().unwrap();
+        assert_eq!((level.editor, level.data), ("".to_string(), vec![]));
+        let mut reloaded = HashMap::new();
+        let state = history.history_doc_state(&mut db, &mut reloaded, &path).unwrap();
+        assert_eq!((state.contents.clone(), state.position), (b"XY".to_vec(), 2));
+        std::fs::write(&path, b"ZZ").unwrap();
+        let mut reloaded = HashMap::new();
+        let state = history.history_doc_state(&mut db, &mut reloaded, &path).unwrap();
+        assert_eq!((state.contents.clone(), state.position), (b"ZZ".to_vec(), 0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 use {
-    merman_files::compress::{
-        encode_document,
-        format_document,
-        read_document,
-    },
-    merman_core::spec::SpecCompression,
     good_ormning::sqlite::{
         good_query,
         good_query_many,
@@ -22,6 +71,12 @@ use {
             SetTarget,
             patch_apply_json,
         },
+        spec::SpecCompression,
+    },
+    merman_files::compress::{
+        encode_document,
+        format_document,
+        read_document,
     },
     serde_json::Value,
     std::{
@@ -57,25 +112,30 @@ pub fn apply_all(value: &mut Value, patches: &[Patch]) -> Result<Vec<(Patch, Pat
     return Ok(steps);
 }
 
-pub struct FileState {
-    pub compression: SpecCompression,
-    pub disk: String,
-    pub dirty: bool,
-    pub id: i64,
-    pub mergeable: bool,
-    pub position: i64,
-    pub revision: u64,
-    pub unwritten_revision: u64,
-    pub value: Value,
-    pub write: Option<JoinHandle<()>>,
-}
-
 pub struct DocState {
     pub contents: Vec<u8>,
     pub dirty: bool,
     pub id: i64,
     pub position: i64,
     pub revision: u64,
+    pub write: Option<JoinHandle<()>>,
+}
+
+pub struct EditorMark {
+    pub disabled: bool,
+    pub path: String,
+}
+
+pub struct FileState {
+    pub compression: SpecCompression,
+    pub dirty: bool,
+    pub disk: String,
+    pub id: i64,
+    pub mergeable: bool,
+    pub position: i64,
+    pub revision: u64,
+    pub unwritten_revision: u64,
+    pub value: Value,
     pub write: Option<JoinHandle<()>>,
 }
 
@@ -87,6 +147,152 @@ pub struct History {
 }
 
 impl History {
+    pub fn history_doc_schedule_write(self: &Arc<Self>, path: &Path) {
+        let task = tokio::spawn({
+            let history = self.clone();
+            let path = path.to_path_buf();
+            async move {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if let Err(e) = history.history_doc_write(&path) {
+                    eprintln!("Error writing {}: {}", path.display(), e);
+                }
+            }
+        });
+        let mut docs = self.docs.lock().unwrap();
+        let Some(state) = docs.get_mut(path) else {
+            return;
+        };
+        if let Some(old) = state.write.replace(task) {
+            old.abort();
+        }
+    }
+
+    pub fn history_doc_state<
+        'a,
+    >(
+        &self,
+        db: &mut dbm::Db<rusqlite::Connection>,
+        docs: &'a mut HashMap<PathBuf, DocState>,
+        path: &Path,
+    ) -> Result<&'a mut DocState, loga::Error> {
+        if !docs.contains_key(path) {
+            let path_text = path.to_string_lossy().into_owned();
+            let disk = match std::fs::read(path) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+                Err(e) => return Err(
+                    loga::err_with("Error reading the document", ea!(path = path.display(), err = e)),
+                ),
+            };
+            let row = good_query_opt!(
+                dbm,
+                "select rowid, position, contents from doc where path = ${string = &path_text}";
+                &mut *db
+            ).map_err(|e| loga::err(e.to_string()))?;
+            let (id, position) = match row {
+                Some(r) if r.contents == disk => (r.rowid, r.position),
+                Some(r) => {
+                    eprintln!("Starting the undo history of {} over: the file changed outside", path.display());
+                    good_query!(
+                        dbm,
+                        "delete from doc_level where doc = ${i64 = r.rowid}";
+                        &mut *db
+                    ).map_err(|e| loga::err(e.to_string()))?;
+                    good_query!(
+                        dbm,
+                        "update doc set position = 0, contents = ${bytes = &disk} where rowid = ${i64 = r.rowid}";
+                        &mut *db
+                    ).map_err(|e| loga::err(e.to_string()))?;
+                    (r.rowid, 0)
+                },
+                None => {
+                    let id = good_query_one!(
+                        dbm,
+                        "insert into doc (path, position, contents) values (${string = &path_text}, 0, ${bytes = &disk}) returning rowid";
+                        &mut *db
+                    ).map_err(|e| loga::err(e.to_string()))?;
+                    (id, 0)
+                },
+            };
+            docs.insert(path.to_path_buf(), DocState {
+                contents: disk,
+                dirty: false,
+                id: id,
+                position: position,
+                revision: 0,
+                write: None,
+            });
+        }
+        return Ok(docs.get_mut(path).unwrap());
+    }
+
+    pub fn history_doc_write(&self, path: &Path) -> Result<(), loga::Error> {
+        let mut db = self.db.lock().unwrap();
+        let mut docs = self.docs.lock().unwrap();
+        let Some(state) = docs.get_mut(path) else {
+            return Ok(());
+        };
+        if !state.dirty {
+            return Ok(());
+        }
+        let temp =
+            path.with_file_name(
+                format!(
+                    ".{}.merman_write",
+                    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                ),
+            );
+        std::fs::write(&temp, &state.contents).context_with("Error writing file", ea!(path = temp.display()))?;
+        std::fs::rename(&temp, path).context_with("Error replacing file", ea!(path = path.display()))?;
+        (self.written)(path);
+        state.dirty = false;
+        good_query!(
+            dbm,
+            "update doc set contents = ${bytes = &state.contents} where rowid = ${i64 = state.id}";
+            &mut *db
+        ).map_err(|e| loga::err(e.to_string()))?;
+        return Ok(());
+    }
+
+    pub fn history_editor_disable(&self, path: &str, disabled: bool) -> Result<(), loga::Error> {
+        let mut db = self.db.lock().unwrap();
+        let exists = good_query_opt!(
+            dbm,
+            "select rowid from editor where path = ${string = path}";
+            &mut *db
+        ).map_err(|e| loga::err(e.to_string()))?;
+        if exists.is_none() {
+            return Err(loga::err_with("There's no such editor", ea!(path = path)));
+        }
+        good_query!(
+            dbm,
+            "update editor set disabled = ${i64 = disabled as i64} where path = ${string = path}";
+            &mut *db
+        ).map_err(|e| loga::err(e.to_string()))?;
+        return Ok(());
+    }
+
+    pub fn history_editor_remove(&self, path: &str) -> Result<(), loga::Error> {
+        good_query!(
+            dbm,
+            "delete from editor where path = ${string = path}";
+            &mut *self.db.lock().unwrap()
+        ).map_err(|e| loga::err(e.to_string()))?;
+        return Ok(());
+    }
+
+    pub fn history_editors(&self) -> Result<Vec<EditorMark>, loga::Error> {
+        let rows = good_query_many!(
+            dbm,
+            "select path, disabled from editor order by path";
+            &mut *self.db.lock().unwrap()
+        ).map_err(|e| loga::err_with("Error reading the marked editors", ea!(err = e.to_string())))?;
+        return Ok(rows.into_iter().map(|r| EditorMark {
+            disabled: r.disabled != 0,
+            path: r.path,
+        }).collect());
+    }
+
     pub fn history_schedule_write(self: &Arc<Self>, path: &Path) {
         let task = tokio::spawn({
             let history = self.clone();
@@ -210,113 +416,6 @@ impl History {
         return Ok(files.get_mut(path).unwrap());
     }
 
-    pub fn history_doc_state<
-        'a,
-    >(
-        &self,
-        db: &mut dbm::Db<rusqlite::Connection>,
-        docs: &'a mut HashMap<PathBuf, DocState>,
-        path: &Path,
-    ) -> Result<&'a mut DocState, loga::Error> {
-        if !docs.contains_key(path) {
-            let path_text = path.to_string_lossy().into_owned();
-            let disk = match std::fs::read(path) {
-                Ok(bytes) => bytes,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
-                Err(e) => return Err(
-                    loga::err_with("Error reading the document", ea!(path = path.display(), err = e)),
-                ),
-            };
-            let row = good_query_opt!(
-                dbm,
-                "select rowid, position, contents from doc where path = ${string = &path_text}";
-                &mut *db
-            ).map_err(|e| loga::err(e.to_string()))?;
-            let (id, position) = match row {
-                Some(r) if r.contents == disk => (r.rowid, r.position),
-                Some(r) => {
-                    eprintln!("Starting the undo history of {} over: the file changed outside", path.display());
-                    good_query!(
-                        dbm,
-                        "delete from doc_level where doc = ${i64 = r.rowid}";
-                        &mut *db
-                    ).map_err(|e| loga::err(e.to_string()))?;
-                    good_query!(
-                        dbm,
-                        "update doc set position = 0, contents = ${bytes = &disk} where rowid = ${i64 = r.rowid}";
-                        &mut *db
-                    ).map_err(|e| loga::err(e.to_string()))?;
-                    (r.rowid, 0)
-                },
-                None => {
-                    let id = good_query_one!(
-                        dbm,
-                        "insert into doc (path, position, contents) values (${string = &path_text}, 0, ${bytes = &disk}) returning rowid";
-                        &mut *db
-                    ).map_err(|e| loga::err(e.to_string()))?;
-                    (id, 0)
-                },
-            };
-            docs.insert(path.to_path_buf(), DocState {
-                contents: disk,
-                dirty: false,
-                id: id,
-                position: position,
-                revision: 0,
-                write: None,
-            });
-        }
-        return Ok(docs.get_mut(path).unwrap());
-    }
-
-    pub fn history_doc_schedule_write(self: &Arc<Self>, path: &Path) {
-        let task = tokio::spawn({
-            let history = self.clone();
-            let path = path.to_path_buf();
-            async move {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                if let Err(e) = history.history_doc_write(&path) {
-                    eprintln!("Error writing {}: {}", path.display(), e);
-                }
-            }
-        });
-        let mut docs = self.docs.lock().unwrap();
-        let Some(state) = docs.get_mut(path) else {
-            return;
-        };
-        if let Some(old) = state.write.replace(task) {
-            old.abort();
-        }
-    }
-
-    pub fn history_doc_write(&self, path: &Path) -> Result<(), loga::Error> {
-        let mut db = self.db.lock().unwrap();
-        let mut docs = self.docs.lock().unwrap();
-        let Some(state) = docs.get_mut(path) else {
-            return Ok(());
-        };
-        if !state.dirty {
-            return Ok(());
-        }
-        let temp =
-            path.with_file_name(
-                format!(
-                    ".{}.merman_write",
-                    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-                ),
-            );
-        std::fs::write(&temp, &state.contents).context_with("Error writing file", ea!(path = temp.display()))?;
-        std::fs::rename(&temp, path).context_with("Error replacing file", ea!(path = path.display()))?;
-        (self.written)(path);
-        state.dirty = false;
-        good_query!(
-            dbm,
-            "update doc set contents = ${bytes = &state.contents} where rowid = ${i64 = state.id}";
-            &mut *db
-        ).map_err(|e| loga::err(e.to_string()))?;
-        return Ok(());
-    }
-
     pub fn history_write(&self, path: &Path) -> Result<(), loga::Error> {
         let mut db = self.db.lock().unwrap();
         let mut files = self.files.lock().unwrap();
@@ -350,92 +449,6 @@ impl History {
         ).map_err(|e| loga::err(e.to_string()))?;
         return Ok(());
     }
-}
-
-pub fn history_open(path: &Path, written: Box<dyn Fn(&Path) + Send + Sync>) -> Result<Arc<History>, loga::Error> {
-    std::fs::create_dir_all(
-        path.parent().unwrap(),
-    ).context_with("Error creating the undo history directory", ea!(path = path.display()))?;
-    let db =
-        rusqlite::Connection::open(
-            path,
-        ).context_with("Error opening the undo history database", ea!(path = path.display()))?;
-    let db = dbm::migrate(db, None).map_err(|e| loga::err_with(e.to_string(), ea!(path = path.display())))?;
-    return Ok(Arc::new(History {
-        db: Mutex::new(db),
-        docs: Mutex::new(HashMap::new()),
-        files: Mutex::new(HashMap::new()),
-        written: written,
-    }));
-}
-
-pub fn history_level_push(
-    db: &mut dbm::Db<rusqlite::Connection>,
-    state: &mut FileState,
-    steps: &[(Patch, Patch)],
-    select_before: Option<String>,
-    select_after: Option<String>,
-) -> Result<(), loga::Error> {
-    good_query!(
-        dbm,
-        "delete from level where file = ${i64 = state.id} and seq >= ${i64 = state.position}";
-        &mut *db
-    ).map_err(|e| loga::err(e.to_string()))?;
-    good_query!(
-        dbm,
-        "insert into level (file, seq, steps, select_before, select_after) values (${i64 = state.id}, ${i64 = state.position}, ${string = &serde_json::to_string(steps).unwrap()}, ${opt string = select_before.as_deref()}, ${opt string = select_after.as_deref()})";
-        &mut *db
-    ).map_err(|e| loga::err(e.to_string()))?;
-    state.position += 1;
-    good_query!(
-        dbm,
-        "update file set position = ${i64 = state.position}, disk_position = case when disk_position >= ${i64 = state.position} then null else disk_position end where rowid = ${i64 = state.id}";
-        &mut *db
-    ).map_err(|e| loga::err(e.to_string()))?;
-    return Ok(());
-}
-
-pub fn history_take_disk(
-    db: &mut dbm::Db<rusqlite::Connection>,
-    state: &mut FileState,
-    path: &Path,
-) -> Result<bool, loga::Error> {
-    let text = read_document(path, state.compression)?;
-    if text == state.disk {
-        return Ok(false);
-    }
-    let Ok(value) = source_parse(&text) else {
-        return Ok(false);
-    };
-    let unwritten = state.dirty;
-    if let Some(write) = state.write.take() {
-        write.abort();
-    }
-    if value != state.value {
-        let old = std::mem::replace(&mut state.value, value.clone());
-        history_level_push(db, state, &[(Patch::Set {
-            path: vec![],
-            target: SetTarget::Document,
-            value: value,
-        }, Patch::Set {
-            path: vec![],
-            target: SetTarget::Document,
-            value: old,
-        })], None, None)?;
-        state.revision += 1;
-        if unwritten {
-            state.unwritten_revision = state.revision;
-        }
-    }
-    state.disk = text;
-    state.dirty = false;
-    state.mergeable = false;
-    good_query!(
-        dbm,
-        "update file set disk = ${string = &state.disk}, disk_position = ${opt i64 = Some(state.position)} where rowid = ${i64 = state.id}";
-        &mut *db
-    ).map_err(|e| loga::err(e.to_string()))?;
-    return Ok(true);
 }
 
 pub fn history_doc_level_push(
@@ -493,57 +506,88 @@ pub fn history_doc_take_disk(
     return Ok(true);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub fn history_level_push(
+    db: &mut dbm::Db<rusqlite::Connection>,
+    state: &mut FileState,
+    steps: &[(Patch, Patch)],
+    select_before: Option<String>,
+    select_after: Option<String>,
+) -> Result<(), loga::Error> {
+    good_query!(
+        dbm,
+        "delete from level where file = ${i64 = state.id} and seq >= ${i64 = state.position}";
+        &mut *db
+    ).map_err(|e| loga::err(e.to_string()))?;
+    good_query!(
+        dbm,
+        "insert into level (file, seq, steps, select_before, select_after) values (${i64 = state.id}, ${i64 = state.position}, ${string = &serde_json::to_string(steps).unwrap()}, ${opt string = select_before.as_deref()}, ${opt string = select_after.as_deref()})";
+        &mut *db
+    ).map_err(|e| loga::err(e.to_string()))?;
+    state.position += 1;
+    good_query!(
+        dbm,
+        "update file set position = ${i64 = state.position}, disk_position = case when disk_position >= ${i64 = state.position} then null else disk_position end where rowid = ${i64 = state.id}";
+        &mut *db
+    ).map_err(|e| loga::err(e.to_string()))?;
+    return Ok(());
+}
 
-    #[test]
-    fn doc_history() {
-        let dir = std::env::temp_dir().join(format!("merman_doc_history_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("strokes.bin");
-        let history = History {
-            db: Mutex::new(dbm::migrate(rusqlite::Connection::open_in_memory().unwrap(), None).unwrap()),
-            docs: Mutex::new(HashMap::new()),
-            files: Mutex::new(HashMap::new()),
-            written: Box::new(|_| { }),
-        };
-        let mut docs = HashMap::new();
-        {
-            let mut db = history.db.lock().unwrap();
-            let state = history.history_doc_state(&mut db, &mut docs, &path).unwrap();
-            assert!(state.contents.is_empty());
-            assert_eq!(state.position, 0);
-            history_doc_level_push(&mut db, state, "e1", b"L1", b"AB".to_vec()).unwrap();
-            assert_eq!((state.position, state.revision, state.dirty), (1, 1, true));
-        }
-        {
-            let mut held = history.docs.lock().unwrap();
-            held.insert(path.clone(), docs.remove(&path).unwrap());
-        }
-        history.history_doc_write(&path).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"AB");
-        let mut docs = HashMap::new();
-        docs.insert(path.clone(), history.docs.lock().unwrap().remove(&path).unwrap());
-        let mut db = history.db.lock().unwrap();
-        let state = docs.get_mut(&path).unwrap();
-        assert!(!state.dirty);
-        std::fs::write(&path, b"XY").unwrap();
-        assert!(history_doc_take_disk(&mut db, state, &path).unwrap());
-        assert_eq!((state.contents.clone(), state.position, state.dirty), (b"XY".to_vec(), 2, false));
-        let level = good_query_opt!(
-            dbm,
-            "select editor, data from doc_level where doc = ${i64 = state.id} and seq = ${i64 = 1}";
-            &mut *db
-        ).unwrap().unwrap();
-        assert_eq!((level.editor, level.data), ("".to_string(), vec![]));
-        let mut reloaded = HashMap::new();
-        let state = history.history_doc_state(&mut db, &mut reloaded, &path).unwrap();
-        assert_eq!((state.contents.clone(), state.position), (b"XY".to_vec(), 2));
-        std::fs::write(&path, b"ZZ").unwrap();
-        let mut reloaded = HashMap::new();
-        let state = history.history_doc_state(&mut db, &mut reloaded, &path).unwrap();
-        assert_eq!((state.contents.clone(), state.position), (b"ZZ".to_vec(), 0));
-        std::fs::remove_dir_all(&dir).unwrap();
+pub fn history_open(path: &Path, written: Box<dyn Fn(&Path) + Send + Sync>) -> Result<Arc<History>, loga::Error> {
+    std::fs::create_dir_all(
+        path.parent().unwrap(),
+    ).context_with("Error creating the undo history directory", ea!(path = path.display()))?;
+    let db =
+        rusqlite::Connection::open(
+            path,
+        ).context_with("Error opening the undo history database", ea!(path = path.display()))?;
+    let db = dbm::migrate(db, None).map_err(|e| loga::err_with(e.to_string(), ea!(path = path.display())))?;
+    return Ok(Arc::new(History {
+        db: Mutex::new(db),
+        docs: Mutex::new(HashMap::new()),
+        files: Mutex::new(HashMap::new()),
+        written: written,
+    }));
+}
+
+pub fn history_take_disk(
+    db: &mut dbm::Db<rusqlite::Connection>,
+    state: &mut FileState,
+    path: &Path,
+) -> Result<bool, loga::Error> {
+    let text = read_document(path, state.compression)?;
+    if text == state.disk {
+        return Ok(false);
     }
+    let Ok(value) = source_parse(&text) else {
+        return Ok(false);
+    };
+    let unwritten = state.dirty;
+    if let Some(write) = state.write.take() {
+        write.abort();
+    }
+    if value != state.value {
+        let old = std::mem::replace(&mut state.value, value.clone());
+        history_level_push(db, state, &[(Patch::Set {
+            path: vec![],
+            target: SetTarget::Document,
+            value: value,
+        }, Patch::Set {
+            path: vec![],
+            target: SetTarget::Document,
+            value: old,
+        })], None, None)?;
+        state.revision += 1;
+        if unwritten {
+            state.unwritten_revision = state.revision;
+        }
+    }
+    state.disk = text;
+    state.dirty = false;
+    state.mergeable = false;
+    good_query!(
+        dbm,
+        "update file set disk = ${string = &state.disk}, disk_position = ${opt i64 = Some(state.position)} where rowid = ${i64 = state.id}";
+        &mut *db
+    ).map_err(|e| loga::err(e.to_string()))?;
+    return Ok(true);
 }

@@ -17,7 +17,7 @@ use {
     std::collections::HashMap,
 };
 
-pub const ACTIONS: [(Action, &str); 94] =
+pub const ACTIONS: [(Action, &str); 101] =
     [
         (Action::Undo, "undo"),
         (Action::Redo, "redo"),
@@ -113,6 +113,13 @@ pub const ACTIONS: [(Action, &str); 94] =
         (Action::VisibilityToggle, "visibility_toggle"),
         (Action::LogIn, "log_in"),
         (Action::LogOut, "log_out"),
+        (Action::EditorDisable, "editor_disable"),
+        (Action::EditorRemove, "editor_remove"),
+        (Action::GithubTokenSet, "github_token_set"),
+        (Action::GithubTokenClear, "github_token_clear"),
+        (Action::GithubImport, "github_import"),
+        (Action::ProjectHiddenToggle, "project_hidden_toggle"),
+        (Action::ProjectPush, "project_push"),
     ];
 const NAMED_KEYS: [(&str, KeyName); 164] =
     [
@@ -295,7 +302,9 @@ pub enum Action {
     Delete,
     DeleteNext,
     DeletePrevious,
+    EditorDisable,
     EditorOpen,
+    EditorRemove,
     EditorToggle,
     Enter,
     Exit,
@@ -315,6 +324,9 @@ pub enum Action {
     GatherPreviousLine,
     GatherPreviousLineStart,
     GatherPreviousWord,
+    GithubImport,
+    GithubTokenClear,
+    GithubTokenSet,
     HistoryBack,
     HistoryForward,
     InsertAfter,
@@ -339,7 +351,9 @@ pub enum Action {
     PreviousGlyph,
     PreviousLine,
     PreviousWord,
+    ProjectHiddenToggle,
     ProjectNew,
+    ProjectPush,
     Redo,
     ReleaseAll,
     ReleaseNext,
@@ -494,6 +508,13 @@ impl Keymap {
                     (Action::ThreadDiff, &[&[alt(KeyName::Char('d'))]]),
                     (Action::Land, &[&[alt(KeyName::Char('l'))]]),
                     (Action::VisibilityToggle, &[&[alt(KeyName::Char('t'))]]),
+                    (Action::EditorDisable, &[&[alt(KeyName::Char('s'))]]),
+                    (Action::EditorRemove, &[&[alt(KeyName::Char('x'))]]),
+                    (Action::GithubTokenSet, &[&[alt(KeyName::Char('k'))]]),
+                    (Action::GithubTokenClear, &[&[alt(KeyName::Char('j'))]]),
+                    (Action::GithubImport, &[&[alt(KeyName::Char('g'))]]),
+                    (Action::ProjectHiddenToggle, &[&[alt(KeyName::Char('v'))]]),
+                    (Action::ProjectPush, &[&[alt(KeyName::Char('u'))]]),
                     (Action::HistoryBack, &[&[alt(KeyName::Surface)]]),
                     (Action::HistoryForward, &[&[alt(KeyName::Dive)]]),
                     (Action::Undo, &[&[ctrl(KeyName::Char('z'))]]),

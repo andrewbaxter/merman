@@ -59,6 +59,15 @@ glove::reqresp!(pub forge {
     ProjectCreate(ReqProjectCreate) => RespProjectCreate,
     FolderCreate(ReqFolderCreate) => RespFolderCreate,
     ProjectVisibility(ReqProjectVisibility) => RespProjectVisibility,
+    ProjectHidden(ReqProjectHidden) => RespProjectHidden,
+    ProjectAll(ReqProjectAll) => RespProjectAll,
+    ProjectPush(ReqProjectPush) => RespProjectPush,
+    EditorList(ReqEditorList) => RespEditorList,
+    EditorSet(ReqEditorSet) => RespEditorSet,
+    EditorRemove(ReqEditorRemove) => RespEditorRemove,
+    GithubInfo(ReqGithubInfo) => RespGithubInfo,
+    GithubTokenSet(ReqGithubTokenSet) => RespGithubTokenSet,
+    GithubImport(ReqGithubImport) => RespGithubImport,
     ThreadList(ReqThreadList) => RespThreadList,
     ThreadInfo(ReqThreadInfo) => RespThreadInfo,
     ThreadCreate(ReqThreadCreate) => RespThreadCreate,
@@ -129,6 +138,14 @@ pub struct EditorDefaults {
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
+pub struct EditorInfo {
+    pub disabled: bool,
+    pub display: String,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct EditorOutput {
     pub name: String,
     pub source: Option<String>,
@@ -170,6 +187,13 @@ pub enum ForgeEvent {
     Changed {
         path: String,
     },
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct GithubRepo {
+    pub full_name: String,
+    pub imported: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -221,6 +245,14 @@ pub enum Mark {
 pub struct Marks {
     pub editors: Vec<String>,
     pub roots: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectConfig {
+    pub hidden: bool,
+    pub name: String,
+    pub remote: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -328,6 +360,23 @@ pub struct ReqEdit {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ReqEditorList {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqEditorRemove {
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqEditorSet {
+    pub disabled: bool,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReqFileRead {
     pub path: String,
 }
@@ -356,6 +405,22 @@ pub struct ReqFolderCreate {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReqForgeStart {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqGithubImport {
+    pub repo: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqGithubInfo {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqGithubTokenSet {
+    pub token: Option<String>,
+}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -462,6 +527,10 @@ pub struct ReqOpen {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ReqProjectAll {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReqProjectCreate {
     pub folder: String,
     pub name: String,
@@ -469,8 +538,22 @@ pub struct ReqProjectCreate {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ReqProjectHidden {
+    pub hidden: bool,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReqProjectList {
     pub folder: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqProjectPush {
+    pub branch: String,
+    pub project: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -618,6 +701,7 @@ pub struct RespBlobRead {
 #[serde(deny_unknown_fields)]
 pub struct RespBranchList {
     pub branches: Vec<BranchInfo>,
+    pub remote: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -664,6 +748,20 @@ pub struct RespEdit {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RespEditorList {
+    pub editors: Vec<EditorInfo>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespEditorRemove {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespEditorSet {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RespFileRead {
     pub bytes_base64: String,
 }
@@ -687,6 +785,23 @@ pub struct RespForgeStart {
     pub logged_in: bool,
     pub theme: String,
 }
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespGithubImport {
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespGithubInfo {
+    pub repos: Vec<GithubRepo>,
+    pub token: bool,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespGithubTokenSet {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -787,7 +902,17 @@ pub struct RespOpen {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RespProjectAll {
+    pub projects: Vec<ProjectConfig>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RespProjectCreate {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespProjectHidden {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -795,6 +920,10 @@ pub struct RespProjectList {
     pub folders: Vec<String>,
     pub projects: Vec<ProjectInfo>,
 }
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespProjectPush {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -879,8 +1008,8 @@ pub enum RespThreadMerge {
         errors: Vec<TurnError>,
     },
     Busy,
-    /// Merging the target into the thread conflicted; the files are left for the
-    /// user or claude to resolve.
+    /// Merging the target into the thread conflicted; the files are left for the user
+    /// or claude to resolve.
     Conflicts {
         files: Vec<String>,
         project: String,

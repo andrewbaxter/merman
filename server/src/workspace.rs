@@ -1,8 +1,4 @@
 use {
-    merman_files::{
-        config,
-        syntax_load,
-    },
     base64::Engine,
     crate::{
         ai,
@@ -111,6 +107,10 @@ use {
             SpecSyntax,
         },
         syntax::Syntax,
+    },
+    merman_files::{
+        config,
+        syntax_load,
     },
     notify::{
         EventKind,
@@ -656,7 +656,12 @@ impl Workspace {
                         (Mark::Editor, true) => {
                             good_query!(
                                 dbm,
-                                "insert into editor (path) values (${string = &path}) on conflict do nothing";
+                                "insert into editor (path, disabled) values (${string = &path}, 0) on conflict do nothing";
+                                &mut *db
+                            ).map_err(|e| loga::err(e.to_string()))?;
+                            good_query!(
+                                dbm,
+                                "update editor set disabled = 0 where path = ${string = &path}";
                                 &mut *db
                             ).map_err(|e| loga::err(e.to_string()))?;
                             marks.editors.insert(path);
@@ -1421,6 +1426,31 @@ impl Workspace {
         return Ok(path);
     }
 
+    pub fn workspace_marks_reload(&self) -> Result<(), loga::Error> {
+        let marks = workspace_marks_read(&self.history)?;
+        let api = langserver::marks_api(&marks);
+        *self.langservers.marks.lock().unwrap() = marks;
+        for name in self.langservers.servers.keys() {
+            tokio::spawn({
+                let ls = self.langservers.clone();
+                let name = name.clone();
+                async move {
+                    let roots = langserver::langserver_roots(&ls, &name);
+                    if let Err(e) =
+                        langserver::langserver_request(
+                            &ls,
+                            &name,
+                            merman_langserver::Request::Roots { roots: roots },
+                        ).await {
+                        langserver::langserver_log(&ls, &name, &format!("merman: {}", e));
+                    }
+                }
+            });
+        }
+        self.events.events_publish(merman_api::Event::Marks { marks: api });
+        return Ok(());
+    }
+
     pub async fn workspace_shutdown(&self) {
         self.workspace_flush();
         let mut state = self.ai.state.lock().await;
@@ -1433,6 +1463,28 @@ impl Workspace {
         langserver::langservers_kill(&self.langservers).await;
         return;
     }
+}
+
+pub fn workspace_marks_read(history: &history::History) -> Result<langserver::Marks, loga::Error> {
+    let mut db = history.db.lock().unwrap();
+    return Ok(langserver::Marks {
+        roots: good_query_many!(
+            dbm,
+            "select path from root";
+            &mut *db
+        )
+            .map_err(|e| loga::err_with("Error reading the build roots", ea!(err = e.to_string())))?
+            .into_iter()
+            .collect(),
+        editors: good_query_many!(
+            dbm,
+            "select path from editor where disabled = 0";
+            &mut *db
+        )
+            .map_err(|e| loga::err_with("Error reading the marked editors", ea!(err = e.to_string())))?
+            .into_iter()
+            .collect(),
+    });
 }
 
 pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error> {
@@ -1497,27 +1549,7 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
             }
         }
     });
-    let marks = {
-        let mut db = args.history.db.lock().unwrap();
-        langserver::Marks {
-            roots: good_query_many!(
-                dbm,
-                "select path from root";
-                &mut *db
-            )
-                .map_err(|e| loga::err_with("Error reading the build roots", ea!(err = e.to_string())))?
-                .into_iter()
-                .collect(),
-            editors: good_query_many!(
-                dbm,
-                "select path from editor";
-                &mut *db
-            )
-                .map_err(|e| loga::err_with("Error reading the marked editors", ea!(err = e.to_string())))?
-                .into_iter()
-                .collect(),
-        }
-    };
+    let marks = workspace_marks_read(&args.history)?;
     let langservers = Arc::new(langserver::LangServers {
         dir: dir.clone(),
         events: events.clone(),

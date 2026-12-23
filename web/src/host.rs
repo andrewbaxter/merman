@@ -1236,7 +1236,7 @@ pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
                                             } else {
                                                 format!("{} ({}): {}", key, type_, description)
                                             };
-                                            return PromptPanel::prompt_new(&title, "", Rc::new({
+                                            return PromptPanel::prompt_new(&title, "", false, Rc::new({
                                                 let host: Weak<Host> = Rc::downgrade(host);
                                                 move |prompt, text| {
                                                     let Some(host) = host.upgrade() else {

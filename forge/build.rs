@@ -79,8 +79,39 @@ fn main() {
     api_token.field("thread", field_str().migrate_fill(SerialExpr::LitString(String::new())).build());
     api_token.field("created_ms", field_i64().build());
     api_token.unique_index("api_token_token", &[&api_token_token]);
+    let v2 = Version::new();
+    let project = v2.table("project");
+    project.rowid_field(None);
+    let project_name = project.field("name", field_str().build());
+    project.field("folder", field_str().build());
+    project.field("public", field_i64().build());
+    project.field("created_ms", field_i64().build());
+    project.field("hidden", field_i64().migrate_fill(SerialExpr::LitI64(0)).build());
+    project.field("remote", field_str().migrate_fill(SerialExpr::LitString(String::new())).build());
+    project.unique_index("project_name", &[&project_name]);
+    let folder = v2.table("folder");
+    folder.rowid_field(None);
+    let folder_path = folder.field("path", field_str().build());
+    folder.unique_index("folder_path", &[&folder_path]);
+    let session = v2.table("session");
+    session.rowid_field(None);
+    let session_id = session.field("id", field_str().build());
+    session.field("subject", field_str().build());
+    session.field("email", field_str().build());
+    session.field("created_ms", field_i64().build());
+    session.field("expires_ms", field_i64().build());
+    session.unique_index("session_id", &[&session_id]);
+    let api_token = v2.table("api_token");
+    api_token.rowid_field(None);
+    let api_token_token = api_token.field("token", field_str().build());
+    api_token.field("thread", field_str().build());
+    api_token.field("created_ms", field_i64().build());
+    api_token.unique_index("api_token_token", &[&api_token_token]);
+    let github = v2.table("github");
+    github.rowid_field(None);
+    github.field("token", field_str().build());
     generate(GenerateArgs {
-        versions: vec![(0usize, v0.build()), (1usize, v1.build())],
+        versions: vec![(0usize, v0.build()), (1usize, v1.build()), (2usize, v2.build())],
         ..Default::default()
     }).unwrap();
 }

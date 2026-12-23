@@ -28,15 +28,19 @@ pub type PromptAct = Rc<dyn Fn(Rc<dyn Panel>, String) -> PanelResult>;
 
 pub struct PromptPanel {
     act: PromptAct,
-    input: El,
-    title: String,
     element: RefCell<Option<El>>,
+    input: El,
     this: Weak<PromptPanel>,
+    title: String,
 }
 
 impl PromptPanel {
-    pub fn prompt_new(title: &str, initial: &str, act: PromptAct) -> Rc<PromptPanel> {
-        let input = el("input").attr("type", "text").classes(&["merman_prompt_input"]);
+    pub fn prompt_new(title: &str, initial: &str, secret: bool, act: PromptAct) -> Rc<PromptPanel> {
+        let input = el("input").attr("type", if secret {
+            "password"
+        } else {
+            "text"
+        }).classes(&["merman_prompt_input"]);
         input.raw().dyn_into::<HtmlInputElement>().unwrap().set_value(initial);
         return Rc::new_cyclic(|this| PromptPanel {
             act: act,

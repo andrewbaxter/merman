@@ -10,25 +10,6 @@ use {
         Aargvark,
         vark,
     },
-    hyper::{
-        Request,
-        body::Incoming,
-        service::service_fn,
-    },
-    hyper_util::rt::TokioIo,
-    loga::{
-        ResultContext,
-        ea,
-    },
-    merman_api::{
-        ForgeEvent,
-        Thread,
-        ThreadProject,
-        ThreadState,
-        Turn,
-        TurnKind,
-    },
-    merman_core::keys::Keymap,
     crate::{
         auth::Auth,
         config::SpecForge,
@@ -62,6 +43,25 @@ use {
         good_query_many,
         good_query_opt,
     },
+    hyper::{
+        Request,
+        body::Incoming,
+        service::service_fn,
+    },
+    hyper_util::rt::TokioIo,
+    loga::{
+        ResultContext,
+        ea,
+    },
+    merman_api::{
+        ForgeEvent,
+        Thread,
+        ThreadProject,
+        ThreadState,
+        Turn,
+        TurnKind,
+    },
+    merman_core::keys::Keymap,
     merman_files::config::config_load_file,
     merman_server::{
         history::history_open,
@@ -86,14 +86,6 @@ use {
     tokio::sync::broadcast,
 };
 
-/// A build from before threads, read from the database before it's migrated.
-struct OldBuild {
-    created_ms: i64,
-    id: String,
-    projects: Vec<(String, String, String)>,
-    updated_ms: i64,
-}
-
 #[derive(Aargvark)]
 struct Args {
     config: PathBuf,
@@ -111,6 +103,7 @@ pub struct Forge {
     pub events: broadcast::Sender<ForgeEvent>,
     pub git: git::Git,
     pub history: Arc<merman_server::history::History>,
+    pub http: reqwest::Client,
     pub local_url: String,
     pub locations: foyer::HybridCache<String, String>,
     pub log: loga::Log,
@@ -314,7 +307,7 @@ fn main() {
                         git_clone_bare(git, &source, &repo).await?;
                         good_query!(
                             dbm,
-                            "insert into project (name, folder, public, created_ms) values (${string = &name}, '', 0, ${i64 = now_ms()})";
+                            "insert into project (name, folder, public, created_ms, hidden, remote) values (${string = &name}, '', 0, ${i64 = now_ms()}, 0, '')";
                             &mut *store.db.lock().unwrap()
                         ).map_err(|e| loga::err(e.to_string()))?;
                         std::fs::create_dir_all(&imported).context("Error creating the imported directory")?;
@@ -409,6 +402,10 @@ fn main() {
             events: broadcast::channel(256).0,
             git: git,
             history: history,
+            http: reqwest::Client::builder()
+                .user_agent("merman-forge")
+                .build()
+                .context("Error making the github http client")?,
             local_url: local_url,
             locations: locations,
             log: log.clone(),
@@ -433,7 +430,12 @@ fn main() {
                             continue;
                         }
                         let Some(json) =
-                            git_ref_read(&forge.git, &repo, &format!("{}{}", THREAD_REF, id), THREAD_FILE).await? else {
+                            git_ref_read(
+                                &forge.git,
+                                &repo,
+                                &format!("{}{}", THREAD_REF, id),
+                                THREAD_FILE,
+                            ).await? else {
                                 continue;
                             };
                         let thread =
@@ -572,4 +574,12 @@ fn main() {
         Ok(_) => (),
         Err(e) => loga::fatal(e),
     }
+}
+
+/// A build from before threads, read from the database before it's migrated.
+struct OldBuild {
+    created_ms: i64,
+    id: String,
+    projects: Vec<(String, String, String)>,
+    updated_ms: i64,
 }
