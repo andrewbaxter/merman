@@ -67,8 +67,8 @@ use {
         },
         patch::{
             Patch,
-            PatchSet,
             PatchApplied,
+            PatchSet,
             SetTarget,
         },
         reference::Reference,

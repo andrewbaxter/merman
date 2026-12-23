@@ -26,34 +26,6 @@ use {
     },
 };
 
-#[derive(Default, Clone)]
-pub struct LangFile {
-    pub dirty: HashSet<String>,
-    pub compiles: BTreeMap<(String, i64), Compiled>,
-}
-
-#[derive(Clone)]
-pub struct LangExport {
-    pub ended_ms: i64,
-    pub import_state: i64,
-    pub server: String,
-    pub source: Source,
-    pub type_name: Option<String>,
-    pub type_source: Option<Source>,
-}
-
-#[derive(Clone)]
-pub struct LangEditor {
-    pub meta: RespLangEditorMeta,
-    pub root: String,
-}
-
-#[derive(Clone)]
-pub enum LangEditorOutput {
-    Shared(LangEditor),
-    Unique,
-}
-
 pub struct Lang {
     pub changed: RefCell<Option<Rc<dyn Fn(&str)>>>,
     pub client: Client,
@@ -66,45 +38,7 @@ pub struct Lang {
     servers: RefCell<BTreeMap<String, bool>>,
 }
 
-pub fn lang_source_key(source: &Source) -> &str {
-    match source {
-        Source::Local(local) => return &local.path,
-        Source::Remote(remote) => return &remote.spec,
-    }
-}
-
-fn lang_ext(path: &str) -> Option<String> {
-    return Path::new(path).extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase());
-}
-
 impl Lang {
-    pub fn lang_new(client: Client, marks: Marks, defaults: EditorDefaults) -> Rc<Lang> {
-        let lang = Rc::new(Lang {
-            client: client,
-            changed: RefCell::new(None),
-            defaults: defaults,
-            editors: RefCell::new(HashMap::new()),
-            fetching: RefCell::new(HashMap::new()),
-            files: RefCell::new(HashMap::new()),
-            marked: RefCell::new(marks.editors.into_iter().collect()),
-            roots: RefCell::new(marks.roots.into_iter().collect()),
-            servers: RefCell::new(BTreeMap::new()),
-        });
-        let built = lang.lang_built();
-        for path in built {
-            lang.lang_load(path);
-        }
-        return lang;
-    }
-
-    fn lang_notify(&self, path: &str) {
-        let changed = self.changed.borrow().clone();
-        if let Some(changed) = changed {
-            changed(path);
-        }
-        return;
-    }
-
     pub fn lang_announce(self: &Rc<Self>, server: &str, announce: Announce) {
         let path = {
             let mut files = self.files.borrow_mut();
@@ -151,6 +85,19 @@ impl Lang {
 
     fn lang_built(&self) -> Vec<String> {
         return self.roots.borrow().union(&self.marked.borrow()).cloned().collect();
+    }
+
+    pub fn lang_editor(&self, root: &str) -> Option<LangEditor> {
+        return self.editors.borrow().get(root).map(|(_, meta)| LangEditor {
+            meta: meta.clone(),
+            root: root.to_string(),
+        });
+    }
+
+    pub fn lang_editor_input_default(&self, path: &str) -> Option<LangEditor> {
+        let ext = lang_ext(path)?;
+        let root = self.defaults.input.get(&ext)?;
+        return self.lang_editor(root).filter(|e| e.meta.input.contains(&ext));
     }
 
     fn lang_editor_refresh(self: &Rc<Self>, path: &str) {
@@ -202,115 +149,6 @@ impl Lang {
         return;
     }
 
-    pub fn lang_marks_set(self: &Rc<Self>, marks: Marks) {
-        let previous = self.lang_built().into_iter().collect::<BTreeSet<_>>();
-        let changed = {
-            let roots = marks.roots.into_iter().collect::<BTreeSet<_>>();
-            let marked = marks.editors.into_iter().collect::<BTreeSet<_>>();
-            let mut changed = BTreeSet::new();
-            changed.extend(self.roots.borrow().symmetric_difference(&roots).cloned());
-            changed.extend(self.marked.borrow().symmetric_difference(&marked).cloned());
-            *self.roots.borrow_mut() = roots;
-            *self.marked.borrow_mut() = marked;
-            changed
-        };
-        let next = self.lang_built().into_iter().collect::<BTreeSet<_>>();
-        for path in &changed {
-            if !self.marked.borrow().contains(path) {
-                self.editors.borrow_mut().remove(path);
-            }
-            if next.contains(path) && !previous.contains(path) {
-                self.lang_load(path.clone());
-            }
-            self.lang_editor_refresh(path);
-            self.lang_notify(path);
-        }
-        return;
-    }
-
-    pub fn lang_is_root(&self, path: &str) -> bool {
-        return self.roots.borrow().contains(path);
-    }
-
-    pub fn lang_is_marked(&self, path: &str) -> bool {
-        return self.marked.borrow().contains(path);
-    }
-
-    pub fn lang_editor(&self, root: &str) -> Option<LangEditor> {
-        return self.editors.borrow().get(root).map(|(_, meta)| LangEditor {
-            meta: meta.clone(),
-            root: root.to_string(),
-        });
-    }
-
-    pub fn lang_status(&self, server: &str, running: bool) {
-        self.servers.borrow_mut().insert(server.to_string(), running);
-        return;
-    }
-
-    pub fn lang_running(&self) -> bool {
-        return self.servers.borrow().values().any(|r| *r);
-    }
-
-    pub fn lang_path_relevant(path: &str) -> bool {
-        return Path::new(path).extension().is_some();
-    }
-
-    pub fn lang_load(self: &Rc<Self>, path: String) {
-        wasm_bindgen_futures::spawn_local({
-            let lang = self.clone();
-            async move {
-                let Ok(resp) = lang.client.client_send(ReqLangFileState { path: path.clone() }).await else {
-                    return;
-                };
-                {
-                    let mut files = lang.files.borrow_mut();
-                    let file = files.entry(path.clone()).or_default();
-                    for server in resp.servers {
-                        lang.servers.borrow_mut().insert(server.server.clone(), server.running);
-                        file.compiles.retain(|(s, _), _| *s != server.server);
-                        file.dirty.remove(&server.server);
-                        let Some(state) = server.state else {
-                            continue;
-                        };
-                        if state.dirty {
-                            file.dirty.insert(server.server.clone());
-                        }
-                        for compiled in state.compiles {
-                            file.compiles.insert((server.server.clone(), compiled.import_state), compiled);
-                        }
-                    }
-                }
-                lang.lang_editor_refresh(&path);
-                lang.lang_notify(&path);
-            }
-        });
-        return;
-    }
-
-    pub fn lang_file(&self, path: &str) -> Option<LangFile> {
-        return self.files.borrow().get(path).cloned();
-    }
-
-    pub fn lang_export(&self, path: &str) -> Option<LangExport> {
-        let files = self.files.borrow();
-        let file = files.get(path)?;
-        for ((server, import_state), compiled) in &file.compiles {
-            let Some(export) = &compiled.export else {
-                continue;
-            };
-            return Some(LangExport {
-                ended_ms: compiled.ended_ms,
-                import_state: *import_state,
-                server: server.clone(),
-                source: compiled.source.clone(),
-                type_name: export.type_name.clone(),
-                type_source: export.type_source.clone(),
-            });
-        }
-        return None;
-    }
-
     fn lang_editors(&self) -> Vec<LangEditor> {
         let mut out = self.editors.borrow().iter().map(|(root, (_, meta))| LangEditor {
             meta: meta.clone(),
@@ -331,12 +169,6 @@ impl Lang {
             }
         }
         return out;
-    }
-
-    pub fn lang_editor_input_default(&self, path: &str) -> Option<LangEditor> {
-        let ext = lang_ext(path)?;
-        let root = self.defaults.input.get(&ext)?;
-        return self.lang_editor(root).filter(|e| e.meta.input.contains(&ext));
     }
 
     pub fn lang_editors_output(&self, export: &LangExport) -> Vec<LangEditorOutput> {
@@ -380,4 +212,172 @@ impl Lang {
         }
         return out;
     }
+
+    pub fn lang_export(&self, path: &str) -> Option<LangExport> {
+        let files = self.files.borrow();
+        let file = files.get(path)?;
+        for ((server, import_state), compiled) in &file.compiles {
+            let Some(export) = &compiled.export else {
+                continue;
+            };
+            return Some(LangExport {
+                ended_ms: compiled.ended_ms,
+                import_state: *import_state,
+                server: server.clone(),
+                source: compiled.source.clone(),
+                type_name: export.type_name.clone(),
+                type_source: export.type_source.clone(),
+            });
+        }
+        return None;
+    }
+
+    pub fn lang_file(&self, path: &str) -> Option<LangFile> {
+        return self.files.borrow().get(path).cloned();
+    }
+
+    pub fn lang_is_marked(&self, path: &str) -> bool {
+        return self.marked.borrow().contains(path);
+    }
+
+    pub fn lang_is_root(&self, path: &str) -> bool {
+        return self.roots.borrow().contains(path);
+    }
+
+    pub fn lang_load(self: &Rc<Self>, path: String) {
+        wasm_bindgen_futures::spawn_local({
+            let lang = self.clone();
+            async move {
+                let Ok(resp) = lang.client.client_send(ReqLangFileState { path: path.clone() }).await else {
+                    return;
+                };
+                {
+                    let mut files = lang.files.borrow_mut();
+                    let file = files.entry(path.clone()).or_default();
+                    for server in resp.servers {
+                        lang.servers.borrow_mut().insert(server.server.clone(), server.running);
+                        file.compiles.retain(|(s, _), _| *s != server.server);
+                        file.dirty.remove(&server.server);
+                        let Some(state) = server.state else {
+                            continue;
+                        };
+                        if state.dirty {
+                            file.dirty.insert(server.server.clone());
+                        }
+                        for compiled in state.compiles {
+                            file.compiles.insert((server.server.clone(), compiled.import_state), compiled);
+                        }
+                    }
+                }
+                lang.lang_editor_refresh(&path);
+                lang.lang_notify(&path);
+            }
+        });
+        return;
+    }
+
+    pub fn lang_marks_set(self: &Rc<Self>, marks: Marks) {
+        let previous = self.lang_built().into_iter().collect::<BTreeSet<_>>();
+        let changed = {
+            let roots = marks.roots.into_iter().collect::<BTreeSet<_>>();
+            let marked = marks.editors.into_iter().collect::<BTreeSet<_>>();
+            let mut changed = BTreeSet::new();
+            changed.extend(self.roots.borrow().symmetric_difference(&roots).cloned());
+            changed.extend(self.marked.borrow().symmetric_difference(&marked).cloned());
+            *self.roots.borrow_mut() = roots;
+            *self.marked.borrow_mut() = marked;
+            changed
+        };
+        let next = self.lang_built().into_iter().collect::<BTreeSet<_>>();
+        for path in &changed {
+            if !self.marked.borrow().contains(path) {
+                self.editors.borrow_mut().remove(path);
+            }
+            if next.contains(path) && !previous.contains(path) {
+                self.lang_load(path.clone());
+            }
+            self.lang_editor_refresh(path);
+            self.lang_notify(path);
+        }
+        return;
+    }
+
+    pub fn lang_new(client: Client, marks: Marks, defaults: EditorDefaults) -> Rc<Lang> {
+        let lang = Rc::new(Lang {
+            client: client,
+            changed: RefCell::new(None),
+            defaults: defaults,
+            editors: RefCell::new(HashMap::new()),
+            fetching: RefCell::new(HashMap::new()),
+            files: RefCell::new(HashMap::new()),
+            marked: RefCell::new(marks.editors.into_iter().collect()),
+            roots: RefCell::new(marks.roots.into_iter().collect()),
+            servers: RefCell::new(BTreeMap::new()),
+        });
+        let built = lang.lang_built();
+        for path in built {
+            lang.lang_load(path);
+        }
+        return lang;
+    }
+
+    fn lang_notify(&self, path: &str) {
+        let changed = self.changed.borrow().clone();
+        if let Some(changed) = changed {
+            changed(path);
+        }
+        return;
+    }
+
+    pub fn lang_path_relevant(path: &str) -> bool {
+        return Path::new(path).extension().is_some();
+    }
+
+    pub fn lang_running(&self) -> bool {
+        return self.servers.borrow().values().any(|r| *r);
+    }
+
+    pub fn lang_status(&self, server: &str, running: bool) {
+        self.servers.borrow_mut().insert(server.to_string(), running);
+        return;
+    }
+}
+
+fn lang_ext(path: &str) -> Option<String> {
+    return Path::new(path).extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase());
+}
+
+pub fn lang_source_key(source: &Source) -> &str {
+    match source {
+        Source::Local(local) => return &local.path,
+        Source::Remote(remote) => return &remote.spec,
+    }
+}
+
+#[derive(Clone)]
+pub struct LangEditor {
+    pub meta: RespLangEditorMeta,
+    pub root: String,
+}
+
+#[derive(Clone)]
+pub enum LangEditorOutput {
+    Shared(LangEditor),
+    Unique,
+}
+
+#[derive(Clone)]
+pub struct LangExport {
+    pub ended_ms: i64,
+    pub import_state: i64,
+    pub server: String,
+    pub source: Source,
+    pub type_name: Option<String>,
+    pub type_source: Option<Source>,
+}
+
+#[derive(Default, Clone)]
+pub struct LangFile {
+    pub compiles: BTreeMap<(String, i64), Compiled>,
+    pub dirty: HashSet<String>,
 }

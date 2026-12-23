@@ -159,6 +159,10 @@ impl Display for DisplayWeb {
         return self.new_node(display_el("merman_display_blank"), Kind::Blank);
     }
 
+    fn display_destroy(&mut self, node: DisplayNodeId) {
+        self.nodes[node] = None;
+    }
+
     fn display_details(&mut self) -> (DisplayNodeId, f64) {
         let element = display_el("merman_display_details").push((self.details)());
         let raw = element.raw();
@@ -171,10 +175,6 @@ impl Display for DisplayWeb {
         n.converse_span = converse_span;
         n.ascent = transverse_span;
         return (node, transverse_span);
-    }
-
-    fn display_destroy(&mut self, node: DisplayNodeId) {
-        self.nodes[node] = None;
     }
 
     fn display_drawing(&mut self) -> DisplayNodeId {

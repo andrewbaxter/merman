@@ -43,38 +43,10 @@ use {
     },
 };
 
-pub struct LangServers {
-    pub dir: PathBuf,
-    pub events: Arc<Events>,
-    pub logs: PathBuf,
-    pub paused: AtomicBool,
-    pub marks: std::sync::Mutex<Marks>,
-    pub servers: BTreeMap<String, LangServer>,
-}
-
 pub struct LangServer {
     pub command: Vec<String>,
     pub extensions: Vec<String>,
     pub state: Mutex<LangServerState>,
-}
-
-#[derive(Default)]
-pub struct Marks {
-    pub editors: BTreeSet<String>,
-    pub roots: BTreeSet<String>,
-}
-
-pub fn marks_api(marks: &Marks) -> merman_api::Marks {
-    return merman_api::Marks {
-        editors: marks.editors.iter().cloned().collect(),
-        roots: marks.roots.iter().cloned().collect(),
-    };
-}
-
-pub fn langserver_roots(ls: &LangServers, name: &str) -> Vec<String> {
-    let server = &ls.servers[name];
-    let marks = ls.marks.lock().unwrap();
-    return marks.roots.union(&marks.editors).filter(|root| langserver_claims(server, root)).cloned().collect();
 }
 
 pub fn langserver_claims(server: &LangServer, path: &str) -> bool {
@@ -82,14 +54,6 @@ pub fn langserver_claims(server: &LangServer, path: &str) -> bool {
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| server.extensions.iter().any(|e| e == &ext.to_lowercase()));
-}
-
-#[derive(Default)]
-pub struct LangServerState {
-    pub child: Option<Child>,
-    pub stdin: Option<ChildStdin>,
-    pub next_id: u64,
-    pub pending: HashMap<u64, oneshot::Sender<Response>>,
 }
 
 pub fn langserver_log(ls: &LangServers, name: &str, line: &str) {
@@ -137,12 +101,19 @@ pub async fn langserver_request(ls: &LangServers, name: &str, req: Request) -> R
     }
 }
 
-pub async fn langservers_pause(ls: &LangServers, paused: bool) {
-    ls.paused.store(paused, Ordering::SeqCst);
-    for name in ls.servers.keys() {
-        _ = langserver_request(ls, name, Request::Pause(RequestPause { paused: paused })).await;
-    }
-    return;
+pub fn langserver_roots(ls: &LangServers, name: &str) -> Vec<String> {
+    let server = &ls.servers[name];
+    let marks = ls.marks.lock().unwrap();
+    return marks.roots.union(&marks.editors).filter(|root| langserver_claims(server, root)).cloned().collect();
+}
+
+pub struct LangServers {
+    pub dir: PathBuf,
+    pub events: Arc<Events>,
+    pub logs: PathBuf,
+    pub marks: std::sync::Mutex<Marks>,
+    pub paused: AtomicBool,
+    pub servers: BTreeMap<String, LangServer>,
 }
 
 pub async fn langservers_kill(ls: &LangServers) {
@@ -153,4 +124,33 @@ pub async fn langservers_kill(ls: &LangServers) {
         }
     }
     return;
+}
+
+pub async fn langservers_pause(ls: &LangServers, paused: bool) {
+    ls.paused.store(paused, Ordering::SeqCst);
+    for name in ls.servers.keys() {
+        _ = langserver_request(ls, name, Request::Pause(RequestPause { paused: paused })).await;
+    }
+    return;
+}
+
+#[derive(Default)]
+pub struct LangServerState {
+    pub child: Option<Child>,
+    pub next_id: u64,
+    pub pending: HashMap<u64, oneshot::Sender<Response>>,
+    pub stdin: Option<ChildStdin>,
+}
+
+#[derive(Default)]
+pub struct Marks {
+    pub editors: BTreeSet<String>,
+    pub roots: BTreeSet<String>,
+}
+
+pub fn marks_api(marks: &Marks) -> merman_api::Marks {
+    return merman_api::Marks {
+        editors: marks.editors.iter().cloned().collect(),
+        roots: marks.roots.iter().cloned().collect(),
+    };
 }

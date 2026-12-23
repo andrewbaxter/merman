@@ -254,11 +254,15 @@ impl Workspace {
         import_state: i64,
         path: Vec<String>,
     ) -> Result<Vec<String>, loga::Error> {
-        match langserver::langserver_request(&self.langservers, server, merman_langserver::Request::ExportList(merman_langserver::RequestExportList {
-            source: source.clone(),
-            import_state: import_state,
-            path: path,
-        })).await? {
+        match langserver::langserver_request(
+            &self.langservers,
+            server,
+            merman_langserver::Request::ExportList(merman_langserver::RequestExportList {
+                source: source.clone(),
+                import_state: import_state,
+                path: path,
+            }),
+        ).await? {
             merman_langserver::Response::ExportList(list) => return Ok(list.entries),
             merman_langserver::Response::Failed(failed) => return Err(loga::err(failed.message)),
             _ => return Err(loga::err("The language server answered with the wrong response")),
@@ -273,11 +277,15 @@ impl Workspace {
         path: Vec<String>,
     ) -> Result<Vec<u8>, loga::Error> {
         let bytes_base64 =
-            match langserver::langserver_request(&self.langservers, server, merman_langserver::Request::ExportRead(merman_langserver::RequestExportRead {
-                source: source,
-                import_state: import_state,
-                path: path,
-            })).await? {
+            match langserver::langserver_request(
+                &self.langservers,
+                server,
+                merman_langserver::Request::ExportRead(merman_langserver::RequestExportRead {
+                    source: source,
+                    import_state: import_state,
+                    path: path,
+                }),
+            ).await? {
                 merman_langserver::Response::ExportRead(read) => read.bytes_base64,
                 merman_langserver::Response::Failed(failed) => return Err(loga::err(failed.message)),
                 _ => return Err(loga::err("The language server answered with the wrong response")),
@@ -533,7 +541,9 @@ impl Workspace {
                         match langserver::langserver_request(
                             &self.langservers,
                             name,
-                            merman_langserver::Request::FileState(merman_langserver::RequestFileState { path: req.path.clone() }),
+                            merman_langserver::Request::FileState(
+                                merman_langserver::RequestFileState { path: req.path.clone() },
+                            ),
                         ).await {
                             Ok(merman_langserver::Response::FileState(state)) => Some(state),
                             _ => None,
@@ -688,7 +698,9 @@ impl Workspace {
                                 langserver::langserver_request(
                                     &ls,
                                     &name,
-                                    merman_langserver::Request::Roots(merman_langserver::RequestRoots { roots: roots }),
+                                    merman_langserver::Request::Roots(
+                                        merman_langserver::RequestRoots { roots: roots },
+                                    ),
                                 ).await {
                                 langserver::langserver_log(&ls, &name, &format!("merman: {}", e));
                             }
@@ -729,7 +741,9 @@ impl Workspace {
                     match langserver::langserver_request(
                         &self.langservers,
                         &req.server,
-                        merman_langserver::Request::SourceRead(merman_langserver::RequestSourceRead { source: req.source }),
+                        merman_langserver::Request::SourceRead(
+                            merman_langserver::RequestSourceRead { source: req.source },
+                        ),
                     ).await? {
                         merman_langserver::Response::SourceRead(read) => return Ok(RespLangSourceRead {
                             syntax: syntax,
@@ -1663,7 +1677,9 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
                                         langserver::langserver_request(
                                             &ls,
                                             &name,
-                                            merman_langserver::Request::Pause(merman_langserver::RequestPause { paused: true }),
+                                            merman_langserver::Request::Pause(
+                                                merman_langserver::RequestPause { paused: true },
+                                            ),
                                         ).await;
                                 }
                                 let roots = langserver::langserver_roots(&ls, &name);
@@ -1671,7 +1687,9 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
                                     langserver::langserver_request(
                                         &ls,
                                         &name,
-                                        merman_langserver::Request::Roots(merman_langserver::RequestRoots { roots: roots }),
+                                        merman_langserver::Request::Roots(
+                                            merman_langserver::RequestRoots { roots: roots },
+                                        ),
                                     ).await {
                                     langserver::langserver_log(&ls, &name, &format!("merman: {}", e));
                                 }
