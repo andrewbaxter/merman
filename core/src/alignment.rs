@@ -6,7 +6,10 @@ use crate::{
         VisualId,
     },
     display::PIXELS_PER_MM,
-    iteration::TaskKind,
+    iteration::{
+        TaskKind,
+        TaskKindConcensusAlign,
+    },
     spec::SpecAlignment,
 };
 
@@ -18,21 +21,25 @@ pub struct Alignment {
 }
 
 pub enum AlignmentKind {
-    Concensus {
-        iteration_align: Option<crate::context::TaskId>,
-    },
-    Relative {
-        base_key: String,
-        offset: f64,
-        collapse: bool,
-        base: Option<AlignId>,
-    },
+    Concensus(AlignmentKindConcensus),
+    Relative(AlignmentKindRelative),
+}
+
+pub struct AlignmentKindConcensus {
+    pub iteration_align: Option<crate::context::TaskId>,
+}
+
+pub struct AlignmentKindRelative {
+    pub base: Option<AlignId>,
+    pub base_key: String,
+    pub collapse: bool,
+    pub offset: f64,
 }
 
 impl Context {
     pub fn alignment_add_brick(&mut self, a: AlignId, b: BrickId) {
         self.aligns[a].bricks.push(b);
-        if let AlignmentKind::Relative { collapse: true, .. } = &self.aligns[a].kind {
+        if let AlignmentKind::Relative(AlignmentKindRelative { collapse: true, .. }) = &self.aligns[a].kind {
             if self.aligns[a].bricks.len() == 1 {
                 self.alignment_changed(a);
             }
@@ -40,12 +47,12 @@ impl Context {
     }
 
     pub fn alignment_changed(&mut self, a: AlignId) {
-        if let AlignmentKind::Relative { offset, collapse, base, .. } = &self.aligns[a].kind {
-            let base_converse = base.map(|b| self.aligns[b].converse).unwrap_or(0.);
-            let offset = if *collapse && self.aligns[a].bricks.is_empty() {
+        if let AlignmentKind::Relative(relative) = &self.aligns[a].kind {
+            let base_converse = relative.base.map(|b| self.aligns[b].converse).unwrap_or(0.);
+            let offset = if relative.collapse && self.aligns[a].bricks.is_empty() {
                 0.
             } else {
-                *offset
+                relative.offset
             };
             self.aligns[a].converse = base_converse + offset;
         }
@@ -59,13 +66,16 @@ impl Context {
 
     pub fn alignment_create(&mut self, spec: &SpecAlignment) -> AlignId {
         let (kind, converse) = match spec {
-            SpecAlignment::Relative(r) => (AlignmentKind::Relative {
+            SpecAlignment::Relative(r) => (AlignmentKind::Relative(AlignmentKindRelative {
                 base_key: r.base.clone(),
                 offset: r.offset * PIXELS_PER_MM,
                 collapse: r.collapse,
                 base: None,
-            }, r.offset * PIXELS_PER_MM),
-            SpecAlignment::Concensus(_) => (AlignmentKind::Concensus { iteration_align: None }, 0.),
+            }), r.offset * PIXELS_PER_MM),
+            SpecAlignment::Concensus(_) => (
+                AlignmentKind::Concensus(AlignmentKindConcensus { iteration_align: None }),
+                0.,
+            ),
         };
         let id = self.aligns.len();
         self.aligns.push(Alignment {
@@ -78,7 +88,7 @@ impl Context {
     }
 
     pub fn alignment_feedback(&mut self, a: AlignId, converse: f64) {
-        if let AlignmentKind::Concensus { .. } = &self.aligns[a].kind {
+        if let AlignmentKind::Concensus(_) = &self.aligns[a].kind {
             if converse > self.aligns[a].converse {
                 self.alignment_iteration_align(a);
             }
@@ -86,27 +96,27 @@ impl Context {
     }
 
     fn alignment_iteration_align(&mut self, a: AlignId) {
-        let AlignmentKind::Concensus { iteration_align } = &self.aligns[a].kind else {
+        let AlignmentKind::Concensus(concensus) = &self.aligns[a].kind else {
             return;
         };
-        if iteration_align.is_some() {
+        if concensus.iteration_align.is_some() {
             return;
         }
-        let task = self.add_iteration(TaskKind::ConcensusAlign { align: a }, 0.);
-        if let AlignmentKind::Concensus { iteration_align } = &mut self.aligns[a].kind {
-            *iteration_align = Some(task);
+        let task = self.add_iteration(TaskKind::ConcensusAlign(TaskKindConcensusAlign { align: a }), 0.);
+        if let AlignmentKind::Concensus(concensus) = &mut self.aligns[a].kind {
+            concensus.iteration_align = Some(task);
         }
     }
 
     pub fn alignment_remove_brick(&mut self, a: AlignId, b: BrickId) {
         self.aligns[a].bricks.retain(|x| *x != b);
         match &self.aligns[a].kind {
-            AlignmentKind::Relative { collapse: true, .. } => {
+            AlignmentKind::Relative(AlignmentKindRelative { collapse: true, .. }) => {
                 if self.aligns[a].bricks.is_empty() {
                     self.alignment_changed(a);
                 }
             },
-            AlignmentKind::Concensus { .. } => {
+            AlignmentKind::Concensus(_) => {
                 if self.bricks[b].pre_align_converse == self.aligns[a].converse {
                     self.alignment_iteration_align(a);
                 }
@@ -117,15 +127,15 @@ impl Context {
 
     pub fn alignment_root(&mut self, a: AlignId, atom: VisualId) {
         let base_key = match &self.aligns[a].kind {
-            AlignmentKind::Relative { base_key, .. } => base_key.clone(),
-            AlignmentKind::Concensus { .. } => return,
+            AlignmentKind::Relative(relative) => relative.base_key.clone(),
+            AlignmentKind::Concensus(_) => return,
         };
         let base = self.parent_find_alignment(atom, &base_key);
         if base == Some(a) {
             panic!("alignment parented to self");
         }
-        if let AlignmentKind::Relative { base: b, .. } = &mut self.aligns[a].kind {
-            *b = base;
+        if let AlignmentKind::Relative(relative) = &mut self.aligns[a].kind {
+            relative.base = base;
         }
         if let Some(b) = base {
             self.aligns[b].derived.push(a);
@@ -134,8 +144,8 @@ impl Context {
     }
 
     pub fn concensus_align_destroyed(&mut self, a: AlignId) {
-        if let AlignmentKind::Concensus { iteration_align } = &mut self.aligns[a].kind {
-            *iteration_align = None;
+        if let AlignmentKind::Concensus(concensus) = &mut self.aligns[a].kind {
+            concensus.iteration_align = None;
         }
     }
 

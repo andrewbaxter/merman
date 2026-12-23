@@ -6,7 +6,12 @@ use {
 enum Node {
     Accept,
     Split(Vec<usize>),
-    Test(Test, usize),
+    Test(NodeTest),
+}
+
+struct NodeTest {
+    next: usize,
+    test: Test,
 }
 
 pub struct PatternMatcher {
@@ -15,6 +20,22 @@ pub struct PatternMatcher {
 }
 
 impl PatternMatcher {
+    fn pattern_close(&self, states: Vec<usize>) -> Vec<usize> {
+        let mut seen = HashSet::new();
+        let mut out = vec![];
+        let mut stack = states;
+        while let Some(s) = stack.pop() {
+            if !seen.insert(s) {
+                continue;
+            }
+            match &self.nodes[s] {
+                Node::Split(branches) => stack.extend(branches.iter().copied()),
+                Node::Test(_) | Node::Accept => out.push(s),
+            }
+        }
+        return out;
+    }
+
     fn pattern_compile(&mut self, pattern: &SpecPattern, next: usize) -> usize {
         let one = |s: &str| SpecPattern::String(s.to_string());
         let digit = || SpecPattern::CharacterClass(vec![("0".to_string(), "9".to_string())]);
@@ -31,7 +52,10 @@ impl PatternMatcher {
                 ],
             );
         let test = |m: &mut PatternMatcher, test: Test| {
-            m.nodes.push(Node::Test(test, next));
+            m.nodes.push(Node::Test(NodeTest {
+                test: test,
+                next: next,
+            }));
             return m.nodes.len() - 1;
         };
         match pattern {
@@ -40,11 +64,10 @@ impl PatternMatcher {
             SpecPattern::Letters => return test(self, Test::Letter),
             SpecPattern::SymbolCharacter => return test(self, Test::Symbol),
             SpecPattern::CharacterClass(ranges) => {
-                let branches =
-                    ranges
-                        .iter()
-                        .map(|(low, high)| test(self, Test::Range(low.clone(), high.clone())))
-                        .collect();
+                let branches = ranges.iter().map(|(low, high)| test(self, Test::Range(TestRange {
+                    low: low.clone(),
+                    high: high.clone(),
+                }))).collect();
                 self.nodes.push(Node::Split(branches));
                 return self.nodes.len() - 1;
             },
@@ -54,7 +77,10 @@ impl PatternMatcher {
                     .collect::<Vec<_>>()
                     .into_iter()
                     .rev() {
-                    self.nodes.push(Node::Test(Test::Glyph(glyph.to_string()), at));
+                    self.nodes.push(Node::Test(NodeTest {
+                        test: Test::Glyph(glyph.to_string()),
+                        next: at,
+                    }));
                     at = self.nodes.len() - 1;
                 }
                 return at;
@@ -137,17 +163,18 @@ impl PatternMatcher {
                 _ => None,
             };
             for s in &states {
-                if let Node::Test(test, to) = &self.nodes[*s] {
-                    let passes = match test {
+                if let Node::Test(node) = &self.nodes[*s] {
+                    let passes = match &node.test {
                         Test::Any => true,
                         Test::Digit => single.is_some_and(|c| c.is_ascii_digit()),
                         Test::Glyph(g) => g == glyph,
                         Test::Letter => single.is_some_and(|c| c.is_ascii_alphabetic()),
-                        Test::Range(low, high) => low.as_str() <= glyph.as_str() && glyph.as_str() <= high.as_str(),
+                        Test::Range(range) => range.low.as_str() <= glyph.as_str() &&
+                            glyph.as_str() <= range.high.as_str(),
                         Test::Symbol => !glyph.is_empty() && glyph.chars().all(|c| c.is_alphanumeric()),
                     };
                     if passes {
-                        next.push(*to);
+                        next.push(node.next);
                     }
                 }
             }
@@ -167,22 +194,6 @@ impl PatternMatcher {
         out.start = out.pattern_compile(pattern, 0);
         return out;
     }
-
-    fn pattern_close(&self, states: Vec<usize>) -> Vec<usize> {
-        let mut seen = HashSet::new();
-        let mut out = vec![];
-        let mut stack = states;
-        while let Some(s) = stack.pop() {
-            if !seen.insert(s) {
-                continue;
-            }
-            match &self.nodes[s] {
-                Node::Split(branches) => stack.extend(branches.iter().copied()),
-                Node::Test(..) | Node::Accept => out.push(s),
-            }
-        }
-        return out;
-    }
 }
 
 enum Test {
@@ -190,6 +201,11 @@ enum Test {
     Digit,
     Glyph(String),
     Letter,
-    Range(String, String),
+    Range(TestRange),
     Symbol,
+}
+
+struct TestRange {
+    high: String,
+    low: String,
 }

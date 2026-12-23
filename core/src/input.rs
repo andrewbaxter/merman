@@ -43,7 +43,9 @@ impl Context {
             return;
         };
         match base {
-            Located::Field(atom, field) => {
+            Located::Field(located) => {
+                let atom = located.atom;
+                let field = located.field;
                 let kind = match self.document.document_atom(atom).fields.get(&field).unwrap() {
                     Field::Array(_) => "array",
                     Field::Primitive(_) => "primitive",

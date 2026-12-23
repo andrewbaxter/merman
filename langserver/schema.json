@@ -13,41 +13,56 @@
             },
             "dirty": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "path": {
-                      "maskoid": {
-                        "string": {}
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "AnnounceDirty"
                 }
               }
             },
             "removed": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "path": {
-                      "maskoid": {
-                        "string": {}
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "AnnounceRemoved"
                 }
               }
             },
             "settled": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "path": {
-                      "maskoid": {
-                        "string": {}
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "AnnounceSettled"
                 }
+              }
+            }
+          }
+        }
+      },
+      "AnnounceDirty": {
+        "record": {
+          "fields": {
+            "path": {
+              "maskoid": {
+                "string": {}
+              }
+            }
+          }
+        }
+      },
+      "AnnounceRemoved": {
+        "record": {
+          "fields": {
+            "path": {
+              "maskoid": {
+                "string": {}
+              }
+            }
+          }
+        }
+      },
+      "AnnounceSettled": {
+        "record": {
+          "fields": {
+            "path": {
+              "maskoid": {
+                "string": {}
               }
             }
           }
@@ -298,97 +313,29 @@
           "variants": {
             "artifact_read": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "import_state": {
-                      "maskoid": {
-                        "int": {}
-                      }
-                    },
-                    "index": {
-                      "maskoid": {
-                        "int": {}
-                      }
-                    },
-                    "source": {
-                      "maskoid": {
-                        "ref": {
-                          "name": "Source"
-                        }
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "RequestArtifactRead"
                 }
               }
             },
             "export_list": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "import_state": {
-                      "maskoid": {
-                        "int": {}
-                      }
-                    },
-                    "path": {
-                      "maskoid": {
-                        "list": {
-                          "element": {
-                            "string": {}
-                          }
-                        }
-                      }
-                    },
-                    "source": {
-                      "maskoid": {
-                        "ref": {
-                          "name": "Source"
-                        }
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "RequestExportList"
                 }
               }
             },
             "export_read": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "import_state": {
-                      "maskoid": {
-                        "int": {}
-                      }
-                    },
-                    "path": {
-                      "maskoid": {
-                        "list": {
-                          "element": {
-                            "string": {}
-                          }
-                        }
-                      }
-                    },
-                    "source": {
-                      "maskoid": {
-                        "ref": {
-                          "name": "Source"
-                        }
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "RequestExportRead"
                 }
               }
             },
             "file_state": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "path": {
-                      "maskoid": {
-                        "string": {}
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "RequestFileState"
                 }
               }
             },
@@ -399,64 +346,29 @@
             },
             "pause": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "paused": {
-                      "maskoid": {
-                        "bool": {}
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "RequestPause"
                 }
               }
             },
             "roots": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "roots": {
-                      "maskoid": {
-                        "list": {
-                          "element": {
-                            "string": {}
-                          }
-                        }
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "RequestRoots"
                 }
               }
             },
             "source_read": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "source": {
-                      "maskoid": {
-                        "ref": {
-                          "name": "Source"
-                        }
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "RequestSourceRead"
                 }
               }
             },
             "tool": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "args_json": {
-                      "maskoid": {
-                        "string": {}
-                      }
-                    },
-                    "name": {
-                      "maskoid": {
-                        "string": {}
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "RequestTool"
                 }
               }
             },
@@ -467,26 +379,174 @@
             },
             "trace": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "expr": {
-                      "maskoid": {
-                        "int": {}
-                      }
-                    },
-                    "import_state": {
-                      "maskoid": {
-                        "int": {}
-                      }
-                    },
-                    "source": {
-                      "maskoid": {
-                        "ref": {
-                          "name": "Source"
-                        }
-                      }
-                    }
+                "ref": {
+                  "name": "RequestTrace"
+                }
+              }
+            }
+          }
+        }
+      },
+      "RequestArtifactRead": {
+        "record": {
+          "fields": {
+            "import_state": {
+              "maskoid": {
+                "int": {}
+              }
+            },
+            "index": {
+              "maskoid": {
+                "int": {}
+              }
+            },
+            "source": {
+              "maskoid": {
+                "ref": {
+                  "name": "Source"
+                }
+              }
+            }
+          }
+        }
+      },
+      "RequestExportList": {
+        "record": {
+          "fields": {
+            "import_state": {
+              "maskoid": {
+                "int": {}
+              }
+            },
+            "path": {
+              "maskoid": {
+                "list": {
+                  "element": {
+                    "string": {}
                   }
+                }
+              }
+            },
+            "source": {
+              "maskoid": {
+                "ref": {
+                  "name": "Source"
+                }
+              }
+            }
+          }
+        }
+      },
+      "RequestExportRead": {
+        "record": {
+          "fields": {
+            "import_state": {
+              "maskoid": {
+                "int": {}
+              }
+            },
+            "path": {
+              "maskoid": {
+                "list": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            },
+            "source": {
+              "maskoid": {
+                "ref": {
+                  "name": "Source"
+                }
+              }
+            }
+          }
+        }
+      },
+      "RequestFileState": {
+        "record": {
+          "fields": {
+            "path": {
+              "maskoid": {
+                "string": {}
+              }
+            }
+          }
+        }
+      },
+      "RequestPause": {
+        "record": {
+          "fields": {
+            "paused": {
+              "maskoid": {
+                "bool": {}
+              }
+            }
+          }
+        }
+      },
+      "RequestRoots": {
+        "record": {
+          "fields": {
+            "roots": {
+              "maskoid": {
+                "list": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "RequestSourceRead": {
+        "record": {
+          "fields": {
+            "source": {
+              "maskoid": {
+                "ref": {
+                  "name": "Source"
+                }
+              }
+            }
+          }
+        }
+      },
+      "RequestTool": {
+        "record": {
+          "fields": {
+            "args_json": {
+              "maskoid": {
+                "string": {}
+              }
+            },
+            "name": {
+              "maskoid": {
+                "string": {}
+              }
+            }
+          }
+        }
+      },
+      "RequestTrace": {
+        "record": {
+          "fields": {
+            "expr": {
+              "maskoid": {
+                "int": {}
+              }
+            },
+            "import_state": {
+              "maskoid": {
+                "int": {}
+              }
+            },
+            "source": {
+              "maskoid": {
+                "ref": {
+                  "name": "Source"
                 }
               }
             }
@@ -498,57 +558,29 @@
           "variants": {
             "artifact_read": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "body_json": {
-                      "maskoid": {
-                        "string": {}
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "ResponseArtifactRead"
                 }
               }
             },
             "export_list": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "entries": {
-                      "maskoid": {
-                        "list": {
-                          "element": {
-                            "string": {}
-                          }
-                        }
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "ResponseExportList"
                 }
               }
             },
             "export_read": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "bytes_base64": {
-                      "maskoid": {
-                        "string": {}
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "ResponseExportRead"
                 }
               }
             },
             "failed": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "message": {
-                      "maskoid": {
-                        "string": {}
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "ResponseFailed"
                 }
               }
             },
@@ -561,20 +593,8 @@
             },
             "flush": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "compiled": {
-                      "maskoid": {
-                        "list": {
-                          "element": {
-                            "ref": {
-                              "name": "Compiled"
-                            }
-                          }
-                        }
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "ResponseFlush"
                 }
               }
             },
@@ -590,80 +610,165 @@
             },
             "source_read": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "text": {
-                      "maskoid": {
-                        "option": {
-                          "element": {
-                            "string": {}
-                          }
-                        }
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "ResponseSourceRead"
                 }
               }
             },
             "tool": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "edits": {
-                      "maskoid": {
-                        "list": {
-                          "element": {
-                            "ref": {
-                              "name": "Edit"
-                            }
-                          }
-                        }
-                      }
-                    },
-                    "report_json": {
-                      "maskoid": {
-                        "string": {}
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "ResponseTool"
                 }
               }
             },
             "tools": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "tools": {
-                      "maskoid": {
-                        "list": {
-                          "element": {
-                            "ref": {
-                              "name": "Tool"
-                            }
-                          }
-                        }
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "ResponseTools"
                 }
               }
             },
             "trace": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "entries_json": {
-                      "maskoid": {
-                        "string": {}
-                      }
-                    },
-                    "stale": {
-                      "maskoid": {
-                        "bool": {}
-                      }
+                "ref": {
+                  "name": "ResponseTrace"
+                }
+              }
+            }
+          }
+        }
+      },
+      "ResponseArtifactRead": {
+        "record": {
+          "fields": {
+            "body_json": {
+              "maskoid": {
+                "string": {}
+              }
+            }
+          }
+        }
+      },
+      "ResponseExportList": {
+        "record": {
+          "fields": {
+            "entries": {
+              "maskoid": {
+                "list": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "ResponseExportRead": {
+        "record": {
+          "fields": {
+            "bytes_base64": {
+              "maskoid": {
+                "string": {}
+              }
+            }
+          }
+        }
+      },
+      "ResponseFailed": {
+        "record": {
+          "fields": {
+            "message": {
+              "maskoid": {
+                "string": {}
+              }
+            }
+          }
+        }
+      },
+      "ResponseFlush": {
+        "record": {
+          "fields": {
+            "compiled": {
+              "maskoid": {
+                "list": {
+                  "element": {
+                    "ref": {
+                      "name": "Compiled"
                     }
                   }
                 }
+              }
+            }
+          }
+        }
+      },
+      "ResponseSourceRead": {
+        "record": {
+          "fields": {
+            "text": {
+              "maskoid": {
+                "option": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "ResponseTool": {
+        "record": {
+          "fields": {
+            "edits": {
+              "maskoid": {
+                "list": {
+                  "element": {
+                    "ref": {
+                      "name": "Edit"
+                    }
+                  }
+                }
+              }
+            },
+            "report_json": {
+              "maskoid": {
+                "string": {}
+              }
+            }
+          }
+        }
+      },
+      "ResponseTools": {
+        "record": {
+          "fields": {
+            "tools": {
+              "maskoid": {
+                "list": {
+                  "element": {
+                    "ref": {
+                      "name": "Tool"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "ResponseTrace": {
+        "record": {
+          "fields": {
+            "entries_json": {
+              "maskoid": {
+                "string": {}
+              }
+            },
+            "stale": {
+              "maskoid": {
+                "bool": {}
               }
             }
           }
@@ -674,36 +779,46 @@
           "variants": {
             "ev": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "ev": {
-                      "maskoid": {
-                        "ref": {
-                          "name": "Announce"
-                        }
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "ServerMessageEv"
                 }
               }
             },
             "res": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "id": {
-                      "maskoid": {
-                        "int": {}
-                      }
-                    },
-                    "res": {
-                      "maskoid": {
-                        "ref": {
-                          "name": "Response"
-                        }
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "ServerMessageRes"
+                }
+              }
+            }
+          }
+        }
+      },
+      "ServerMessageEv": {
+        "record": {
+          "fields": {
+            "ev": {
+              "maskoid": {
+                "ref": {
+                  "name": "Announce"
+                }
+              }
+            }
+          }
+        }
+      },
+      "ServerMessageRes": {
+        "record": {
+          "fields": {
+            "id": {
+              "maskoid": {
+                "int": {}
+              }
+            },
+            "res": {
+              "maskoid": {
+                "ref": {
+                  "name": "Response"
                 }
               }
             }
@@ -715,28 +830,38 @@
           "variants": {
             "local": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "path": {
-                      "maskoid": {
-                        "string": {}
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "SourceLocal"
                 }
               }
             },
             "remote": {
               "maskoid": {
-                "record": {
-                  "fields": {
-                    "spec": {
-                      "maskoid": {
-                        "string": {}
-                      }
-                    }
-                  }
+                "ref": {
+                  "name": "SourceRemote"
                 }
+              }
+            }
+          }
+        }
+      },
+      "SourceLocal": {
+        "record": {
+          "fields": {
+            "path": {
+              "maskoid": {
+                "string": {}
+              }
+            }
+          }
+        }
+      },
+      "SourceRemote": {
+        "record": {
+          "fields": {
+            "spec": {
+              "maskoid": {
+                "string": {}
               }
             }
           }

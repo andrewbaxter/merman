@@ -22,7 +22,13 @@ use {
         },
         patch::{
             Patch,
+            PatchKey,
+            PatchSet,
+            PatchSplice,
+            PatchSpliceRecord,
+            PatchText,
             SetTarget,
+            SetTargetAtom,
         },
         serialize::{
             serialize_atom,
@@ -111,18 +117,24 @@ impl Context {
         if self.edit_patches.is_some() && !optional {
             let (mut path, element) = self.change_field_path(atom, field);
             let patch = match element {
-                Element::Index(offset) | Element::Sub(offset, _) => Patch::Splice {
+                Element::Index(offset) => Patch::Splice(PatchSplice {
                     path: std::mem::take(&mut path),
                     index: offset + index,
                     remove: remove,
                     add: add.iter().map(|a| serialize_atom(&self.syntax, &self.document, *a)).collect(),
-                },
-                Element::Record => Patch::SpliceRecord {
+                }),
+                Element::Sub(sub) => Patch::Splice(PatchSplice {
+                    path: std::mem::take(&mut path),
+                    index: sub.offset + index,
+                    remove: remove,
+                    add: add.iter().map(|a| serialize_atom(&self.syntax, &self.document, *a)).collect(),
+                }),
+                Element::Record => Patch::SpliceRecord(PatchSpliceRecord {
                     path: std::mem::take(&mut path),
                     index: index,
                     remove: remove,
                     add: add.iter().map(|a| serialize_pair(&self.syntax, &self.document, *a)).collect(),
-                },
+                }),
                 Element::Optional(_) | Element::Value => panic!("field `{}` is not an array", field),
             };
             self.edit_patches.as_mut().unwrap().push(patch);
@@ -139,11 +151,11 @@ impl Context {
                 Some(a) => value.insert(f.some_key.clone(), serialize_atom(&self.syntax, &self.document, *a)),
                 None => value.insert(f.none_key.clone(), Value::Null),
             };
-            self.edit_patches.as_mut().unwrap().push(Patch::Set {
+            self.edit_patches.as_mut().unwrap().push(Patch::Set(PatchSet {
                 path: path,
                 target: SetTarget::Field,
                 value: Value::Object(value),
-            });
+            }));
         }
         for v in self.field_visuals(atom, field) {
             match &self.visuals[v].kind {
@@ -173,9 +185,8 @@ impl Context {
                         _ => None,
                     };
                     let hover_here = match self.hover.and_then(|h| self.hoverables[h].as_ref()) {
-                        Some(Hoverable::Array { visual, .. }) | Some(Hoverable::ArrayPlaceholder { visual, .. }) => {
-                            *visual == v
-                        },
+                        Some(Hoverable::Array(hover)) => hover.visual == v,
+                        Some(Hoverable::ArrayPlaceholder(hover)) => hover.visual == v,
                         _ => false,
                     };
                     if hover_here {
@@ -311,14 +322,14 @@ impl Context {
             let old = *old;
             let skip = back_locations(&self.syntax, &self.document, &path).into_iter().filter_map(|l| match l {
                 BackLocation::Atom(a) => Some(a),
-                BackLocation::Field(..) => None,
+                BackLocation::Field(_) => None,
             }).position(|a| a == old).expect("atom isn't at its own path");
             let value = serialize_atom(&self.syntax, &self.document, value);
-            self.edit_patches.as_mut().unwrap().push(Patch::Set {
+            self.edit_patches.as_mut().unwrap().push(Patch::Set(PatchSet {
                 path: path,
-                target: SetTarget::Atom { skip: skip },
+                target: SetTarget::Atom(SetTargetAtom { skip: skip }),
                 value: value,
-            });
+            }));
         }
         let old = self.document.document_atom_set(atom, field, value);
         for v in self.field_visuals(atom, field) {
@@ -357,25 +368,25 @@ impl Context {
                 let parent =
                     self.document.document_atom(atom).parent.clone().expect("record entry without a record");
                 let (path, _) = self.change_field_path(parent.atom, &parent.field);
-                Patch::Key {
+                Patch::Key(PatchKey {
                     path: path,
                     index: parent.index,
                     key: after.clone(),
-                }
+                })
             } else {
                 let (path, _) = self.change_field_path(atom, field);
                 match back_of_field(&self.syntax.syntax_type(type_).back, field) {
-                    Some(SpecBack::String(_)) => Patch::Text {
+                    Some(SpecBack::String(_)) => Patch::Text(PatchText {
                         path: path,
                         index: index,
                         remove: remove,
                         add: add.to_string(),
-                    },
-                    Some(back @ (SpecBack::Number(_) | SpecBack::Literal(_))) => Patch::Set {
+                    }),
+                    Some(back @ (SpecBack::Number(_) | SpecBack::Literal(_))) => Patch::Set(PatchSet {
                         path: path,
                         target: SetTarget::Field,
                         value: serialize_literal(&after, matches!(back, SpecBack::Number(_))),
-                    },
+                    }),
                     _ => panic!("field `{}` is not a primitive", field),
                 }
             };
@@ -515,8 +526,8 @@ impl Context {
                         .filter_map(|l| l.brick.map(|b| (b, l.text.clone())))
                         .collect();
                 for (b, text) in lines {
-                    if let crate::wall::BrickKind::Line(t, _) = &mut self.bricks[b].kind {
-                        t.style = style;
+                    if let crate::wall::BrickKind::Line(line) = &mut self.bricks[b].kind {
+                        line.text.style = style;
                     }
                     self.brick_set_text(b, text);
                 }

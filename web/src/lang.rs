@@ -68,8 +68,8 @@ pub struct Lang {
 
 pub fn lang_source_key(source: &Source) -> &str {
     match source {
-        Source::Local { path } => return path,
-        Source::Remote { spec } => return spec,
+        Source::Local(local) => return &local.path,
+        Source::Remote(remote) => return &remote.spec,
     }
 }
 
@@ -109,7 +109,8 @@ impl Lang {
         let path = {
             let mut files = self.files.borrow_mut();
             match announce {
-                Announce::Dirty { path } => {
+                Announce::Dirty(dirty) => {
+                    let path = dirty.path;
                     let file = files.entry(path.clone()).or_default();
                     file.dirty.insert(server.to_string());
                     file.compiles.retain(|(s, _), _| s != server);
@@ -124,11 +125,13 @@ impl Lang {
                         .insert((server.to_string(), compiled.import_state), compiled);
                     path
                 },
-                Announce::Settled { path } => {
+                Announce::Settled(settled) => {
+                    let path = settled.path;
                     files.entry(path.clone()).or_default().dirty.remove(server);
                     path
                 },
-                Announce::Removed { path } => {
+                Announce::Removed(removed) => {
+                    let path = removed.path;
                     if let Some(file) = files.get_mut(&path) {
                         file.dirty.remove(server);
                         file.compiles.retain(|(s, _), _| s != server);

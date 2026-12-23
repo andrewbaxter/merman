@@ -7,6 +7,7 @@ use {
     merman_langserver::{
         ClientMessage,
         Request,
+        RequestPause,
         Response,
     },
     std::{
@@ -139,7 +140,7 @@ pub async fn langserver_request(ls: &LangServers, name: &str, req: Request) -> R
 pub async fn langservers_pause(ls: &LangServers, paused: bool) {
     ls.paused.store(paused, Ordering::SeqCst);
     for name in ls.servers.keys() {
-        _ = langserver_request(ls, name, Request::Pause { paused: paused }).await;
+        _ = langserver_request(ls, name, Request::Pause(RequestPause { paused: paused })).await;
     }
     return;
 }

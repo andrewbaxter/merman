@@ -19,6 +19,12 @@ use {
     },
 };
 
+pub fn serialize_atom(syntax: &Syntax, document: &Document, atom: AtomId) -> Value {
+    let a = document.document_atom(atom);
+    let mut next_id = 0;
+    return write_back(syntax, document, atom, &syntax.syntax_type(a.type_).back, &mut next_id);
+}
+
 pub fn serialize_literal(text: &str, number_only: bool) -> Value {
     let value = match text {
         "null" if !number_only => Some(Value::Null),
@@ -34,12 +40,6 @@ pub fn serialize_literal(text: &str, number_only: bool) -> Value {
         };
         return Value::String(format!("{}{}", prefix, text));
     });
-}
-
-pub fn serialize_atom(syntax: &Syntax, document: &Document, atom: AtomId) -> Value {
-    let a = document.document_atom(atom);
-    let mut next_id = 0;
-    return write_back(syntax, document, atom, &syntax.syntax_type(a.type_).back, &mut next_id);
 }
 
 pub fn serialize_pair(syntax: &Syntax, document: &Document, atom: AtomId) -> (String, Value) {
@@ -114,6 +114,38 @@ fn write_back(syntax: &Syntax, document: &Document, atom: AtomId, back: &SpecBac
         },
         SpecBack::Pair(_) => panic!("pair back outside a record"),
         SpecBack::FixedArray(elems) => {
+            fn write_sub_array(
+                syntax: &Syntax,
+                document: &Document,
+                atom: AtomId,
+                specs: &[SpecBack],
+                out: &mut Vec<Value>,
+                next_id: &mut usize,
+            ) {
+                let a = document.document_atom(atom);
+                for spec in specs {
+                    match spec {
+                        SpecBack::SubArray(s) => {
+                            let Some(Field::Array(elements)) = a.fields.get(&s.id) else {
+                                panic!("field `{}` is not an array", s.id);
+                            };
+                            for e in elements {
+                                out.push(serialize_atom(syntax, document, *e));
+                            }
+                        },
+                        SpecBack::FixedSubArray(inner) => write_sub_array(
+                            syntax,
+                            document,
+                            atom,
+                            inner,
+                            out,
+                            next_id,
+                        ),
+                        _ => out.push(write_back(syntax, document, atom, spec, next_id)),
+                    }
+                }
+            }
+
             let mut out = vec![];
             write_sub_array(syntax, document, atom, elems, &mut out, next_id);
             return Value::Array(out);
@@ -136,30 +168,5 @@ fn write_back(syntax: &Syntax, document: &Document, atom: AtomId, back: &SpecBac
             }
             return Value::Object(out);
         },
-    }
-}
-
-fn write_sub_array(
-    syntax: &Syntax,
-    document: &Document,
-    atom: AtomId,
-    specs: &[SpecBack],
-    out: &mut Vec<Value>,
-    next_id: &mut usize,
-) {
-    let a = document.document_atom(atom);
-    for spec in specs {
-        match spec {
-            SpecBack::SubArray(s) => {
-                let Some(Field::Array(elements)) = a.fields.get(&s.id) else {
-                    panic!("field `{}` is not an array", s.id);
-                };
-                for e in elements {
-                    out.push(serialize_atom(syntax, document, *e));
-                }
-            },
-            SpecBack::FixedSubArray(inner) => write_sub_array(syntax, document, atom, inner, out, next_id),
-            _ => out.push(write_back(syntax, document, atom, spec, next_id)),
-        }
     }
 }

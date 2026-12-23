@@ -34,40 +34,6 @@ use {
     std::collections::HashMap,
 };
 
-fn back_ids(back: &SpecBack, out: &mut Vec<bool>) {
-    match back {
-        SpecBack::Id(id) => out.push(id.unique),
-        SpecBack::Pair(p) => {
-            back_ids(&p.key, out);
-            back_ids(&p.value, out);
-        },
-        SpecBack::FixedArray(elems) | SpecBack::FixedSubArray(elems) => {
-            for e in elems {
-                back_ids(e, out);
-            }
-        },
-        SpecBack::FixedRecord(entries) => {
-            for e in entries {
-                if let Some(v) = &e.value {
-                    back_ids(v, out);
-                }
-            }
-        },
-        SpecBack::Array(_) |
-        SpecBack::Atom(_) |
-        SpecBack::FixedLiteral(_) |
-        SpecBack::FixedString(_) |
-        SpecBack::Literal(_) |
-        SpecBack::Number(_) |
-        SpecBack::Optional(_) |
-        SpecBack::Record(_) |
-        SpecBack::String(_) |
-        SpecBack::SubArray(_) => {
-
-        },
-    }
-}
-
 pub struct EditBatch {
     pub new_level: bool,
     pub patches: Vec<Patch>,
@@ -101,6 +67,39 @@ impl Context {
     }
 
     pub fn atom_new_empty(&mut self, type_: TypeId, depth: usize) -> AtomId {
+        fn back_ids(back: &SpecBack, out: &mut Vec<bool>) {
+            match back {
+                SpecBack::Id(id) => out.push(id.unique),
+                SpecBack::Pair(p) => {
+                    back_ids(&p.key, out);
+                    back_ids(&p.value, out);
+                },
+                SpecBack::FixedArray(elems) | SpecBack::FixedSubArray(elems) => {
+                    for e in elems {
+                        back_ids(e, out);
+                    }
+                },
+                SpecBack::FixedRecord(entries) => {
+                    for e in entries {
+                        if let Some(v) = &e.value {
+                            back_ids(v, out);
+                        }
+                    }
+                },
+                SpecBack::Array(_) |
+                SpecBack::Atom(_) |
+                SpecBack::FixedLiteral(_) |
+                SpecBack::FixedString(_) |
+                SpecBack::Literal(_) |
+                SpecBack::Number(_) |
+                SpecBack::Optional(_) |
+                SpecBack::Record(_) |
+                SpecBack::String(_) |
+                SpecBack::SubArray(_) => {
+                },
+            }
+        }
+
         let syntax = self.syntax.clone();
         let t = syntax.syntax_type(type_);
         let mut fields = HashMap::new();
@@ -182,6 +181,117 @@ impl Context {
             }
         }
         return out;
+    }
+
+    pub fn edit_action(&mut self, action: crate::keys::Action) -> bool {
+        use crate::keys::Action;
+
+        if !self.config.editable {
+            return false;
+        }
+        let Some(cursor) = self.cursor else {
+            return false;
+        };
+        match action {
+            Action::Delete => return self.edit_delete(cursor),
+            Action::Cut => {
+                if let Cursor::Primitive(c) = self.cursor_get(cursor) {
+                    if c.range.begin_offset == c.range.end_offset {
+                        return false;
+                    }
+                    self.cursor_copy();
+                    return self.edit_primitive_delete(cursor, true);
+                }
+                self.cursor_copy();
+                return self.edit_delete(cursor);
+            },
+            Action::Suffix => {
+                match self.cursor_get(cursor) {
+                    Cursor::Atom(c) => {
+                        let field_visual = self.visual_atom(c.visual).selectable[c.index].1;
+                        let VisualKind::FieldAtom(fa) = &self.visuals[field_visual].kind else {
+                            return false;
+                        };
+                        if fa.body == usize::MAX {
+                            return false;
+                        }
+                        let old = self.visual_atom(fa.body).atom;
+                        let gap = self.edit_record(None, |ctx| {
+                            let gap = ctx.atom_new_empty(ctx.syntax.type_suffix_gap, 0);
+                            ctx.field_atom_set(field_visual, gap);
+                            ctx.change_array(gap, "preceding", 0, 0, vec![old]);
+                            return gap;
+                        });
+                        self.gap_select_text(gap);
+                        return true;
+                    },
+                    Cursor::Array(c) => {
+                        let (visual, begin, end) = (c.visual, c.begin_index, c.end_index);
+                        let (atom, field) = self.array_field(visual);
+                        let (_, record) = self.field_group(atom, &field);
+                        if record {
+                            return false;
+                        }
+                        let gap = self.edit_record(None, |ctx| {
+                            let gap = ctx.atom_new_empty(ctx.syntax.type_suffix_gap, 0);
+                            let moved = ctx.change_array(atom, &field, begin, end - begin + 1, vec![gap]);
+                            ctx.change_array(gap, "preceding", 0, 0, moved);
+                            return gap;
+                        });
+                        self.gap_select_text(gap);
+                        return true;
+                    },
+                    Cursor::Primitive(_) => return false,
+                }
+            },
+            Action::InsertBefore => return self.edit_insert(cursor, false),
+            Action::InsertAfter => return self.edit_insert(cursor, true),
+            Action::MoveBefore => return self.edit_move(cursor, false),
+            Action::MoveAfter => return self.edit_move(cursor, true),
+            Action::DeletePrevious => return self.edit_primitive_delete(cursor, false),
+            Action::DeleteNext => return self.edit_primitive_delete(cursor, true),
+            Action::SplitLines => {
+                if self.gap_cursor().is_some() {
+                    return false;
+                }
+                return self.edit_type("\n");
+            },
+            Action::JoinLines => {
+                let Cursor::Primitive(c) = self.cursor_get(cursor) else {
+                    return false;
+                };
+                let (visual, begin, end) = (c.visual, c.range.begin_offset, c.range.end_offset);
+                let (atom, field) = self.primitive_field(visual);
+                let text = self.document.document_primitive(atom, &field).to_string();
+                if begin == end {
+                    let Some(newline) = text[end..].find('\n') else {
+                        return false;
+                    };
+                    let at = end + newline;
+                    return self.edit_record(None, |ctx| {
+                        ctx.change_primitive(atom, &field, at, 1, "");
+                        ctx.range_set_offsets(RangeLoc::Cursor(cursor), at, at);
+                        return true;
+                    });
+                }
+                let selected = &text[begin .. end];
+                if !selected.contains('\n') {
+                    return false;
+                }
+                let joined = selected.replace('\n', "");
+                return self.edit_record(None, |ctx| {
+                    ctx.change_primitive(atom, &field, begin, end - begin, &joined);
+                    if let Some(c) = ctx.cursor {
+                        ctx.range_set_offsets(RangeLoc::Cursor(c), begin, begin + joined.len());
+                    }
+                    return true;
+                });
+            },
+            Action::ChoiceNext => return self.gap_choice_move(true),
+            Action::ChoicePrevious => return self.gap_choice_move(false),
+            Action::Choose => return self.gap_choose_selected(),
+            _ => return false,
+        }
     }
 
     pub fn edit_break(&mut self) {
@@ -498,115 +608,8 @@ impl Context {
         return out;
     }
 
-    pub fn edit_action(&mut self, action: crate::keys::Action) -> bool {
-        use crate::keys::Action;
-
-        if !self.config.editable {
-            return false;
-        }
-        let Some(cursor) = self.cursor else {
-            return false;
-        };
-        match action {
-            Action::Delete => return self.edit_delete(cursor),
-            Action::Cut => {
-                if let Cursor::Primitive(c) = self.cursor_get(cursor) {
-                    if c.range.begin_offset == c.range.end_offset {
-                        return false;
-                    }
-                    self.cursor_copy();
-                    return self.edit_primitive_delete(cursor, true);
-                }
-                self.cursor_copy();
-                return self.edit_delete(cursor);
-            },
-            Action::Suffix => {
-                match self.cursor_get(cursor) {
-                    Cursor::Atom(c) => {
-                        let field_visual = self.visual_atom(c.visual).selectable[c.index].1;
-                        let VisualKind::FieldAtom(fa) = &self.visuals[field_visual].kind else {
-                            return false;
-                        };
-                        if fa.body == usize::MAX {
-                            return false;
-                        }
-                        let old = self.visual_atom(fa.body).atom;
-                        let gap = self.edit_record(None, |ctx| {
-                            let gap = ctx.atom_new_empty(ctx.syntax.type_suffix_gap, 0);
-                            ctx.field_atom_set(field_visual, gap);
-                            ctx.change_array(gap, "preceding", 0, 0, vec![old]);
-                            return gap;
-                        });
-                        self.gap_select_text(gap);
-                        return true;
-                    },
-                    Cursor::Array(c) => {
-                        let (visual, begin, end) = (c.visual, c.begin_index, c.end_index);
-                        let (atom, field) = self.array_field(visual);
-                        let (_, record) = self.field_group(atom, &field);
-                        if record {
-                            return false;
-                        }
-                        let gap = self.edit_record(None, |ctx| {
-                            let gap = ctx.atom_new_empty(ctx.syntax.type_suffix_gap, 0);
-                            let moved = ctx.change_array(atom, &field, begin, end - begin + 1, vec![gap]);
-                            ctx.change_array(gap, "preceding", 0, 0, moved);
-                            return gap;
-                        });
-                        self.gap_select_text(gap);
-                        return true;
-                    },
-                    Cursor::Primitive(_) => return false,
-                }
-            },
-            Action::InsertBefore => return self.edit_insert(cursor, false),
-            Action::InsertAfter => return self.edit_insert(cursor, true),
-            Action::MoveBefore => return self.edit_move(cursor, false),
-            Action::MoveAfter => return self.edit_move(cursor, true),
-            Action::DeletePrevious => return self.edit_primitive_delete(cursor, false),
-            Action::DeleteNext => return self.edit_primitive_delete(cursor, true),
-            Action::SplitLines => {
-                if self.gap_cursor().is_some() {
-                    return false;
-                }
-                return self.edit_type("\n");
-            },
-            Action::JoinLines => {
-                let Cursor::Primitive(c) = self.cursor_get(cursor) else {
-                    return false;
-                };
-                let (visual, begin, end) = (c.visual, c.range.begin_offset, c.range.end_offset);
-                let (atom, field) = self.primitive_field(visual);
-                let text = self.document.document_primitive(atom, &field).to_string();
-                if begin == end {
-                    let Some(newline) = text[end..].find('\n') else {
-                        return false;
-                    };
-                    let at = end + newline;
-                    return self.edit_record(None, |ctx| {
-                        ctx.change_primitive(atom, &field, at, 1, "");
-                        ctx.range_set_offsets(RangeLoc::Cursor(cursor), at, at);
-                        return true;
-                    });
-                }
-                let selected = &text[begin .. end];
-                if !selected.contains('\n') {
-                    return false;
-                }
-                let joined = selected.replace('\n', "");
-                return self.edit_record(None, |ctx| {
-                    ctx.change_primitive(atom, &field, begin, end - begin, &joined);
-                    if let Some(c) = ctx.cursor {
-                        ctx.range_set_offsets(RangeLoc::Cursor(c), begin, begin + joined.len());
-                    }
-                    return true;
-                });
-            },
-            Action::ChoiceNext => return self.gap_choice_move(true),
-            Action::ChoicePrevious => return self.gap_choice_move(false),
-            Action::Choose => return self.gap_choose_selected(),
-            _ => return false,
-        }
+    pub fn edit_take(&mut self) -> Vec<EditBatch> {
+        return std::mem::take(&mut self.edit_outbox);
     }
 
     pub fn edit_type(&mut self, text: &str) -> bool {
@@ -656,14 +659,6 @@ impl Context {
         }), |ctx| ctx.edit_primitive_splice(atom, &field, begin, end - begin, text));
     }
 
-    pub fn edit_take(&mut self) -> Vec<EditBatch> {
-        return std::mem::take(&mut self.edit_outbox);
-    }
-
-    pub fn field_group(&self, atom: AtomId, field: &str) -> (String, bool) {
-        return self.field_group_of_type(self.document.document_atom(atom).type_, field);
-    }
-
     pub fn field_atom_set(&mut self, field_visual: VisualId, value: AtomId) {
         let VisualKind::FieldAtom(fa) = &self.visuals[field_visual].kind else {
             panic!("visual {} doesn't show a nested atom", field_visual);
@@ -678,6 +673,10 @@ impl Context {
         } else {
             self.change_atom(atom, &field, value);
         }
+    }
+
+    pub fn field_group(&self, atom: AtomId, field: &str) -> (String, bool) {
+        return self.field_group_of_type(self.document.document_atom(atom).type_, field);
     }
 
     pub fn ids_take_existing(&mut self, atom: AtomId) {

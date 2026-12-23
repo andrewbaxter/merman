@@ -28,40 +28,69 @@ use {
     std::collections::HashSet,
 };
 
-fn json_at<'a>(value: &'a mut Value, path: &[Segment]) -> Result<&'a mut Value, String> {
-    let mut at = value;
-    for (i, segment) in path.iter().enumerate() {
-        at = match (segment, at) {
-            (Segment::Key(key), Value::Object(o)) => o
-                .get_mut(key)
-                .ok_or_else(|| format!("No key {:?} at {}", key, path_format(&path[..i])))?,
-            (Segment::Index(index), Value::Array(a)) => a
-                .get_mut(*index)
-                .ok_or_else(|| format!("No element {} at {}", index, path_format(&path[..i])))?,
-            _ => return Err(format!("Nothing at {}", path_format(&path[..=i]))),
-        };
+pub fn literal_field_text(value: &Value, number_only: bool) -> Option<String> {
+    match value {
+        Value::Number(n) => return Some(n.to_string()),
+        Value::Null if !number_only => return Some("null".to_string()),
+        Value::Bool(b) if !number_only => return Some(b.to_string()),
+        Value::String(text) => {
+            let prefix = if number_only {
+                crate::matcher::INVALID_NUMBER_PREFIX
+            } else {
+                crate::matcher::INVALID_LITERAL_PREFIX
+            };
+            return text.strip_prefix(prefix).map(|t| t.to_string());
+        },
+        _ => return None,
     }
-    return Ok(at);
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Patch {
+    Key(PatchKey),
+    Set(PatchSet),
+    Splice(PatchSplice),
+    SpliceRecord(PatchSpliceRecord),
+    Text(PatchText),
 }
 
 pub fn patch_apply_json(root: &mut Value, patch: &Patch) -> Result<Patch, String> {
+    fn json_at<'a>(value: &'a mut Value, path: &[Segment]) -> Result<&'a mut Value, String> {
+        let mut at = value;
+        for (i, segment) in path.iter().enumerate() {
+            at = match (segment, at) {
+                (Segment::Key(key), Value::Object(o)) => o
+                    .get_mut(key)
+                    .ok_or_else(|| format!("No key {:?} at {}", key, path_format(&path[..i])))?,
+                (Segment::Index(index), Value::Array(a)) => a
+                    .get_mut(*index)
+                    .ok_or_else(|| format!("No element {} at {}", index, path_format(&path[..i])))?,
+                _ => return Err(format!("Nothing at {}", path_format(&path[..=i]))),
+            };
+        }
+        return Ok(at);
+    }
+
     match patch {
-        Patch::Splice { path, index, remove, add } => {
+        Patch::Splice(splice) => {
+            let (path, index, remove) = (&splice.path, splice.index, splice.remove);
             let Value::Array(elements) = json_at(root, path)? else {
                 return Err(format!("{} isn't an array", path_format(path)));
             };
             if index + remove > elements.len() {
                 return Err(format!("{} has no elements {} to {}", path_format(path), index, index + remove));
             }
-            let removed = elements.splice(*index .. index + remove, add.iter().cloned()).collect();
-            return Ok(Patch::Splice {
+            let removed = elements.splice(index .. index + remove, splice.add.iter().cloned()).collect();
+            return Ok(Patch::Splice(PatchSplice {
                 path: path.clone(),
-                index: *index,
-                remove: add.len(),
+                index: index,
+                remove: splice.add.len(),
                 add: removed,
-            });
+            }));
         },
-        Patch::SpliceRecord { path, index, remove, add } => {
+        Patch::SpliceRecord(splice) => {
+            let (path, index, remove) = (&splice.path, splice.index, splice.remove);
             let Value::Object(o) = json_at(root, path)? else {
                 return Err(format!("{} isn't an object", path_format(path)));
             };
@@ -70,71 +99,162 @@ pub fn patch_apply_json(root: &mut Value, patch: &Patch) -> Result<Patch, String
             }
             let mut keys = HashSet::new();
             for (i, key) in o.keys().enumerate() {
-                if i < *index || i >= index + remove {
+                if i < index || i >= index + remove {
                     keys.insert(key.clone());
                 }
             }
-            for (key, _) in add {
+            for (key, _) in &splice.add {
                 if !keys.insert(key.clone()) {
                     return Err(format!("{} would have the key {:?} twice", path_format(path), key));
                 }
             }
             let mut entries: Vec<(String, Value)> = std::mem::take(o).into_iter().collect();
-            let removed = entries.splice(*index .. index + remove, add.iter().cloned()).collect();
+            let removed = entries.splice(index .. index + remove, splice.add.iter().cloned()).collect();
             *o = entries.into_iter().collect::<Map<String, Value>>();
-            return Ok(Patch::SpliceRecord {
+            return Ok(Patch::SpliceRecord(PatchSpliceRecord {
                 path: path.clone(),
-                index: *index,
-                remove: add.len(),
+                index: index,
+                remove: splice.add.len(),
                 add: removed,
-            });
+            }));
         },
-        Patch::Text { path, index, remove, add } => {
+        Patch::Text(text_patch) => {
+            let (path, index, remove) = (&text_patch.path, text_patch.index, text_patch.remove);
             let Value::String(text) = json_at(root, path)? else {
                 return Err(format!("{} isn't a string", path_format(path)));
             };
-            if index + remove > text.len() || !text.is_char_boundary(*index) ||
+            if index + remove > text.len() || !text.is_char_boundary(index) ||
                 !text.is_char_boundary(index + remove) {
                 return Err(format!("{} has no text {} to {}", path_format(path), index, index + remove));
             }
-            let removed = text[*index .. index + remove].to_string();
-            text.replace_range(*index .. index + remove, add);
-            return Ok(Patch::Text {
+            let removed = text[index .. index + remove].to_string();
+            text.replace_range(index .. index + remove, &text_patch.add);
+            return Ok(Patch::Text(PatchText {
                 path: path.clone(),
-                index: *index,
-                remove: add.len(),
+                index: index,
+                remove: text_patch.add.len(),
                 add: removed,
-            });
+            }));
         },
-        Patch::Key { path, index, key } => {
+        Patch::Key(key_patch) => {
+            let (path, index) = (&key_patch.path, key_patch.index);
             let Value::Object(o) = json_at(root, path)? else {
                 return Err(format!("{} isn't an object", path_format(path)));
             };
-            if *index >= o.len() {
+            if index >= o.len() {
                 return Err(format!("{} has no entry {}", path_format(path), index));
             }
-            if o.keys().enumerate().any(|(i, k)| i != *index && k == key) {
-                return Err(format!("{} would have the key {:?} twice", path_format(path), key));
+            if o.keys().enumerate().any(|(i, k)| i != index && *k == key_patch.key) {
+                return Err(format!("{} would have the key {:?} twice", path_format(path), key_patch.key));
             }
             let mut entries: Vec<(String, Value)> = std::mem::take(o).into_iter().collect();
-            let old = std::mem::replace(&mut entries[*index].0, key.clone());
+            let old = std::mem::replace(&mut entries[index].0, key_patch.key.clone());
             *o = entries.into_iter().collect::<Map<String, Value>>();
-            return Ok(Patch::Key {
+            return Ok(Patch::Key(PatchKey {
                 path: path.clone(),
-                index: *index,
+                index: index,
                 key: old,
-            });
+            }));
         },
-        Patch::Set { path, value, target } => {
-            let at = json_at(root, path)?;
-            let old = std::mem::replace(at, value.clone());
-            return Ok(Patch::Set {
-                path: path.clone(),
+        Patch::Set(set) => {
+            let at = json_at(root, &set.path)?;
+            let old = std::mem::replace(at, set.value.clone());
+            return Ok(Patch::Set(PatchSet {
+                path: set.path.clone(),
                 value: old,
-                target: *target,
-            });
+                target: set.target,
+            }));
         },
     }
+}
+
+pub fn patch_merge(previous: &mut (Patch, Patch), next: &(Patch, Patch)) -> bool {
+    match (previous, next) {
+        ((Patch::Text(text), Patch::Text(undo)), (Patch::Text(next_text), Patch::Text(next_undo))) if
+            text.path == next_text.path => {
+            if next_text.index == text.index + text.add.len() {
+                text.remove += next_text.remove;
+                text.add.push_str(&next_text.add);
+                undo.remove += next_text.add.len();
+                undo.add.push_str(&next_undo.add);
+                return true;
+            }
+            if next_text.index + next_text.remove == text.index {
+                text.index = next_text.index;
+                undo.index = next_text.index;
+                text.remove += next_text.remove;
+                text.add.insert_str(0, &next_text.add);
+                undo.remove += next_text.add.len();
+                undo.add.insert_str(0, &next_undo.add);
+                return true;
+            }
+            return false;
+        },
+        ((Patch::Key(key), _), (Patch::Key(next_key), _)) if
+            key.path == next_key.path && key.index == next_key.index => {
+            key.key = next_key.key.clone();
+            return true;
+        },
+        ((Patch::Set(set), _), (Patch::Set(next_set), _)) if
+            set.path == next_set.path && set.target == next_set.target => {
+            set.value = next_set.value.clone();
+            return true;
+        },
+        _ => return false,
+    }
+}
+
+pub enum PatchApplied {
+    Done,
+    Reload(Value),
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PatchKey {
+    pub path: Vec<Segment>,
+    pub index: usize,
+    pub key: String,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PatchSet {
+    pub path: Vec<Segment>,
+    pub target: SetTarget,
+    pub value: Value,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PatchSplice {
+    pub path: Vec<Segment>,
+    pub index: usize,
+    pub remove: usize,
+    pub add: Vec<Value>,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PatchSpliceRecord {
+    pub path: Vec<Segment>,
+    pub index: usize,
+    pub remove: usize,
+    pub add: Vec<(String, Value)>,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PatchText {
+    pub path: Vec<Segment>,
+    pub index: usize,
+    pub remove: usize,
+    pub add: String,
 }
 
 fn path_format(path: &[Segment]) -> String {
@@ -148,126 +268,26 @@ fn path_format(path: &[Segment]) -> String {
     return out;
 }
 
-pub fn patch_merge(previous: &mut (Patch, Patch), next: &(Patch, Patch)) -> bool {
-    match (previous, next) {
-        (
-            (
-                Patch::Text { path, index, remove, add },
-                Patch::Text { remove: undo_remove, add: undo_add, index: undo_index, .. },
-            ),
-            (
-                Patch::Text { path: next_path, index: next_index, remove: next_remove, add: next_add },
-                Patch::Text { add: next_undo_add, .. },
-            ),
-        ) if
-            path == next_path => {
-            if *next_index == *index + add.len() {
-                *remove += next_remove;
-                add.push_str(next_add);
-                *undo_remove += next_add.len();
-                undo_add.push_str(next_undo_add);
-                return true;
-            }
-            if *next_index + next_remove == *index {
-                *index = *next_index;
-                *undo_index = *next_index;
-                *remove += next_remove;
-                add.insert_str(0, next_add);
-                *undo_remove += next_add.len();
-                undo_add.insert_str(0, next_undo_add);
-                return true;
-            }
-            return false;
-        },
-        (
-            (Patch::Key { path, index, key }, _),
-            (Patch::Key { path: next_path, index: next_index, key: next_key }, _),
-        ) if
-            path == next_path && index == next_index => {
-            *key = next_key.clone();
-            return true;
-        },
-        (
-            (Patch::Set { path, value, target }, _),
-            (Patch::Set { path: next_path, value: next_value, target: next_target }, _),
-        ) if
-            path == next_path && target == next_target => {
-            *value = next_value.clone();
-            return true;
-        },
-        _ => return false,
-    }
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Patch {
-    Key {
-        path: Vec<Segment>,
-        index: usize,
-        key: String,
-    },
-    Set {
-        path: Vec<Segment>,
-        target: SetTarget,
-        value: Value,
-    },
-    Splice {
-        path: Vec<Segment>,
-        index: usize,
-        remove: usize,
-        add: Vec<Value>,
-    },
-    SpliceRecord {
-        path: Vec<Segment>,
-        index: usize,
-        remove: usize,
-        add: Vec<(String, Value)>,
-    },
-    Text {
-        path: Vec<Segment>,
-        index: usize,
-        remove: usize,
-        add: String,
-    },
-}
-
-pub enum PatchApplied {
-    Done,
-    Reload(Value),
-}
-
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SetTarget {
-    Atom {
-        skip: usize,
-    },
+    Atom(SetTargetAtom),
     Document,
     Field,
 }
 
-impl Context {
-    fn patch_field(
-        &self,
-        path: &[Segment],
-        want: impl Fn(&SpecBack) -> bool,
-    ) -> Result<(AtomId, String, usize), String> {
-        for location in back_locations(&self.syntax, &self.document, path) {
-            let BackLocation::Field(atom, field, offset) = location else {
-                continue;
-            };
-            let back = &self.syntax.syntax_type(self.document.document_atom(atom).type_).back;
-            if back_of_field(back, &field).is_some_and(&want) {
-                return Ok((atom, field, offset));
-            }
-        }
-        return Err(format!("No field of the right kind at {}", path_format(path)));
-    }
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SetTargetAtom {
+    pub skip: usize,
+}
 
+impl Context {
     pub fn patch_apply(&mut self, patch: &Patch) -> Result<PatchApplied, String> {
         match patch {
-            Patch::Splice { path, index, remove, add } => {
+            Patch::Splice(splice) => {
+                let (path, index, remove, add) = (&splice.path, &splice.index, &splice.remove, &splice.add);
                 let (atom, field, offset) =
                     self.patch_field(path, |b| matches!(b, SpecBack::Array(_) | SpecBack::SubArray(_)))?;
                 let back = &self.syntax.syntax_type(self.document.document_atom(atom).type_).back;
@@ -289,7 +309,8 @@ impl Context {
                 self.change_array(atom, &field, index, *remove, atoms);
                 return Ok(PatchApplied::Done);
             },
-            Patch::SpliceRecord { path, index, remove, add } => {
+            Patch::SpliceRecord(splice) => {
+                let (path, index, remove, add) = (&splice.path, &splice.index, &splice.remove, &splice.add);
                 let (atom, field, _) = self.patch_field(path, |b| matches!(b, SpecBack::Record(_)))?;
                 let back = &self.syntax.syntax_type(self.document.document_atom(atom).type_).back;
                 let Some(SpecBack::Record(a)) = back_of_field(back, &field) else {
@@ -307,7 +328,9 @@ impl Context {
                 self.change_array(atom, &field, *index, *remove, atoms);
                 return Ok(PatchApplied::Done);
             },
-            Patch::Text { path, index, remove, add } => {
+            Patch::Text(text_patch) => {
+                let (path, index, remove, add) =
+                    (&text_patch.path, &text_patch.index, &text_patch.remove, &text_patch.add);
                 let (atom, field, _) = self.patch_field(path, |b| matches!(b, SpecBack::String(_)))?;
                 let text = self.document.document_primitive(atom, &field);
                 if index + remove > text.len() || !text.is_char_boundary(*index) ||
@@ -317,7 +340,8 @@ impl Context {
                 self.change_primitive(atom, &field, *index, *remove, add);
                 return Ok(PatchApplied::Done);
             },
-            Patch::Key { path, index, key } => {
+            Patch::Key(key_patch) => {
+                let (path, index, key) = (&key_patch.path, &key_patch.index, &key_patch.key);
                 let (atom, field, _) = self.patch_field(path, |b| matches!(b, SpecBack::Record(_)))?;
                 let Some(Field::Array(elements)) = self.document.document_atom(atom).fields.get(&field) else {
                     unreachable!();
@@ -337,15 +361,16 @@ impl Context {
                 self.change_primitive(pair, &key_field, 0, length, key);
                 return Ok(PatchApplied::Done);
             },
-            Patch::Set { path, value, target } => match target {
-                SetTarget::Document => return Ok(PatchApplied::Reload(value.clone())),
-                SetTarget::Atom { skip } => {
+            Patch::Set(set) => match &set.target {
+                SetTarget::Document => return Ok(PatchApplied::Reload(set.value.clone())),
+                SetTarget::Atom(atom_target) => {
+                    let path = &set.path;
                     let atoms: Vec<AtomId> =
                         back_locations(&self.syntax, &self.document, path).into_iter().filter_map(|l| match l {
                             BackLocation::Atom(a) => Some(a),
-                            BackLocation::Field(..) => None,
+                            BackLocation::Field(_) => None,
                         }).collect();
-                    let Some(old) = atoms.get(*skip).copied() else {
+                    let Some(old) = atoms.get(atom_target.skip).copied() else {
                         return Err(format!("No atom at {}", path_format(path)));
                     };
                     let Some(parent) = self.document.document_atom(old).parent.clone() else {
@@ -356,11 +381,12 @@ impl Context {
                         return Err(format!("The atom at {} isn't in an atom field", path_format(path)));
                     };
                     let group = f.type_.clone();
-                    let new = self.patch_match(&group, None, value)?;
+                    let new = self.patch_match(&group, None, &set.value)?;
                     self.change_atom(parent.atom, &parent.field, new);
                     return Ok(PatchApplied::Done);
                 },
                 SetTarget::Field => {
+                    let (path, value) = (&set.path, &set.value);
                     let (atom, field, _) =
                         self.patch_field(
                             path,
@@ -409,6 +435,23 @@ impl Context {
         }
     }
 
+    fn patch_field(
+        &self,
+        path: &[Segment],
+        want: impl Fn(&SpecBack) -> bool,
+    ) -> Result<(AtomId, String, usize), String> {
+        for location in back_locations(&self.syntax, &self.document, path) {
+            let BackLocation::Field(location) = location else {
+                continue;
+            };
+            let back = &self.syntax.syntax_type(self.document.document_atom(location.atom).type_).back;
+            if back_of_field(back, &location.field).is_some_and(&want) {
+                return Ok((location.atom, location.field, location.offset));
+            }
+        }
+        return Err(format!("No field of the right kind at {}", path_format(path)));
+    }
+
     fn patch_match(&mut self, group: &str, key: Option<&str>, value: &Value) -> Result<AtomId, String> {
         let syntax = self.syntax.clone();
         let matched = match key {
@@ -419,22 +462,5 @@ impl Context {
         self.atom_visual.resize(self.document.atoms.len(), None);
         self.ids_take_existing(atom);
         return Ok(atom);
-    }
-}
-
-pub fn literal_field_text(value: &Value, number_only: bool) -> Option<String> {
-    match value {
-        Value::Number(n) => return Some(n.to_string()),
-        Value::Null if !number_only => return Some("null".to_string()),
-        Value::Bool(b) if !number_only => return Some(b.to_string()),
-        Value::String(text) => {
-            let prefix = if number_only {
-                crate::matcher::INVALID_NUMBER_PREFIX
-            } else {
-                crate::matcher::INVALID_LITERAL_PREFIX
-            };
-            return text.strip_prefix(prefix).map(|t| t.to_string());
-        },
-        _ => return None,
     }
 }

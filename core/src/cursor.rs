@@ -124,21 +124,27 @@ pub struct DragSelect {
 }
 
 pub enum Hoverable {
-    Array {
-        visual: VisualId,
-        index: usize,
-        border: BorderId,
-    },
-    ArrayPlaceholder {
-        visual: VisualId,
-        border: BorderId,
-    },
-    Atom {
-        visual: VisualId,
-        index: usize,
-        border: BorderId,
-    },
+    Array(HoverableArray),
+    ArrayPlaceholder(HoverableArrayPlaceholder),
+    Atom(HoverableAtom),
     Primitive(HoverablePrimitive),
+}
+
+pub struct HoverableArray {
+    pub border: BorderId,
+    pub index: usize,
+    pub visual: VisualId,
+}
+
+pub struct HoverableArrayPlaceholder {
+    pub border: BorderId,
+    pub visual: VisualId,
+}
+
+pub struct HoverableAtom {
+    pub border: BorderId,
+    pub index: usize,
+    pub visual: VisualId,
 }
 
 pub struct HoverablePrimitive {
@@ -148,7 +154,12 @@ pub struct HoverablePrimitive {
 
 pub enum Located {
     Atom(AtomId),
-    Field(AtomId, String),
+    Field(LocatedField),
+}
+
+pub struct LocatedField {
+    pub atom: AtomId,
+    pub field: String,
 }
 
 #[derive(Clone, Copy)]
@@ -194,9 +205,9 @@ impl Context {
             }
         }
         if let Some(h) = self.hover {
-            if let Some(Hoverable::Array { visual, index: i, border }) = &self.hoverables[h] {
-                if *visual == array && *i == index {
-                    borders.push(*border);
+            if let Some(Hoverable::Array(hover)) = &self.hoverables[h] {
+                if hover.visual == array && hover.index == index {
+                    borders.push(hover.border);
                 }
             }
         }
@@ -224,22 +235,22 @@ impl Context {
         }
         let mut changed = false;
         let id = match self.hover {
-            Some(h) if matches!(&self.hoverables[h], Some(Hoverable::Array { visual, .. }) if * visual == array) => h,
+            Some(h) if matches!(&self.hoverables[h], Some(Hoverable::Array(hover)) if hover.visual == array) => h,
             _ => {
                 changed = true;
                 let border = self.border_new(self.stylist.style_obbox(ObboxType::Hover), DrawingLayer::Hover);
-                self.hoverable_push(Hoverable::Array {
+                self.hoverable_push(Hoverable::Array(HoverableArray {
                     visual: array,
                     index: index,
                     border: border,
-                })
+                }))
             },
         };
         let (old_index, border) = match self.hoverables[id].as_mut().unwrap() {
-            Hoverable::Array { index: i, border, .. } => {
-                let old = *i;
-                *i = index;
-                (old, *border)
+            Hoverable::Array(hover) => {
+                let old = hover.index;
+                hover.index = index;
+                (old, hover.border)
             },
             _ => unreachable!(),
         };
@@ -256,10 +267,10 @@ impl Context {
 
     pub fn array_hover_placeholder(&mut self, array: VisualId, brick: BrickId) -> (HoverableId, bool) {
         let border = self.border_new(self.stylist.style_obbox(ObboxType::Hover), DrawingLayer::Hover);
-        let id = self.hoverable_push(Hoverable::ArrayPlaceholder {
+        let id = self.hoverable_push(Hoverable::ArrayPlaceholder(HoverableArrayPlaceholder {
             visual: array,
             border: border,
-        });
+        }));
         self.border_set_first(border, Some(brick));
         self.border_set_last(border, Some(brick));
         return (id, true);
@@ -268,8 +279,9 @@ impl Context {
     pub fn array_select(&mut self, visual: VisualId, lead_first: bool, start: usize, end: usize) {
         if let Some(h) = self.hover {
             let clear = match &self.hoverables[h] {
-                Some(Hoverable::Array { visual: hv, index, .. }) => *hv == visual && *index >= start && *index <= end,
-                Some(Hoverable::ArrayPlaceholder { visual: hv, .. }) => *hv == visual,
+                Some(Hoverable::Array(hover)) => hover.visual == visual && hover.index >= start &&
+                    hover.index <= end,
+                Some(Hoverable::ArrayPlaceholder(hover)) => hover.visual == visual,
                 _ => false,
             };
             if clear {
@@ -313,9 +325,9 @@ impl Context {
 
     pub fn atom_hover_selectable(&mut self, atom: VisualId, index: usize) -> (HoverableId, bool) {
         if let Some(h) = self.hover {
-            if let Some(Hoverable::Atom { visual, index: i, .. }) = &self.hoverables[h] {
-                if *visual == atom {
-                    let changed = *i != index;
+            if let Some(Hoverable::Atom(hover)) = &self.hoverables[h] {
+                if hover.visual == atom {
+                    let changed = hover.index != index;
                     if changed {
                         self.atom_hoverable_set_index(h, index);
                     }
@@ -324,20 +336,20 @@ impl Context {
             }
         }
         let border = self.border_new(self.stylist.style_obbox(ObboxType::Hover), DrawingLayer::Hover);
-        let id = self.hoverable_push(Hoverable::Atom {
+        let id = self.hoverable_push(Hoverable::Atom(HoverableAtom {
             visual: atom,
             index: index,
             border: border,
-        });
+        }));
         self.atom_hoverable_set_index(id, index);
         return (id, true);
     }
 
     fn atom_hoverable_set_index(&mut self, id: HoverableId, index: usize) {
         let (visual, border) = match self.hoverables[id].as_mut().unwrap() {
-            Hoverable::Atom { visual, index: i, border } => {
-                *i = index;
-                (*visual, *border)
+            Hoverable::Atom(hover) => {
+                hover.index = index;
+                (hover.visual, hover.border)
             },
             _ => unreachable!(),
         };
@@ -372,8 +384,8 @@ impl Context {
 
     pub fn atom_select(&mut self, visual: VisualId, index: usize) {
         if let Some(h) = self.hover {
-            if let Some(Hoverable::Atom { visual: hv, index: hi, .. }) = &self.hoverables[h] {
-                if *hv == visual && *hi == index {
+            if let Some(Hoverable::Atom(hover)) = &self.hoverables[h] {
+                if hover.visual == visual && hover.index == index {
                     self.clear_hover();
                 }
             }
@@ -419,9 +431,9 @@ impl Context {
             }
         }
         if let Some(h) = self.hover {
-            if let Some(Hoverable::Atom { visual, index, border }) = &self.hoverables[h] {
-                if *visual == atom && *index == sel {
-                    borders.push(*border);
+            if let Some(Hoverable::Atom(hover)) = &self.hoverables[h] {
+                if hover.visual == atom && hover.index == sel {
+                    borders.push(hover.border);
                 }
             }
         }
@@ -573,6 +585,13 @@ impl Context {
         let last = self.visual_get_last_brick(self.array_element_visual(visual, end));
         self.border_set_first(border, first);
         self.border_set_last(border, last);
+    }
+
+    pub fn cursor_atom(&self) -> Option<AtomId> {
+        return match self.cursor_located()?.0 {
+            Located::Atom(atom) => Some(atom),
+            Located::Field(located) => Some(located.atom),
+        };
     }
 
     pub fn cursor_atom_reset_cornerstone(&mut self, id: CursorId) {
@@ -727,14 +746,6 @@ impl Context {
         }
     }
 
-    pub fn cursor_visual(&self, id: CursorId) -> VisualId {
-        match self.cursor_get(id) {
-            Cursor::Atom(c) => return c.visual,
-            Cursor::Array(c) => return c.visual,
-            Cursor::Primitive(c) => return c.visual,
-        }
-    }
-
     fn cursor_destroy(&mut self, id: CursorId) {
         let Some(cursor) = self.cursors[id].take() else {
             return;
@@ -754,22 +765,6 @@ impl Context {
         return self.cursors[id].as_mut().expect("cursor destroyed");
     }
 
-    pub fn cursor_primitive_range_nudge(&mut self, id: CursorId) {
-        self.range_nudge(RangeLoc::Cursor(id));
-    }
-
-    pub fn cursor_atom(&self) -> Option<AtomId> {
-        return match self.cursor_located()?.0 {
-            Located::Atom(atom) => Some(atom),
-            Located::Field(atom, _) => Some(atom),
-        };
-    }
-
-    pub fn cursor_reference(&self) -> Option<Reference> {
-        let (located, range) = self.cursor_located()?;
-        return Some(back_reference(&self.syntax, &self.document, &located, range));
-    }
-
     fn cursor_located(&self) -> Option<(Located, Option<(usize, usize)>)> {
         let (located, range) = match self.cursor_get(self.cursor?) {
             Cursor::Atom(c) => {
@@ -777,7 +772,10 @@ impl Context {
                 let field = va.selectable[c.index].0.clone();
                 match self.document.document_atom(va.atom).fields.get(&field) {
                     Some(Field::Atom(child)) => (Located::Atom(*child), None),
-                    _ => (Located::Field(va.atom, field), None),
+                    _ => (Located::Field(LocatedField {
+                        atom: va.atom,
+                        field: field,
+                    }), None),
                 }
             },
             Cursor::Array(c) => {
@@ -785,16 +783,31 @@ impl Context {
                     (Located::Atom(self.array_elements(c.visual)[c.begin_index]), None)
                 } else {
                     let (atom, field) = self.array_field(c.visual);
-                    (Located::Field(atom, field), Some((c.begin_index, c.end_index + 1)))
+                    (Located::Field(LocatedField {
+                        atom: atom,
+                        field: field,
+                    }), Some((c.begin_index, c.end_index + 1)))
                 }
             },
             Cursor::Primitive(c) => {
                 let (atom, field) = self.primitive_field(c.visual);
                 let (b, e) = (c.range.begin_offset, c.range.end_offset);
-                (Located::Field(atom, field), Some((b.min(e), b.max(e))))
+                (Located::Field(LocatedField {
+                    atom: atom,
+                    field: field,
+                }), Some((b.min(e), b.max(e))))
             },
         };
         return Some((located, range));
+    }
+
+    pub fn cursor_primitive_range_nudge(&mut self, id: CursorId) {
+        self.range_nudge(RangeLoc::Cursor(id));
+    }
+
+    pub fn cursor_reference(&self) -> Option<Reference> {
+        let (located, range) = self.cursor_located()?;
+        return Some(back_reference(&self.syntax, &self.document, &located, range));
     }
 
     pub fn cursor_select_reference(&mut self, reference: &Reference) -> bool {
@@ -814,7 +827,9 @@ impl Context {
                         }
                         break 'select self.atom_parent_select_field(a);
                     },
-                    Located::Field(a, field) => {
+                    Located::Field(located) => {
+                        let a = located.atom;
+                        let field = located.field;
                         let Some(visual) = self.atom_visual[a] else {
                             break 'select false;
                         };
@@ -888,6 +903,14 @@ impl Context {
         }
     }
 
+    pub fn cursor_visual(&self, id: CursorId) -> VisualId {
+        match self.cursor_get(id) {
+            Cursor::Atom(c) => return c.visual,
+            Cursor::Array(c) => return c.visual,
+            Cursor::Primitive(c) => return c.visual,
+        }
+    }
+
     pub fn field_array_select_into(&mut self, visual: VisualId, lead_first: bool, start: usize, end: usize) -> bool {
         if self.array_elements(visual).is_empty() {
             if !self.config.editable {
@@ -926,11 +949,9 @@ impl Context {
             return;
         };
         match h {
-            Hoverable::Atom { border, .. } |
-            Hoverable::Array { border, .. } |
-            Hoverable::ArrayPlaceholder { border, .. } => self.border_destroy(
-                border,
-            ),
+            Hoverable::Atom(hover) => self.border_destroy(hover.border),
+            Hoverable::Array(hover) => self.border_destroy(hover.border),
+            Hoverable::ArrayPlaceholder(hover) => self.border_destroy(hover.border),
             Hoverable::Primitive(mut p) => self.range_destroy_state(&mut p.range),
         }
     }
@@ -947,16 +968,16 @@ impl Context {
 
     pub fn hoverable_select(&mut self, id: HoverableId) {
         match self.hoverables[id].as_ref().expect("hoverable destroyed") {
-            Hoverable::Atom { visual, index, .. } => {
-                let (v, i) = (*visual, *index);
+            Hoverable::Atom(hover) => {
+                let (v, i) = (hover.visual, hover.index);
                 self.atom_select(v, i);
             },
-            Hoverable::Array { visual, index, .. } => {
-                let (v, i) = (*visual, *index);
+            Hoverable::Array(hover) => {
+                let (v, i) = (hover.visual, hover.index);
                 self.array_select(v, true, i, i);
             },
-            Hoverable::ArrayPlaceholder { visual, .. } => {
-                let v = *visual;
+            Hoverable::ArrayPlaceholder(hover) => {
+                let v = hover.visual;
                 self.field_array_select_into(v, true, 0, 0);
             },
             Hoverable::Primitive(p) => {
@@ -968,19 +989,19 @@ impl Context {
 
     pub fn hoverable_syntax_path(&self, id: HoverableId) -> Vec<String> {
         match self.hoverables[id].as_ref().expect("hoverable destroyed") {
-            Hoverable::Atom { visual, index, .. } => {
-                let mut p = self.atom_syntax_path(self.visual_atom(*visual).atom);
-                p.push(index.to_string());
+            Hoverable::Atom(hover) => {
+                let mut p = self.atom_syntax_path(self.visual_atom(hover.visual).atom);
+                p.push(hover.index.to_string());
                 return p;
             },
-            Hoverable::Array { visual, index, .. } => {
-                let (atom, field) = self.array_field(*visual);
+            Hoverable::Array(hover) => {
+                let (atom, field) = self.array_field(hover.visual);
                 let mut p = self.field_syntax_path(atom, &field);
-                p.push(index.to_string());
+                p.push(hover.index.to_string());
                 return p;
             },
-            Hoverable::ArrayPlaceholder { visual, .. } => {
-                let (atom, field) = self.array_field(*visual);
+            Hoverable::ArrayPlaceholder(hover) => {
+                let (atom, field) = self.array_field(hover.visual);
                 let mut p = self.field_syntax_path(atom, &field);
                 p.push("0".to_string());
                 return p;

@@ -1,3 +1,18 @@
+#[cfg(test)]
+mod tests {
+    use super::schema;
+
+    #[test]
+    fn schema_json_current() {
+        let expected = serde_json::to_string_pretty(&schema()).unwrap();
+        let actual = include_str!("../schema.json");
+        assert!(
+            actual.trim_end() == expected.trim_end(),
+            "schema.json is stale; regenerate with `cargo run -p merman_langserver --bin merman-langserver-schema > langserver/schema.json`"
+        );
+    }
+}
+
 use {
     schemars::JsonSchema,
     schemask_core::{
@@ -12,142 +27,44 @@ use {
 };
 
 #[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Announce {
+    Compiled(Compiled),
+    Dirty(AnnounceDirty),
+    Removed(AnnounceRemoved),
+    Settled(AnnounceSettled),
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AnnounceDirty {
+    pub path: String,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AnnounceRemoved {
+    pub path: String,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AnnounceSettled {
+    pub path: String,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct ClientMessage {
     pub id: u64,
     pub req: Request,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Request {
-    FileState {
-        path: String,
-    },
-    SourceRead {
-        source: Source,
-    },
-    ExportRead {
-        source: Source,
-        import_state: i64,
-        path: Vec<String>,
-    },
-    ExportList {
-        source: Source,
-        import_state: i64,
-        path: Vec<String>,
-    },
-    Pause {
-        paused: bool,
-    },
-    Flush,
-    Roots {
-        roots: Vec<String>,
-    },
-    Trace {
-        source: Source,
-        import_state: i64,
-        expr: i64,
-    },
-    Tools,
-    Tool {
-        name: String,
-        args_json: String,
-    },
-    ArtifactRead {
-        source: Source,
-        import_state: i64,
-        index: i64,
-    },
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum ServerMessage {
-    Res {
-        id: u64,
-        res: Response,
-    },
-    Ev {
-        ev: Announce,
-    },
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Response {
-    FileState(FileState),
-    SourceRead {
-        text: Option<String>,
-    },
-    ExportRead {
-        bytes_base64: String,
-    },
-    ExportList {
-        entries: Vec<String>,
-    },
-    Pause,
-    Flush {
-        compiled: Vec<Compiled>,
-    },
-    Roots,
-    Trace {
-        entries_json: String,
-        stale: bool,
-    },
-    Tools {
-        tools: Vec<Tool>,
-    },
-    Tool {
-        edits: Vec<Edit>,
-        report_json: String,
-    },
-    ArtifactRead {
-        body_json: String,
-    },
-    Failed {
-        message: String,
-    },
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
-#[serde(deny_unknown_fields)]
-pub struct Tool {
-    pub name: String,
-    pub description: String,
-    pub args_schema_json: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
-#[serde(deny_unknown_fields)]
-pub struct Edit {
-    pub location: Location,
-    pub path: String,
-    pub value_json: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Announce {
-    Dirty {
-        path: String,
-    },
-    Compiled(Compiled),
-    Settled {
-        path: String,
-    },
-    Removed {
-        path: String,
-    },
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
-#[serde(deny_unknown_fields)]
-pub struct FileState {
-    pub dirty: bool,
-    pub compiles: Vec<Compiled>,
-}
-
+//# genemichaels-norm-skip
 #[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Compiled {
@@ -160,21 +77,7 @@ pub struct Compiled {
     pub export: Option<Export>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
-#[serde(deny_unknown_fields)]
-pub struct Export {
-    pub exporter: String,
-    pub type_name: Option<String>,
-    pub type_source: Option<Source>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
-#[serde(deny_unknown_fields)]
-pub struct Log {
-    pub at_ms: i64,
-    pub message: String,
-}
-
+//# genemichaels-norm-skip
 #[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct CompileError {
@@ -183,6 +86,49 @@ pub struct CompileError {
     pub related: Vec<Related>,
 }
 
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    pub location: Location,
+    pub path: String,
+    pub value_json: String,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Export {
+    pub exporter: String,
+    pub type_name: Option<String>,
+    pub type_source: Option<Source>,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FileState {
+    pub dirty: bool,
+    pub compiles: Vec<Compiled>,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Location {
+    pub source: Source,
+    pub expr: Option<i64>,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Log {
+    pub at_ms: i64,
+    pub message: String,
+}
+
+//# genemichaels-norm-skip
 #[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Related {
@@ -191,21 +137,173 @@ pub struct Related {
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
-#[serde(deny_unknown_fields)]
-pub struct Location {
-    pub source: Source,
-    pub expr: Option<i64>,
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    ArtifactRead(RequestArtifactRead),
+    ExportList(RequestExportList),
+    ExportRead(RequestExportRead),
+    FileState(RequestFileState),
+    Flush,
+    Pause(RequestPause),
+    Roots(RequestRoots),
+    SourceRead(RequestSourceRead),
+    Tool(RequestTool),
+    Tools,
+    Trace(RequestTrace),
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RequestArtifactRead {
+    pub source: Source,
+    pub import_state: i64,
+    pub index: i64,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RequestExportList {
+    pub source: Source,
+    pub import_state: i64,
+    pub path: Vec<String>,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RequestExportRead {
+    pub source: Source,
+    pub import_state: i64,
+    pub path: Vec<String>,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RequestFileState {
+    pub path: String,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RequestPause {
+    pub paused: bool,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RequestRoots {
+    pub roots: Vec<String>,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RequestSourceRead {
+    pub source: Source,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RequestTool {
+    pub name: String,
+    pub args_json: String,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RequestTrace {
+    pub source: Source,
+    pub import_state: i64,
+    pub expr: i64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Source {
-    Local {
-        path: String,
-    },
-    Remote {
-        spec: String,
-    },
+pub enum Response {
+    ArtifactRead(ResponseArtifactRead),
+    ExportList(ResponseExportList),
+    ExportRead(ResponseExportRead),
+    Failed(ResponseFailed),
+    FileState(FileState),
+    Flush(ResponseFlush),
+    Pause,
+    Roots,
+    SourceRead(ResponseSourceRead),
+    Tool(ResponseTool),
+    Tools(ResponseTools),
+    Trace(ResponseTrace),
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ResponseArtifactRead {
+    pub body_json: String,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ResponseExportList {
+    pub entries: Vec<String>,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ResponseExportRead {
+    pub bytes_base64: String,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ResponseFailed {
+    pub message: String,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ResponseFlush {
+    pub compiled: Vec<Compiled>,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ResponseSourceRead {
+    pub text: Option<String>,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ResponseTool {
+    pub edits: Vec<Edit>,
+    pub report_json: String,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ResponseTools {
+    pub tools: Vec<Tool>,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ResponseTrace {
+    pub entries_json: String,
+    pub stale: bool,
 }
 
 pub fn schema() -> Schemask {
@@ -215,17 +313,54 @@ pub fn schema() -> Schemask {
     return Schemask::V1(server);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::schema;
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ServerMessage {
+    Ev(ServerMessageEv),
+    Res(ServerMessageRes),
+}
 
-    #[test]
-    fn schema_json_current() {
-        let expected = serde_json::to_string_pretty(&schema()).unwrap();
-        let actual = include_str!("../schema.json");
-        assert!(
-            actual.trim_end() == expected.trim_end(),
-            "schema.json is stale; regenerate with `cargo run -p merman_langserver --bin merman-langserver-schema > langserver/schema.json`"
-        );
-    }
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ServerMessageEv {
+    pub ev: Announce,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ServerMessageRes {
+    pub id: u64,
+    pub res: Response,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Source {
+    Local(SourceLocal),
+    Remote(SourceRemote),
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+pub struct SourceLocal {
+    pub path: String,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+pub struct SourceRemote {
+    pub spec: String,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Tool {
+    pub name: String,
+    pub description: String,
+    pub args_schema_json: String,
 }

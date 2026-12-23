@@ -10,14 +10,19 @@ use {
     },
     merman_core::{
         attachment::DrawingLayer,
-        display::PIXELS_PER_MM,
         context::{
             Context,
             Vector,
         },
-        display::DisplayTest,
+        display::{
+            DisplayTest,
+            PIXELS_PER_MM,
+        },
         environment::EnvironmentTest,
-        error::ErrorKind,
+        error::{
+            ErrorKind,
+            ErrorKindUnusedBackData,
+        },
         matcher::match_document,
         spec::{
             SpecSyntax,
@@ -30,12 +35,44 @@ use {
 const UNIT: f64 = 4. * PIXELS_PER_MM * 0.6;
 
 #[test]
+fn a_document_the_root_does_not_match_is_read_as_json() {
+    let spec: SpecSyntax = serde_json::from_str(r##"{
+          "root": {"back": {"fixed_record": [{"key": "v1", "value": {"fixed_literal": "true"}}]}, "front": []},
+          "types": []
+        }"##).unwrap();
+    let syntax = Syntax::syntax_resolve(spec, &common::theme()).unwrap_or_else(|e| panic!("{}", e));
+    let value: serde_json::Value = serde_json::from_str(r#"{"v1": false}"#).unwrap();
+    let document = match_document(&syntax, &value).unwrap_or_else(|e| panic!("{}", e.mismatch_format()));
+    let types: Vec<&str> = document.atoms.iter().map(|a| syntax.syntax_type(a.type_).id.as_str()).collect();
+    assert_eq!(types, vec!["__json_root", "__json_object", "__json_pair", "__json_false"]);
+}
+
+#[test]
 fn compacts_outer_first() {
     let rows = layout_text(r#"{"a": 1, "b": [true, null]}"#, 19.);
     assert_eq!(
         rows,
         vec!["{".to_string(), "    a: 1, ".to_string(), "    b: [true, null]".to_string(), "}".to_string(),]
     );
+}
+
+#[test]
+fn details_make_room_under_the_cornerstone_line() {
+    let (mut ctx, display, _environment) = json_context(r#"{"a": 1, "b": [true, null]}"#, 19.);
+    let rows =
+        |display: &DisplayTest| display.display_test_rows().iter().map(|r| r.transverse).collect::<Vec<_>>();
+    let before = rows(&display);
+    assert_eq!(before.len(), 4);
+    ctx.details_open();
+    settle(&mut ctx);
+    let opened = rows(&display);
+    assert_eq!(opened[0], before[0], "the cornerstone line stays put");
+    for i in 1 .. 4 {
+        assert_eq!(opened[i], before[i] + 10., "line {} moves below the details", i);
+    }
+    ctx.details_close();
+    settle(&mut ctx);
+    assert_eq!(rows(&display), before);
 }
 
 #[test]
@@ -64,6 +101,32 @@ fn expands_when_edge_grows_and_recompacts() {
         render_text(&display, UNIT),
         vec!["{".to_string(), "    a: 1, ".to_string(), "    b: [true, null]".to_string(), "}".to_string(),]
     );
+}
+
+#[test]
+fn hover_border_draws_above_cursor_border() {
+    let (mut ctx, display, _environment) = json_context(r#"{"a": 1, "b": [true, null]}"#, 100.);
+    let rows = display.display_test_rows();
+    let true_brick = rows[0].bricks.iter().find(|b| b.text == "true").unwrap();
+    let pad = ctx.syntax.spec_root.pad.converse_start;
+    ctx.mouse_moved(Vector::new(true_brick.converse + 1. + pad, rows[0].transverse + 1.));
+    settle(&mut ctx);
+    let root = ctx.root_visual;
+    ctx.visual_select_into_any_child(root);
+    settle(&mut ctx);
+    let hover =
+        ctx
+            .drawings
+            .iter()
+            .flatten()
+            .find(|d| d.layer == DrawingLayer::Hover)
+            .expect("hovering draws a border")
+            .node;
+    assert!(
+        ctx.drawings.iter().flatten().any(|d| d.layer == DrawingLayer::Background),
+        "selecting draws a cursor border"
+    );
+    assert_eq!(display.display_test_children(ctx.background_layer).last(), Some(&hover));
 }
 
 #[test]
@@ -121,16 +184,28 @@ fn layout_text(text: &str, edge_chars: f64) -> Vec<String> {
 }
 
 #[test]
-fn a_document_the_root_does_not_match_is_read_as_json() {
-    let spec: SpecSyntax = serde_json::from_str(r##"{
-          "root": {"back": {"fixed_record": [{"key": "v1", "value": {"fixed_literal": "true"}}]}, "front": []},
-          "types": []
-        }"##).unwrap();
-    let syntax = Syntax::syntax_resolve(spec, &common::theme()).unwrap_or_else(|e| panic!("{}", e));
-    let value: serde_json::Value = serde_json::from_str(r#"{"v1": false}"#).unwrap();
-    let document = match_document(&syntax, &value).unwrap_or_else(|e| panic!("{}", e.mismatch_format()));
-    let types: Vec<&str> = document.atoms.iter().map(|a| syntax.syntax_type(a.type_).id.as_str()).collect();
-    assert_eq!(types, vec!["__json_root", "__json_object", "__json_pair", "__json_false"]);
+fn line_gap_spaces_lines() {
+    let rows_with = |line_gap: f64| {
+        let spec: SpecSyntax = serde_json::from_str(include_str!("../../syntaxes/json.json")).unwrap();
+        let theme = SpecTheme {
+            line_gap: line_gap,
+            ..common::theme()
+        };
+        let syntax = std::rc::Rc::new(Syntax::syntax_resolve(spec, &theme).unwrap_or_else(|e| panic!("{}", e)));
+        let doc = load_document(&syntax, r#"{"a": 1, "b": [true, null]}"#);
+        let pad = syntax.spec_root.pad.converse_start + syntax.spec_root.pad.converse_end;
+        let (mut ctx, display, _environment) = build(syntax, doc, 19.001 * UNIT + pad, 600.);
+        settle(&mut ctx);
+        return display.display_test_rows().iter().map(|r| r.transverse).collect::<Vec<_>>();
+    };
+    let tight = rows_with(0.);
+    let spaced = rows_with(3.);
+    assert_eq!(tight.len(), 4);
+    assert_eq!(spaced.len(), 4);
+    for i in 1 .. 4 {
+        let added = (spaced[i] - spaced[i - 1]) - (tight[i] - tight[i - 1]);
+        assert!((added - 3. * PIXELS_PER_MM).abs() < 0.001, "line {} gained {}", i, added);
+    }
 }
 
 #[test]
@@ -192,7 +267,12 @@ fn syntax_validation_reports_unused_field() {
         }"##).unwrap();
     let errors = Syntax::syntax_resolve(spec, &common::theme()).err().expect("should fail");
     assert_eq!(errors.0.len(), 1, "{}", errors);
-    assert_eq!(errors.0[0].kind, ErrorKind::UnusedBackData { unused: "x".to_string() }, "{}", errors);
+    assert_eq!(
+        errors.0[0].kind,
+        ErrorKind::UnusedBackData(ErrorKindUnusedBackData { unused: "x".to_string() }),
+        "{}",
+        errors
+    );
 }
 
 #[test]
@@ -211,74 +291,4 @@ fn unwraps_string_when_edge_grows() {
             "]".to_string(),
         ]
     );
-}
-
-#[test]
-fn line_gap_spaces_lines() {
-    let rows_with = |line_gap: f64| {
-        let spec: SpecSyntax = serde_json::from_str(include_str!("../../syntaxes/json.json")).unwrap();
-        let theme = SpecTheme {
-            line_gap: line_gap,
-            ..common::theme()
-        };
-        let syntax = std::rc::Rc::new(Syntax::syntax_resolve(spec, &theme).unwrap_or_else(|e| panic!("{}", e)));
-        let doc = load_document(&syntax, r#"{"a": 1, "b": [true, null]}"#);
-        let pad = syntax.spec_root.pad.converse_start + syntax.spec_root.pad.converse_end;
-        let (mut ctx, display, _environment) = build(syntax, doc, 19.001 * UNIT + pad, 600.);
-        settle(&mut ctx);
-        return display.display_test_rows().iter().map(|r| r.transverse).collect::<Vec<_>>();
-    };
-    let tight = rows_with(0.);
-    let spaced = rows_with(3.);
-    assert_eq!(tight.len(), 4);
-    assert_eq!(spaced.len(), 4);
-    for i in 1 .. 4 {
-        let added = (spaced[i] - spaced[i - 1]) - (tight[i] - tight[i - 1]);
-        assert!((added - 3. * PIXELS_PER_MM).abs() < 0.001, "line {} gained {}", i, added);
-    }
-}
-
-#[test]
-fn details_make_room_under_the_cornerstone_line() {
-    let (mut ctx, display, _environment) = json_context(r#"{"a": 1, "b": [true, null]}"#, 19.);
-    let rows =
-        |display: &DisplayTest| display.display_test_rows().iter().map(|r| r.transverse).collect::<Vec<_>>();
-    let before = rows(&display);
-    assert_eq!(before.len(), 4);
-    ctx.details_open();
-    settle(&mut ctx);
-    let opened = rows(&display);
-    assert_eq!(opened[0], before[0], "the cornerstone line stays put");
-    for i in 1 .. 4 {
-        assert_eq!(opened[i], before[i] + 10., "line {} moves below the details", i);
-    }
-    ctx.details_close();
-    settle(&mut ctx);
-    assert_eq!(rows(&display), before);
-}
-
-#[test]
-fn hover_border_draws_above_cursor_border() {
-    let (mut ctx, display, _environment) = json_context(r#"{"a": 1, "b": [true, null]}"#, 100.);
-    let rows = display.display_test_rows();
-    let true_brick = rows[0].bricks.iter().find(|b| b.text == "true").unwrap();
-    let pad = ctx.syntax.spec_root.pad.converse_start;
-    ctx.mouse_moved(Vector::new(true_brick.converse + 1. + pad, rows[0].transverse + 1.));
-    settle(&mut ctx);
-    let root = ctx.root_visual;
-    ctx.visual_select_into_any_child(root);
-    settle(&mut ctx);
-    let hover =
-        ctx
-            .drawings
-            .iter()
-            .flatten()
-            .find(|d| d.layer == DrawingLayer::Hover)
-            .expect("hovering draws a border")
-            .node;
-    assert!(
-        ctx.drawings.iter().flatten().any(|d| d.layer == DrawingLayer::Background),
-        "selecting draws a cursor border"
-    );
-    assert_eq!(display.display_test_children(ctx.background_layer).last(), Some(&hover));
 }

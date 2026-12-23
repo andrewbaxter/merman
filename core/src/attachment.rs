@@ -21,10 +21,6 @@ use crate::{
     },
 };
 
-fn aeq(a: f64, b: f64, t: f64) -> bool {
-    return (a - b) * (a - b) < t * t;
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AttachmentRef {
     BorderFirst(BorderId),
@@ -65,6 +61,13 @@ pub struct Drawing {
     pub node: DisplayNodeId,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum DrawingLayer {
+    Background,
+    Hover,
+    Overlay,
+}
+
 pub struct Mark {
     pub atom: AtomId,
     pub brick: Option<BrickId>,
@@ -73,13 +76,6 @@ pub struct Mark {
     start_transverse: f64,
     style: SpecMark,
     transverse_span: f64,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum DrawingLayer {
-    Background,
-    Hover,
-    Overlay,
 }
 
 pub fn obbox_points(
@@ -93,6 +89,10 @@ pub fn obbox_points(
     mut last_line_transverse: f64,
     mut last_line_transverse_end: f64,
 ) -> Vec<(Vector, bool)> {
+    fn aeq(a: f64, b: f64, t: f64) -> bool {
+        return (a - b) * (a - b) < t * t;
+    }
+
     let pad = &style.padding;
     first_line_converse -= pad.converse_start;
     first_line_transverse -= pad.transverse_start;
@@ -465,6 +465,45 @@ impl Context {
         self.caret_place(c);
     }
 
+    fn drawing_layer_group(&self, layer: DrawingLayer) -> DisplayNodeId {
+        match layer {
+            DrawingLayer::Background | DrawingLayer::Hover => return self.background_layer,
+            DrawingLayer::Overlay => return self.overlay_layer,
+        }
+    }
+
+    fn drawing_new(&mut self, layer: DrawingLayer) -> DrawingId {
+        let id = self.drawings.len();
+        let node = self.display.display_drawing();
+        let group = self.drawing_layer_group(layer);
+        let at =
+            self
+                .drawings
+                .iter()
+                .flatten()
+                .filter(|d| self.drawing_layer_group(d.layer) == group && d.layer <= layer)
+                .count();
+        self.display.group_add(group, at, node);
+        self.drawings.push(Some(Drawing {
+            layer: layer,
+            node: node,
+        }));
+        return id;
+    }
+
+    fn drawing_remove(&mut self, id: DrawingId) {
+        let Some(drawing) = self.drawings[id].take() else {
+            return;
+        };
+        let group = self.drawing_layer_group(drawing.layer);
+        self.display.group_remove_node(group, drawing.node);
+        self.display.display_destroy(drawing.node);
+    }
+
+    pub fn mark_atom(&self, m: MarkId) -> AtomId {
+        return self.marks[m].as_ref().unwrap().atom;
+    }
+
     pub fn mark_atom_brick_created(&mut self, atom: AtomId, brick: BrickId) {
         let Some(marks) = self.atom_marks.get(&atom) else {
             return;
@@ -472,10 +511,6 @@ impl Context {
         for m in marks.clone() {
             self.mark_set_brick(m, Some(brick));
         }
-    }
-
-    pub fn mark_atom(&self, m: MarkId) -> AtomId {
-        return self.marks[m].as_ref().unwrap().atom;
     }
 
     pub fn mark_destroy(&mut self, m: MarkId) {
@@ -556,41 +591,6 @@ impl Context {
             Some(b) => self.brick_add_attachment(b, AttachmentRef::Mark(m)),
             None => self.mark_place(m),
         }
-    }
-
-    fn drawing_layer_group(&self, layer: DrawingLayer) -> DisplayNodeId {
-        match layer {
-            DrawingLayer::Background | DrawingLayer::Hover => return self.background_layer,
-            DrawingLayer::Overlay => return self.overlay_layer,
-        }
-    }
-
-    fn drawing_new(&mut self, layer: DrawingLayer) -> DrawingId {
-        let id = self.drawings.len();
-        let node = self.display.display_drawing();
-        let group = self.drawing_layer_group(layer);
-        let at =
-            self
-                .drawings
-                .iter()
-                .flatten()
-                .filter(|d| self.drawing_layer_group(d.layer) == group && d.layer <= layer)
-                .count();
-        self.display.group_add(group, at, node);
-        self.drawings.push(Some(Drawing {
-            layer: layer,
-            node: node,
-        }));
-        return id;
-    }
-
-    fn drawing_remove(&mut self, id: DrawingId) {
-        let Some(drawing) = self.drawings[id].take() else {
-            return;
-        };
-        let group = self.drawing_layer_group(drawing.layer);
-        self.display.group_remove_node(group, drawing.node);
-        self.display.display_destroy(drawing.node);
     }
 
     fn obbox_place(&mut self, drawing: DrawingId, points: &[(Vector, bool)], style: &SpecObbox) {

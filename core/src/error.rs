@@ -16,86 +16,79 @@ pub struct Error {
 impl Display for Error {
     fn fmt(&self, f: &mut Formatter) -> FmtResult {
         let description: &'static str = match &self.kind {
-            ErrorKind::UnknownStyle { .. } => "style doesn't exist",
-            ErrorKind::NotTransverse { .. } => "converse and transverse directions do not cross",
-            ErrorKind::ReservedAtomTypeId { .. } => "atom type id is reserved",
-            ErrorKind::DuplicateAtomTypeIds { .. } => "duplicate atom type ids",
-            ErrorKind::DuplicateAtomTypeIdsInGroup { .. } => "group id duplicates an atom type id",
-            ErrorKind::DuplicateGroupId { .. } => "duplicate group ids",
-            ErrorKind::TypeCircularReference { .. } => "type circular reference",
-            ErrorKind::GroupChildDoesntExist { .. } => "group child doesn't exist",
-            ErrorKind::EmptyGroup { .. } => "group covers no atom types",
-            ErrorKind::AtomTypeDoesntExist { .. } => "specified candidate type doesn't exist",
+            ErrorKind::UnknownStyle(_) => "style doesn't exist",
+            ErrorKind::NotTransverse(_) => "converse and transverse directions do not cross",
+            ErrorKind::ReservedAtomTypeId(_) => "atom type id is reserved",
+            ErrorKind::DuplicateAtomTypeIds(_) => "duplicate atom type ids",
+            ErrorKind::DuplicateAtomTypeIdsInGroup(_) => "group id duplicates an atom type id",
+            ErrorKind::DuplicateGroupId(_) => "duplicate group ids",
+            ErrorKind::TypeCircularReference(_) => "type circular reference",
+            ErrorKind::GroupChildDoesntExist(_) => "group child doesn't exist",
+            ErrorKind::EmptyGroup(_) => "group covers no atom types",
+            ErrorKind::AtomTypeDoesntExist(_) => "specified candidate type doesn't exist",
             ErrorKind::RootBackIsKey => "the root back can't be a key/value pair",
             ErrorKind::KeyInvalidAtLocation => "key invalid at location",
-            ErrorKind::KeyInvalidForGroupMember { .. } => "key invalid at location",
-            ErrorKind::NonKeyInvalidAtLocation { .. } => "non-key invalid at location",
-            ErrorKind::DuplicateBackId { .. } => "duplicate back ids in atom",
-            ErrorKind::BackFieldWrongType { .. } => "back field is the wrong type",
+            ErrorKind::KeyInvalidForGroupMember(_) => "key invalid at location",
+            ErrorKind::NonKeyInvalidAtLocation(_) => "non-key invalid at location",
+            ErrorKind::DuplicateBackId(_) => "duplicate back ids in atom",
+            ErrorKind::BackFieldWrongType(_) => "back field is the wrong type",
             ErrorKind::ArrayMultipleAtoms => "array has multiple spliced sub-arrays",
-            ErrorKind::RecordDiscardDuplicateKey { .. } => "duplicate record keys",
-            ErrorKind::MissingBack { .. } => "missing back",
-            ErrorKind::UnusedBackData { .. } => "unused data from back fields",
+            ErrorKind::RecordDiscardDuplicateKey(_) => "duplicate record keys",
+            ErrorKind::MissingBack(_) => "missing back",
+            ErrorKind::UnusedBackData(_) => "unused data from back fields",
             ErrorKind::EmptyAlignmentBase => "alignment base name is empty",
-            ErrorKind::NonexistentDefaultSelection { .. } => "field specified for default selection doesn't exist",
-            ErrorKind::EmptyKeyBinding { .. } => "key binding has no strokes",
-            ErrorKind::UnknownAction { .. } => "action doesn't exist",
-            ErrorKind::AmbiguousKeyBinding { .. } => "key binding runs two actions on one cursor",
-            ErrorKind::ShadowedKeyBinding { .. } => "key binding can never fire",
+            ErrorKind::NonexistentDefaultSelection(_) => "field specified for default selection doesn't exist",
+            ErrorKind::EmptyKeyBinding(_) => "key binding has no strokes",
+            ErrorKind::UnknownAction(_) => "action doesn't exist",
+            ErrorKind::AmbiguousKeyBinding(_) => "key binding runs two actions on one cursor",
+            ErrorKind::ShadowedKeyBinding(_) => "key binding can never fire",
         };
         let values: Vec<(&'static str, String)> = match &self.kind {
-            ErrorKind::UnknownStyle { style } => vec![("style", style.clone())],
-            ErrorKind::NotTransverse { converse, transverse } => vec![
-                ("converse", format!("{:?}", converse)),
-                ("transverse", format!("{:?}", transverse)),
+            ErrorKind::UnknownStyle(e) => vec![("style", e.style.clone())],
+            ErrorKind::NotTransverse(e) => vec![
+                ("converse", format!("{:?}", e.converse)),
+                ("transverse", format!("{:?}", e.transverse)),
             ],
-            ErrorKind::ReservedAtomTypeId { atom_type } |
-            ErrorKind::DuplicateAtomTypeIds { atom_type } |
-            ErrorKind::KeyInvalidForGroupMember { atom_type } |
-            ErrorKind::NonKeyInvalidAtLocation { atom_type } => vec![
-                ("atomType", atom_type.clone()),
+            ErrorKind::ReservedAtomTypeId(e) => vec![("atomType", e.atom_type.clone())],
+            ErrorKind::DuplicateAtomTypeIds(e) => vec![("atomType", e.atom_type.clone())],
+            ErrorKind::KeyInvalidForGroupMember(e) => vec![("atomType", e.atom_type.clone())],
+            ErrorKind::NonKeyInvalidAtLocation(e) => vec![("atomType", e.atom_type.clone())],
+            ErrorKind::DuplicateAtomTypeIdsInGroup(e) => vec![("group", e.group.clone())],
+            ErrorKind::DuplicateGroupId(e) => vec![("group", e.group.clone())],
+            ErrorKind::EmptyGroup(e) => vec![("group", e.group.clone())],
+            ErrorKind::TypeCircularReference(e) => vec![
+                ("stack", e.stack.join(" -> ")),
+                ("member", e.member.clone()),
             ],
-            ErrorKind::DuplicateAtomTypeIdsInGroup { group } |
-            ErrorKind::DuplicateGroupId { group } |
-            ErrorKind::EmptyGroup { group } => vec![
-                ("group", group.clone()),
-            ],
-            ErrorKind::TypeCircularReference { stack, member } => vec![
-                ("stack", stack.join(" -> ")),
-                ("member", member.clone()),
-            ],
-            ErrorKind::GroupChildDoesntExist { member } => vec![("member", member.clone())],
-            ErrorKind::AtomTypeDoesntExist { candidate_type } => vec![("candidateType", candidate_type.clone())],
+            ErrorKind::GroupChildDoesntExist(e) => vec![("member", e.member.clone())],
+            ErrorKind::AtomTypeDoesntExist(e) => vec![("candidateType", e.candidate_type.clone())],
             ErrorKind::RootBackIsKey |
             ErrorKind::KeyInvalidAtLocation |
             ErrorKind::ArrayMultipleAtoms |
             ErrorKind::EmptyAlignmentBase => vec![
             ],
-            ErrorKind::DuplicateBackId { id } => vec![("id", id.clone())],
-            ErrorKind::BackFieldWrongType { field, found, expected } => vec![
-                ("field", field.clone()),
-                ("found", found.clone()),
-                ("expected", expected.clone()),
+            ErrorKind::DuplicateBackId(e) => vec![("id", e.id.clone())],
+            ErrorKind::BackFieldWrongType(e) => vec![
+                ("field", e.field.clone()),
+                ("found", e.found.clone()),
+                ("expected", e.expected.clone()),
             ],
-            ErrorKind::RecordDiscardDuplicateKey { key } => vec![("key", key.clone())],
-            ErrorKind::MissingBack { field } => vec![("field", field.clone())],
-            ErrorKind::UnusedBackData { unused } => vec![("unused", unused.clone())],
-            ErrorKind::NonexistentDefaultSelection { field } => vec![("defaultSelection", field.clone())],
-            ErrorKind::EmptyKeyBinding { action } => vec![("action", action.clone())],
-            ErrorKind::UnknownAction { action, known } => vec![
-                ("action", action.clone()),
-                ("known", known.join(", ")),
+            ErrorKind::RecordDiscardDuplicateKey(e) => vec![("key", e.key.clone())],
+            ErrorKind::MissingBack(e) => vec![("field", e.field.clone())],
+            ErrorKind::UnusedBackData(e) => vec![("unused", e.unused.clone())],
+            ErrorKind::NonexistentDefaultSelection(e) => vec![("defaultSelection", e.field.clone())],
+            ErrorKind::EmptyKeyBinding(e) => vec![("action", e.action.clone())],
+            ErrorKind::UnknownAction(e) => vec![("action", e.action.clone()), ("known", e.known.join(", "))],
+            ErrorKind::AmbiguousKeyBinding(e) => vec![
+                ("binding", e.binding.clone()),
+                ("action", e.action.clone()),
+                ("other", e.other.clone()),
             ],
-            ErrorKind::AmbiguousKeyBinding { binding, action, other } => vec![
-                ("binding", binding.clone()),
-                ("action", action.clone()),
-                ("other", other.clone()),
-            ],
-            ErrorKind::ShadowedKeyBinding { binding, action, other_binding, other } => vec![
-                ("binding", binding.clone()),
-                ("action", action.clone()),
-                ("otherBinding", other_binding.clone()),
-                ("other", other.clone()),
+            ErrorKind::ShadowedKeyBinding(e) => vec![
+                ("binding", e.binding.clone()),
+                ("action", e.action.clone()),
+                ("otherBinding", e.other_binding.clone()),
+                ("other", e.other.clone()),
             ],
         };
         writeln!(f, "{}", description)?;
@@ -111,86 +104,152 @@ impl Display for Error {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorKind {
-    AmbiguousKeyBinding {
-        binding: String,
-        action: String,
-        other: String,
-    },
+    AmbiguousKeyBinding(ErrorKindAmbiguousKeyBinding),
     ArrayMultipleAtoms,
-    AtomTypeDoesntExist {
-        candidate_type: String,
-    },
-    BackFieldWrongType {
-        field: String,
-        found: String,
-        expected: String,
-    },
-    DuplicateAtomTypeIds {
-        atom_type: String,
-    },
-    DuplicateAtomTypeIdsInGroup {
-        group: String,
-    },
-    DuplicateBackId {
-        id: String,
-    },
-    DuplicateGroupId {
-        group: String,
-    },
+    AtomTypeDoesntExist(ErrorKindAtomTypeDoesntExist),
+    BackFieldWrongType(ErrorKindBackFieldWrongType),
+    DuplicateAtomTypeIds(ErrorKindDuplicateAtomTypeIds),
+    DuplicateAtomTypeIdsInGroup(ErrorKindDuplicateAtomTypeIdsInGroup),
+    DuplicateBackId(ErrorKindDuplicateBackId),
+    DuplicateGroupId(ErrorKindDuplicateGroupId),
     EmptyAlignmentBase,
-    EmptyGroup {
-        group: String,
-    },
-    EmptyKeyBinding {
-        action: String,
-    },
-    GroupChildDoesntExist {
-        member: String,
-    },
+    EmptyGroup(ErrorKindEmptyGroup),
+    EmptyKeyBinding(ErrorKindEmptyKeyBinding),
+    GroupChildDoesntExist(ErrorKindGroupChildDoesntExist),
     KeyInvalidAtLocation,
-    KeyInvalidForGroupMember {
-        atom_type: String,
-    },
-    MissingBack {
-        field: String,
-    },
-    NonexistentDefaultSelection {
-        field: String,
-    },
-    NonKeyInvalidAtLocation {
-        atom_type: String,
-    },
-    NotTransverse {
-        converse: SpecDirection,
-        transverse: SpecDirection,
-    },
-    RecordDiscardDuplicateKey {
-        key: String,
-    },
-    ReservedAtomTypeId {
-        atom_type: String,
-    },
+    KeyInvalidForGroupMember(ErrorKindKeyInvalidForGroupMember),
+    MissingBack(ErrorKindMissingBack),
+    NonexistentDefaultSelection(ErrorKindNonexistentDefaultSelection),
+    NonKeyInvalidAtLocation(ErrorKindNonKeyInvalidAtLocation),
+    NotTransverse(ErrorKindNotTransverse),
+    RecordDiscardDuplicateKey(ErrorKindRecordDiscardDuplicateKey),
+    ReservedAtomTypeId(ErrorKindReservedAtomTypeId),
     RootBackIsKey,
-    ShadowedKeyBinding {
-        binding: String,
-        action: String,
-        other_binding: String,
-        other: String,
-    },
-    TypeCircularReference {
-        stack: Vec<String>,
-        member: String,
-    },
-    UnknownAction {
-        action: String,
-        known: Vec<String>,
-    },
-    UnknownStyle {
-        style: String,
-    },
-    UnusedBackData {
-        unused: String,
-    },
+    ShadowedKeyBinding(ErrorKindShadowedKeyBinding),
+    TypeCircularReference(ErrorKindTypeCircularReference),
+    UnknownAction(ErrorKindUnknownAction),
+    UnknownStyle(ErrorKindUnknownStyle),
+    UnusedBackData(ErrorKindUnusedBackData),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindAmbiguousKeyBinding {
+    pub action: String,
+    pub binding: String,
+    pub other: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindAtomTypeDoesntExist {
+    pub candidate_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindBackFieldWrongType {
+    pub expected: String,
+    pub field: String,
+    pub found: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindDuplicateAtomTypeIds {
+    pub atom_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindDuplicateAtomTypeIdsInGroup {
+    pub group: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindDuplicateBackId {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindDuplicateGroupId {
+    pub group: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindEmptyGroup {
+    pub group: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindEmptyKeyBinding {
+    pub action: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindGroupChildDoesntExist {
+    pub member: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindKeyInvalidForGroupMember {
+    pub atom_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindMissingBack {
+    pub field: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindNonexistentDefaultSelection {
+    pub field: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindNonKeyInvalidAtLocation {
+    pub atom_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindNotTransverse {
+    pub converse: SpecDirection,
+    pub transverse: SpecDirection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindRecordDiscardDuplicateKey {
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindReservedAtomTypeId {
+    pub atom_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindShadowedKeyBinding {
+    pub action: String,
+    pub binding: String,
+    pub other: String,
+    pub other_binding: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindTypeCircularReference {
+    pub member: String,
+    pub stack: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindUnknownAction {
+    pub action: String,
+    pub known: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindUnknownStyle {
+    pub style: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindUnusedBackData {
+    pub unused: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

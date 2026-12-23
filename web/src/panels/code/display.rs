@@ -342,16 +342,17 @@ impl Display for DisplayWeb {
                     current = point(*v, offset, centered);
                     data.push_str(&format!("L {} {} ", current.0, current.1));
                 },
-                DrawCommand::SplineTo { handle1, handle2, to } => {
-                    let h1 = point(*handle1, offset, centered);
-                    let h2 = point(*handle2, offset, centered);
-                    current = point(*to, offset, centered);
+                DrawCommand::SplineTo(spline) => {
+                    let h1 = point(spline.handle1, offset, centered);
+                    let h2 = point(spline.handle2, offset, centered);
+                    current = point(spline.to, offset, centered);
                     data.push_str(&format!("C {} {} {} {} {} {} ", h1.0, h1.1, h2.0, h2.1, current.0, current.1));
                 },
-                DrawCommand::ArcTo { corner, to, radius } => {
-                    let corner = point(*corner, offset, centered);
-                    let to = point(*to, offset, centered);
-                    if *radius <= 0. {
+                DrawCommand::ArcTo(arc) => {
+                    let radius = arc.radius;
+                    let corner = point(arc.corner, offset, centered);
+                    let to = point(arc.to, offset, centered);
+                    if radius <= 0. {
                         data.push_str(&format!("L {} {} ", corner.0, corner.1));
                         current = corner;
                         continue;

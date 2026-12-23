@@ -148,15 +148,15 @@ pub async fn threads_build(forge: &Forge, thread: &Thread, workspace: &Workspace
     let mut errors = vec![];
     for name in workspace.langservers.servers.keys() {
         match langserver_request(&workspace.langservers, name, merman_langserver::Request::Flush).await {
-            Ok(merman_langserver::Response::Flush { compiled }) => {
-                for unit in compiled {
+            Ok(merman_langserver::Response::Flush(flush)) => {
+                for unit in flush.compiled {
                     for error in unit.errors {
                         let source = match error.location.source {
-                            merman_langserver::Source::Local { path } => Path::new(&path)
+                            merman_langserver::Source::Local(local) => Path::new(&local.path)
                                 .strip_prefix(&dir)
                                 .map(|p| p.to_string_lossy().into_owned())
-                                .unwrap_or(path),
-                            merman_langserver::Source::Remote { spec } => spec,
+                                .unwrap_or(local.path),
+                            merman_langserver::Source::Remote(remote) => remote.spec,
                         };
                         errors.push(TurnError {
                             message: error.message,
@@ -169,8 +169,8 @@ pub async fn threads_build(forge: &Forge, thread: &Thread, workspace: &Workspace
                     }
                 }
             },
-            Ok(merman_langserver::Response::Failed { message }) => errors.push(TurnError {
-                message: message,
+            Ok(merman_langserver::Response::Failed(failed)) => errors.push(TurnError {
+                message: failed.message,
                 server: name.clone(),
                 source: String::new(),
             }),

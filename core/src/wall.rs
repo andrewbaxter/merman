@@ -15,6 +15,12 @@ use {
             IterationContext,
             P,
             TaskKind,
+            TaskKindCourseCompact,
+            TaskKindCourseExpand,
+            TaskKindCoursePlace,
+            TaskKindWallAdjust,
+            TaskKindWallCompact,
+            TaskKindWallExpand,
         },
         spec::SpecSplit,
         syntax::StyleId,
@@ -58,41 +64,52 @@ pub struct BrickEmpty {
 pub enum BrickInter {
     ArrayEmpty(VisualId),
     FieldAtomEllipsis(VisualId),
-    Line(VisualId, usize),
+    Line(BrickInterLine),
     Symbol(VisualId),
 }
 
 impl BrickInter {
     pub fn visual(&self) -> VisualId {
         match self {
-            BrickInter::Symbol(v) |
-            BrickInter::Line(v, _) |
-            BrickInter::ArrayEmpty(v) |
-            BrickInter::FieldAtomEllipsis(v) => return *v,
+            BrickInter::Symbol(v) | BrickInter::ArrayEmpty(v) | BrickInter::FieldAtomEllipsis(v) => return *v,
+            BrickInter::Line(line) => return line.visual,
         }
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrickInterLine {
+    pub index: usize,
+    pub visual: VisualId,
+}
+
 pub enum BrickKind {
     Empty(BrickEmpty),
-    Line(BrickText, usize),
+    Line(BrickKindLine),
     Text(BrickText),
 }
 
 impl BrickKind {
     pub fn brick_kind_text(&self) -> Option<&BrickText> {
         match self {
-            BrickKind::Text(t) | BrickKind::Line(t, _) => return Some(t),
+            BrickKind::Text(t) => return Some(t),
+            BrickKind::Line(line) => return Some(&line.text),
             BrickKind::Empty(_) => return None,
         }
     }
 
     fn brick_kind_text_mut(&mut self) -> Option<&mut BrickText> {
         match self {
-            BrickKind::Text(t) | BrickKind::Line(t, _) => return Some(t),
+            BrickKind::Text(t) => return Some(t),
+            BrickKind::Line(line) => return Some(&mut line.text),
             BrickKind::Empty(_) => return None,
         }
     }
+}
+
+pub struct BrickKindLine {
+    pub index: usize,
+    pub text: BrickText,
 }
 
 pub struct BrickText {
@@ -234,11 +251,10 @@ impl Context {
                 self.course_renumber(c, at);
                 let (ascent, descent) = (self.bricks[brick].ascent, self.bricks[brick].descent);
                 let task = self.course_get_idle_place(c);
-                if let Some(TaskKind::CoursePlace { changed, remove_max_ascent, remove_max_descent, .. }) =
-                    self.task_kind_mut(task) {
-                    *remove_max_ascent = remove_max_ascent.max(ascent);
-                    *remove_max_descent = remove_max_descent.max(descent);
-                    changed.remove(&brick);
+                if let Some(TaskKind::CoursePlace(place)) = self.task_kind_mut(task) {
+                    place.remove_max_ascent = place.remove_max_ascent.max(ascent);
+                    place.remove_max_descent = place.remove_max_descent.max(descent);
+                    place.changed.remove(&brick);
                 }
             }
         }
@@ -270,8 +286,8 @@ impl Context {
     }
 
     pub fn brick_is_split_with(&self, b: BrickId, compact: bool) -> bool {
-        if let BrickKind::Line(_, i) = self.bricks[b].kind {
-            if i > 0 {
+        if let BrickKind::Line(line) = &self.bricks[b].kind {
+            if line.index > 0 {
                 return true;
             }
         }
@@ -305,7 +321,7 @@ impl Context {
     ) -> BrickId {
         let id = self.bricks.len();
         let node = match &kind {
-            BrickKind::Text(_) | BrickKind::Line(_, _) => self.display.display_text(),
+            BrickKind::Text(_) | BrickKind::Line(_) => self.display.display_text(),
             BrickKind::Empty(_) => self.display.display_blank(),
         };
         self.bricks.push(Brick {
@@ -395,7 +411,7 @@ impl Context {
             None => {
                 let (a, d, s) = match &self.bricks[b].kind {
                     BrickKind::Empty(e) => (e.ascent, e.descent, e.span),
-                    BrickKind::Text(_) | BrickKind::Line(_, _) => unreachable!(),
+                    BrickKind::Text(_) | BrickKind::Line(_) => unreachable!(),
                 };
                 let brick = &mut self.bricks[b];
                 brick.converse_span = s;
@@ -500,8 +516,8 @@ impl Context {
             }
         }
         let task = self.course_get_idle_place(c);
-        if let Some(TaskKind::CoursePlace { changed, .. }) = self.task_kind_mut(task) {
-            changed.extend(bricks);
+        if let Some(TaskKind::CoursePlace(place)) = self.task_kind_mut(task) {
+            place.changed.extend(bricks);
         }
     }
 
@@ -524,11 +540,10 @@ impl Context {
                     self.courses[c].alignment_brick = None;
                 }
                 let (ascent, descent) = (self.bricks[*brick].ascent, self.bricks[*brick].descent);
-                if let Some(TaskKind::CoursePlace { changed, remove_max_ascent, remove_max_descent, .. }) =
-                    self.task_kind_mut(task) {
-                    *remove_max_ascent = remove_max_ascent.max(ascent);
-                    *remove_max_descent = remove_max_descent.max(descent);
-                    changed.remove(brick);
+                if let Some(TaskKind::CoursePlace(place)) = self.task_kind_mut(task) {
+                    place.remove_max_ascent = place.remove_max_ascent.max(ascent);
+                    place.remove_max_descent = place.remove_max_descent.max(descent);
+                    place.changed.remove(brick);
                 }
                 if self.wall.cornerstone == Some(*brick) {
                     reset_cornerstone = true;
@@ -553,8 +568,8 @@ impl Context {
             return;
         }
         let task = self.course_get_idle_place(c);
-        if let Some(TaskKind::CoursePlace { changed, .. }) = self.task_kind_mut(task) {
-            changed.insert(brick);
+        if let Some(TaskKind::CoursePlace(place)) = self.task_kind_mut(task) {
+            place.changed.insert(brick);
         }
     }
 
@@ -644,12 +659,12 @@ impl Context {
                 self.wall_renumber(at);
                 if self.wall.cornerstone_course.is_some() {
                     let task = self.wall_ensure_idle_adjust();
-                    if let Some(TaskKind::WallAdjust { forward, backward }) = self.task_kind_mut(task) {
-                        if (at as isize) < *backward {
-                            *backward -= 1;
+                    if let Some(TaskKind::WallAdjust(adjust)) = self.task_kind_mut(task) {
+                        if (at as isize) < adjust.backward {
+                            adjust.backward -= 1;
                         }
-                        if at < *forward && *forward < usize::MAX {
-                            *forward -= 1;
+                        if at < adjust.forward && adjust.forward < usize::MAX {
+                            adjust.forward -= 1;
                         }
                     }
                     self.wall_adjust_at(task, at);
@@ -741,7 +756,6 @@ impl Context {
                             self.courses[bc].index > 0;
                     if unsplit {
                         if course.is_some() && self.courses[bc].index - 1 == self.courses[course.unwrap()].index {
-
                         } else {
                             course_calc = CalcCourseConverse::default();
                             course = Some(self.wall.children[self.courses[bc].index - 1]);
@@ -802,7 +816,7 @@ impl Context {
         if self.courses[c].idle_expand.is_some() {
             return;
         }
-        let t = self.add_iteration(TaskKind::CourseExpand { course: c }, P::COURSE_EXPAND);
+        let t = self.add_iteration(TaskKind::CourseExpand(TaskKindCourseExpand { course: c }), P::COURSE_EXPAND);
         self.courses[c].idle_expand = Some(t);
     }
 
@@ -810,12 +824,12 @@ impl Context {
         if let Some(t) = self.courses[c].idle_place {
             return t;
         }
-        let t = self.add_iteration(TaskKind::CoursePlace {
+        let t = self.add_iteration(TaskKind::CoursePlace(TaskKindCoursePlace {
             course: c,
             changed: HashSet::new(),
             remove_max_ascent: 0.,
             remove_max_descent: 0.,
-        }, P::COURSE_PLACE);
+        }), P::COURSE_PLACE);
         self.courses[c].idle_place = Some(t);
         return t;
     }
@@ -901,26 +915,26 @@ impl Context {
 
     pub fn run_course_compact(&mut self, task: TaskId, c: CourseId) -> bool {
         let (mut skip, mut skip_primitives) = match self.task_kind_mut(task) {
-            Some(TaskKind::CourseCompact { skip, skip_primitives, .. }) => (
-                std::mem::take(skip),
-                std::mem::take(skip_primitives),
+            Some(TaskKind::CourseCompact(compact)) => (
+                std::mem::take(&mut compact.skip),
+                std::mem::take(&mut compact.skip_primitives),
             ),
             _ => unreachable!(),
         };
         let out = self.course_compact_step(c, &mut skip, &mut skip_primitives);
-        if let Some(TaskKind::CourseCompact { skip: s, skip_primitives: sp, .. }) = self.task_kind_mut(task) {
-            *s = skip;
-            *sp = skip_primitives;
+        if let Some(TaskKind::CourseCompact(compact)) = self.task_kind_mut(task) {
+            compact.skip = skip;
+            compact.skip_primitives = skip_primitives;
         }
         return out;
     }
 
     pub fn run_course_place(&mut self, task: TaskId, c: CourseId) -> bool {
         let (changed, remove_max_ascent, remove_max_descent) = match self.task_kind_mut(task) {
-            Some(TaskKind::CoursePlace { changed, remove_max_ascent, remove_max_descent, .. }) => (
-                changed.clone(),
-                *remove_max_ascent,
-                *remove_max_descent,
+            Some(TaskKind::CoursePlace(place)) => (
+                place.changed.clone(),
+                place.remove_max_ascent,
+                place.remove_max_descent,
             ),
             _ => unreachable!(),
         };
@@ -991,11 +1005,11 @@ impl Context {
         }
         if calc.converse > self.edge {
             if self.courses[c].idle_compact.is_none() {
-                let t = self.add_iteration(TaskKind::CourseCompact {
+                let t = self.add_iteration(TaskKind::CourseCompact(TaskKindCourseCompact {
                     course: c,
                     skip: HashSet::new(),
                     skip_primitives: HashSet::new(),
-                }, P::COURSE_COMPACT);
+                }), P::COURSE_COMPACT);
                 self.courses[c].idle_compact = Some(t);
             }
         }
@@ -1018,7 +1032,7 @@ impl Context {
         };
         let ci = self.courses[cc].index;
         let (mut forward, mut backward) = match self.task_kind_mut(task) {
-            Some(TaskKind::WallAdjust { forward, backward }) => (*forward, *backward),
+            Some(TaskKind::WallAdjust(adjust)) => (adjust.forward, adjust.backward),
             _ => unreachable!(),
         };
         let mut modified = false;
@@ -1057,9 +1071,9 @@ impl Context {
             forward += 1;
             modified = true;
         }
-        if let Some(TaskKind::WallAdjust { forward: f, backward: b }) = self.task_kind_mut(task) {
-            *f = forward;
-            *b = backward;
+        if let Some(TaskKind::WallAdjust(adjust)) = self.task_kind_mut(task) {
+            adjust.forward = forward;
+            adjust.backward = backward;
         }
         self.wall_usage = match (self.wall.children.first(), self.wall.children.last()) {
             (Some(first), Some(last)) => (
@@ -1073,7 +1087,7 @@ impl Context {
 
     pub fn run_wall_compact(&mut self, task: TaskId) -> bool {
         let (at, compact) = match self.task_kind_mut(task) {
-            Some(TaskKind::WallCompact { at, compact }) => (*at, compact.take()),
+            Some(TaskKind::WallCompact(wall_compact)) => (wall_compact.at, wall_compact.compact.take()),
             _ => unreachable!(),
         };
         if at >= self.wall.children.len() {
@@ -1082,12 +1096,12 @@ impl Context {
         let (mut skip, mut skip_primitives) = compact.unwrap_or_default();
         let course = self.wall.children[at];
         let again = self.course_compact_step(course, &mut skip, &mut skip_primitives);
-        if let Some(TaskKind::WallCompact { at: a, compact: c }) = self.task_kind_mut(task) {
+        if let Some(TaskKind::WallCompact(wall_compact)) = self.task_kind_mut(task) {
             if again {
-                *c = Some((skip, skip_primitives));
+                wall_compact.compact = Some((skip, skip_primitives));
             } else {
-                *c = None;
-                *a += 1;
+                wall_compact.compact = None;
+                wall_compact.at += 1;
             }
         }
         return true;
@@ -1127,7 +1141,7 @@ impl Context {
 
     pub fn run_wall_expand(&mut self, task: TaskId, iteration: &mut IterationContext) -> bool {
         let (at, expanding) = match self.task_kind_mut(task) {
-            Some(TaskKind::WallExpand { at, expanding }) => (*at, *expanding),
+            Some(TaskKind::WallExpand(expand)) => (expand.at, expand.expanding),
             _ => unreachable!(),
         };
         if at >= self.wall.children.len() {
@@ -1147,9 +1161,9 @@ impl Context {
         if old_course_count != self.wall.children.len() {
             at = at.saturating_sub(2);
         }
-        if let Some(TaskKind::WallExpand { at: a, expanding: e }) = self.task_kind_mut(task) {
-            *a = at;
-            *e = if again {
+        if let Some(TaskKind::WallExpand(expand)) = self.task_kind_mut(task) {
+            expand.at = at;
+            expand.expanding = if again {
                 Some(course)
             } else {
                 None
@@ -1167,12 +1181,12 @@ impl Context {
         self.wall_renumber(at);
         let task = self.wall_ensure_idle_adjust();
         if self.wall.children.len() > 1 {
-            if let Some(TaskKind::WallAdjust { forward, backward }) = self.task_kind_mut(task) {
-                if *backward >= at as isize {
-                    *backward += 1;
+            if let Some(TaskKind::WallAdjust(adjust)) = self.task_kind_mut(task) {
+                if adjust.backward >= at as isize {
+                    adjust.backward += 1;
                 }
-                if *forward >= at && *forward < usize::MAX {
-                    *forward += 1;
+                if adjust.forward >= at && adjust.forward < usize::MAX {
+                    adjust.forward += 1;
                 }
             }
             self.wall_adjust_at(task, at);
@@ -1196,12 +1210,12 @@ impl Context {
             return;
         };
         let ci = self.courses[cc].index;
-        if let Some(TaskKind::WallAdjust { forward, backward }) = self.task_kind_mut(task) {
-            if at <= ci && (at as isize) > *backward {
-                *backward = isize::min(ci as isize - 1, at as isize);
+        if let Some(TaskKind::WallAdjust(adjust)) = self.task_kind_mut(task) {
+            if at <= ci && (at as isize) > adjust.backward {
+                adjust.backward = isize::min(ci as isize - 1, at as isize);
             }
-            if at >= ci && at < *forward {
-                *forward = usize::max(ci + 1, at);
+            if at >= ci && at < adjust.forward {
+                adjust.forward = usize::max(ci + 1, at);
             }
         }
     }
@@ -1248,10 +1262,10 @@ impl Context {
         if let Some(t) = self.wall.idle_adjust {
             return t;
         }
-        let t = self.add_iteration(TaskKind::WallAdjust {
+        let t = self.add_iteration(TaskKind::WallAdjust(TaskKindWallAdjust {
             forward: usize::MAX,
             backward: isize::MIN,
-        }, P::WALL_ADJUST);
+        }), P::WALL_ADJUST);
         self.wall.idle_adjust = Some(t);
         return t;
     }
@@ -1259,15 +1273,15 @@ impl Context {
     pub fn wall_idle_compact(&mut self) {
         match self.wall.idle_compact {
             Some(t) => {
-                if let Some(TaskKind::WallCompact { at, .. }) = self.task_kind_mut(t) {
-                    *at = 0;
+                if let Some(TaskKind::WallCompact(compact)) = self.task_kind_mut(t) {
+                    compact.at = 0;
                 }
             },
             None => {
-                let t = self.add_iteration(TaskKind::WallCompact {
+                let t = self.add_iteration(TaskKind::WallCompact(TaskKindWallCompact {
                     at: 0,
                     compact: None,
-                }, P::WALL_COMPACT);
+                }), P::WALL_COMPACT);
                 self.wall.idle_compact = Some(t);
             },
         }
@@ -1276,15 +1290,15 @@ impl Context {
     pub fn wall_idle_expand(&mut self) {
         match self.wall.idle_expand {
             Some(t) => {
-                if let Some(TaskKind::WallExpand { at, .. }) = self.task_kind_mut(t) {
-                    *at = 0;
+                if let Some(TaskKind::WallExpand(expand)) = self.task_kind_mut(t) {
+                    expand.at = 0;
                 }
             },
             None => {
-                let t = self.add_iteration(TaskKind::WallExpand {
+                let t = self.add_iteration(TaskKind::WallExpand(TaskKindWallExpand {
                     at: 0,
                     expanding: None,
-                }, P::WALL_EXPAND);
+                }), P::WALL_EXPAND);
                 self.wall.idle_expand = Some(t);
             },
         }

@@ -72,44 +72,62 @@ pub struct Task {
 }
 
 pub enum TaskKind {
-    ConcensusAlign {
-        align: AlignId,
-    },
-    CourseCompact {
-        course: CourseId,
-        skip: HashSet<VisualId>,
-        skip_primitives: HashSet<VisualId>,
-    },
-    CourseExpand {
-        course: CourseId,
-    },
-    CoursePlace {
-        course: CourseId,
-        changed: HashSet<BrickId>,
-        remove_max_ascent: f64,
-        remove_max_descent: f64,
-    },
-    Hover {
-        point: Option<Vector>,
-        at: Option<BrickId>,
-    },
-    LayBricks {
-        ends: Vec<BrickId>,
-        starts: Vec<BrickId>,
-    },
-    WallAdjust {
-        forward: usize,
-        backward: isize,
-    },
-    WallCompact {
-        at: usize,
-        compact: Option<(HashSet<VisualId>, HashSet<VisualId>)>,
-    },
+    ConcensusAlign(TaskKindConcensusAlign),
+    CourseCompact(TaskKindCourseCompact),
+    CourseExpand(TaskKindCourseExpand),
+    CoursePlace(TaskKindCoursePlace),
+    Hover(TaskKindHover),
+    LayBricks(TaskKindLayBricks),
+    WallAdjust(TaskKindWallAdjust),
+    WallCompact(TaskKindWallCompact),
     WallCull,
-    WallExpand {
-        at: usize,
-        expanding: Option<CourseId>,
-    },
+    WallExpand(TaskKindWallExpand),
+}
+
+pub struct TaskKindConcensusAlign {
+    pub align: AlignId,
+}
+
+pub struct TaskKindCourseCompact {
+    pub course: CourseId,
+    pub skip: HashSet<VisualId>,
+    pub skip_primitives: HashSet<VisualId>,
+}
+
+pub struct TaskKindCourseExpand {
+    pub course: CourseId,
+}
+
+pub struct TaskKindCoursePlace {
+    pub changed: HashSet<BrickId>,
+    pub course: CourseId,
+    pub remove_max_ascent: f64,
+    pub remove_max_descent: f64,
+}
+
+pub struct TaskKindHover {
+    pub at: Option<BrickId>,
+    pub point: Option<Vector>,
+}
+
+pub struct TaskKindLayBricks {
+    pub ends: Vec<BrickId>,
+    pub starts: Vec<BrickId>,
+}
+
+pub struct TaskKindWallAdjust {
+    pub backward: isize,
+    pub forward: usize,
+}
+
+pub struct TaskKindWallCompact {
+    pub at: usize,
+    pub compact: Option<(HashSet<VisualId>, HashSet<VisualId>)>,
+}
+
+pub struct TaskKindWallExpand {
+    pub at: usize,
+    pub expanding: Option<CourseId>,
 }
 
 impl Context {
@@ -150,10 +168,10 @@ impl Context {
         if let Some(t) = self.idle_lay_bricks {
             return t;
         }
-        let t = self.add_iteration(TaskKind::LayBricks {
+        let t = self.add_iteration(TaskKind::LayBricks(TaskKindLayBricks {
             ends: vec![],
             starts: vec![],
-        }, P::LAY_BRICKS);
+        }), P::LAY_BRICKS);
         self.idle_lay_bricks = Some(t);
         return t;
     }
@@ -179,31 +197,31 @@ impl Context {
             let again = 'run_task: {
                 let kind = &self.tasks[task_id].as_ref().unwrap().kind;
                 match kind {
-                    TaskKind::CoursePlace { course, .. } => {
-                        let c = *course;
+                    TaskKind::CoursePlace(place) => {
+                        let c = place.course;
                         break 'run_task self.run_course_place(task_id, c);
                     },
-                    TaskKind::CourseCompact { course, .. } => {
-                        let c = *course;
+                    TaskKind::CourseCompact(compact) => {
+                        let c = compact.course;
                         break 'run_task self.run_course_compact(task_id, c);
                     },
-                    TaskKind::CourseExpand { course } => {
-                        let c = *course;
+                    TaskKind::CourseExpand(expand) => {
+                        let c = expand.course;
                         break 'run_task self.course_expand_step(c, iteration);
                     },
-                    TaskKind::WallAdjust { .. } => break 'run_task self.run_wall_adjust(task_id),
-                    TaskKind::WallCompact { .. } => break 'run_task self.run_wall_compact(task_id),
-                    TaskKind::WallExpand { .. } => break 'run_task self.run_wall_expand(task_id, iteration),
+                    TaskKind::WallAdjust(_) => break 'run_task self.run_wall_adjust(task_id),
+                    TaskKind::WallCompact(_) => break 'run_task self.run_wall_compact(task_id),
+                    TaskKind::WallExpand(_) => break 'run_task self.run_wall_expand(task_id, iteration),
                     TaskKind::WallCull => break 'run_task self.run_wall_cull(),
-                    TaskKind::LayBricks { .. } => {
+                    TaskKind::LayBricks(_) => {
                         break 'run_task 'run_lay_bricks: {
                             for _ in 0 .. self.config.lay_brick_batch_size {
                                 let (end, start) = match self.task_kind_mut(task_id) {
-                                    Some(TaskKind::LayBricks { ends, starts }) => {
-                                        if ends.is_empty() && starts.is_empty() {
+                                    Some(TaskKind::LayBricks(lay)) => {
+                                        if lay.ends.is_empty() && lay.starts.is_empty() {
                                             break 'run_lay_bricks false;
                                         }
-                                        (ends.pop(), starts.pop())
+                                        (lay.ends.pop(), lay.starts.pop())
                                     },
                                     _ => unreachable!(),
                                 };
@@ -220,9 +238,8 @@ impl Context {
                                         if let ExtendBrickResult::Brick(created) = self.brick_create_next(inter) {
                                             self.brick_add_after(end, created);
                                             self.cursor_brick_laid(created, true);
-                                            if let Some(TaskKind::LayBricks { ends, .. }) =
-                                                self.task_kind_mut(task_id) {
-                                                ends.push(created);
+                                            if let Some(TaskKind::LayBricks(lay)) = self.task_kind_mut(task_id) {
+                                                lay.ends.push(created);
                                             }
                                         }
                                     }
@@ -238,9 +255,8 @@ impl Context {
                                         if let ExtendBrickResult::Brick(created) = self.brick_create_previous(inter) {
                                             self.brick_add_before(start, created);
                                             self.cursor_brick_laid(created, false);
-                                            if let Some(TaskKind::LayBricks { starts, .. }) =
-                                                self.task_kind_mut(task_id) {
-                                                starts.push(created);
+                                            if let Some(TaskKind::LayBricks(lay)) = self.task_kind_mut(task_id) {
+                                                lay.starts.push(created);
                                             }
                                         }
                                     }
@@ -249,11 +265,11 @@ impl Context {
                             true
                         };
                     },
-                    TaskKind::Hover { .. } => {
+                    TaskKind::Hover(_) => {
                         let task_id = entry.task;
                         let (more, changed) = 'hover: {
                             let (point, at) = match self.task_kind_mut(task_id) {
-                                Some(TaskKind::Hover { point, at }) => (*point, *at),
+                                Some(TaskKind::Hover(hover)) => (hover.point, hover.at),
                                 _ => unreachable!(),
                             };
                             let Some(at) = at else {
@@ -270,16 +286,16 @@ impl Context {
                             if point.transverse < self.courses[course].transverse_start && ci > 0 {
                                 let prev = self.wall.children[ci - 1];
                                 let b = self.courses[prev].children[0];
-                                if let Some(TaskKind::Hover { at, .. }) = self.task_kind_mut(task_id) {
-                                    *at = Some(b);
+                                if let Some(TaskKind::Hover(hover)) = self.task_kind_mut(task_id) {
+                                    hover.at = Some(b);
                                 }
                                 (true, false)
                             } else if ci < self.wall.children.len() - 1 &&
                                 point.transverse > self.courses[self.wall.children[ci + 1]].transverse_start {
                                 let next = self.wall.children[ci + 1];
                                 let b = self.courses[next].children[0];
-                                if let Some(TaskKind::Hover { at, .. }) = self.task_kind_mut(task_id) {
-                                    *at = Some(b);
+                                if let Some(TaskKind::Hover(hover)) = self.task_kind_mut(task_id) {
+                                    hover.at = Some(b);
                                 }
                                 (true, false)
                             } else {
@@ -312,8 +328,8 @@ impl Context {
                                     }
                                 }
                                 self.hover_brick = Some(at);
-                                if let Some(TaskKind::Hover { at: a, .. }) = self.task_kind_mut(task_id) {
-                                    *a = Some(at);
+                                if let Some(TaskKind::Hover(hover)) = self.task_kind_mut(task_id) {
+                                    hover.at = Some(at);
                                 }
                                 (false, hover_changed)
                             }
@@ -323,8 +339,8 @@ impl Context {
                         }
                         break 'run_task more;
                     },
-                    TaskKind::ConcensusAlign { align } => {
-                        let a = *align;
+                    TaskKind::ConcensusAlign(concensus) => {
+                        let a = concensus.align;
                         break 'run_task self.run_concensus_align(a);
                     },
                 }
@@ -365,10 +381,10 @@ impl Context {
                 Some(b) => Some(b),
                 None => self.wall.children.first().map(|c| self.courses[*c].children[0]),
             };
-            let t = self.add_iteration(TaskKind::Hover {
+            let t = self.add_iteration(TaskKind::Hover(TaskKindHover {
                 point: None,
                 at: at,
-            }, P::HOVER);
+            }), P::HOVER);
             self.hover_idle = Some(t);
         }
         let task = self.hover_idle.unwrap();
@@ -377,8 +393,8 @@ impl Context {
                 point.converse - self.syntax.spec_root.pad.converse_start.round(),
                 point.transverse + self.scroll.round(),
             );
-        if let Some(TaskKind::Hover { point: p, .. }) = self.task_kind_mut(task) {
-            *p = Some(wall);
+        if let Some(TaskKind::Hover(hover)) = self.task_kind_mut(task) {
+            hover.point = Some(wall);
         }
     }
 
@@ -392,38 +408,38 @@ impl Context {
         };
         assert!(!t.destroyed, "task destroyed twice");
         t.destroyed = true;
-        let kind = std::mem::replace(&mut t.kind, TaskKind::WallAdjust {
+        let kind = std::mem::replace(&mut t.kind, TaskKind::WallAdjust(TaskKindWallAdjust {
             forward: 0,
             backward: 0,
-        });
+        }));
         self.tasks[task] = None;
         match kind {
-            TaskKind::CoursePlace { course, .. } => {
-                if self.courses[course].idle_place == Some(task) {
-                    self.courses[course].idle_place = None;
+            TaskKind::CoursePlace(place) => {
+                if self.courses[place.course].idle_place == Some(task) {
+                    self.courses[place.course].idle_place = None;
                 }
             },
-            TaskKind::CourseCompact { course, .. } => {
-                if self.courses[course].idle_compact == Some(task) {
-                    self.courses[course].idle_compact = None;
+            TaskKind::CourseCompact(compact) => {
+                if self.courses[compact.course].idle_compact == Some(task) {
+                    self.courses[compact.course].idle_compact = None;
                 }
             },
-            TaskKind::CourseExpand { course } => {
-                if self.courses[course].idle_expand == Some(task) {
-                    self.courses[course].idle_expand = None;
+            TaskKind::CourseExpand(expand) => {
+                if self.courses[expand.course].idle_expand == Some(task) {
+                    self.courses[expand.course].idle_expand = None;
                 }
             },
-            TaskKind::WallAdjust { .. } => {
+            TaskKind::WallAdjust(_) => {
                 if self.wall.idle_adjust == Some(task) {
                     self.wall.idle_adjust = None;
                 }
             },
-            TaskKind::WallCompact { .. } => {
+            TaskKind::WallCompact(_) => {
                 if self.wall.idle_compact == Some(task) {
                     self.wall.idle_compact = None;
                 }
             },
-            TaskKind::WallExpand { .. } => {
+            TaskKind::WallExpand(_) => {
                 if self.wall.idle_expand == Some(task) {
                     self.wall.idle_expand = None;
                 }
@@ -433,17 +449,17 @@ impl Context {
                     self.wall.idle_cull = None;
                 }
             },
-            TaskKind::LayBricks { .. } => {
+            TaskKind::LayBricks(_) => {
                 if self.idle_lay_bricks == Some(task) {
                     self.idle_lay_bricks = None;
                 }
             },
-            TaskKind::Hover { .. } => {
+            TaskKind::Hover(_) => {
                 if self.hover_idle == Some(task) {
                     self.hover_idle = None;
                 }
             },
-            TaskKind::ConcensusAlign { align } => self.concensus_align_destroyed(align),
+            TaskKind::ConcensusAlign(concensus) => self.concensus_align_destroyed(concensus.align),
         }
     }
 
@@ -453,18 +469,18 @@ impl Context {
 
     pub fn trigger_idle_lay_bricks_after_end(&mut self, end: BrickId) {
         let t = self.ensure_idle_lay_bricks();
-        if let Some(TaskKind::LayBricks { ends, .. }) = self.task_kind_mut(t) {
-            if !ends.contains(&end) {
-                ends.push(end);
+        if let Some(TaskKind::LayBricks(lay)) = self.task_kind_mut(t) {
+            if !lay.ends.contains(&end) {
+                lay.ends.push(end);
             }
         }
     }
 
     pub fn trigger_idle_lay_bricks_before_start(&mut self, start: BrickId) {
         let t = self.ensure_idle_lay_bricks();
-        if let Some(TaskKind::LayBricks { starts, .. }) = self.task_kind_mut(t) {
-            if !starts.contains(&start) {
-                starts.push(start);
+        if let Some(TaskKind::LayBricks(lay)) = self.task_kind_mut(t) {
+            if !lay.starts.contains(&start) {
+                lay.starts.push(start);
             }
         }
     }

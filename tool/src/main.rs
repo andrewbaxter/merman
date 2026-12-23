@@ -138,8 +138,8 @@ struct Args {
 
 fn location_ref(location: &merman_langserver::Location) -> String {
     let source = match &location.source {
-        merman_langserver::Source::Local { path } => path.clone(),
-        merman_langserver::Source::Remote { spec } => spec.clone(),
+        merman_langserver::Source::Local(local) => local.path.clone(),
+        merman_langserver::Source::Remote(remote) => remote.spec.clone(),
     };
     return match location.expr {
         Some(expr) => format!("{}#{}", source, expr),
@@ -610,7 +610,8 @@ fn atom_at(loaded: &Loaded, path: &[Segment]) -> AtomId {
         range: None,
     }).unwrap();
     match target.located {
-        Located::Atom(a) | Located::Field(a, _) => return a,
+        Located::Atom(a) => return a,
+        Located::Field(located) => return located.atom,
     }
 }
 
@@ -684,7 +685,8 @@ fn reference_at(loaded: &Loaded, path: &[Segment], range: Option<(usize, usize)>
         range: range,
     }).expect("a path in the document's own JSON locates");
     let atom = match target.located {
-        Located::Atom(a) | Located::Field(a, _) => a,
+        Located::Atom(a) => a,
+        Located::Field(located) => located.atom,
     };
     let reference = back_reference_path(&loaded.syntax, &loaded.document, atom, path.to_vec(), range);
     let id = if reference.path.is_empty() && reference.range.is_none() {

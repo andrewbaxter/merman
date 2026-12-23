@@ -10,10 +10,12 @@ use {
     unicode_segmentation::UnicodeSegmentation,
 };
 
+pub const PIXELS_PER_MM: f64 = 96. / 25.4;
+
 pub trait Display {
     fn display_blank(&mut self) -> DisplayNodeId;
-    fn display_details(&mut self) -> (DisplayNodeId, f64);
     fn display_destroy(&mut self, node: DisplayNodeId);
+    fn display_details(&mut self) -> (DisplayNodeId, f64);
     fn display_drawing(&mut self) -> DisplayNodeId;
     fn display_font_metrics(&mut self, font: &FontSpec) -> FontMetrics;
     fn display_font_width(&mut self, font: &FontSpec, text: &str) -> f64;
@@ -45,8 +47,6 @@ pub trait Display {
     fn node_set_transverse(&mut self, node: DisplayNodeId, transverse: f64, animate: bool);
     fn text_set(&mut self, node: DisplayNodeId, text: &str, font: &FontSpec, color: &str);
 }
-
-pub const PIXELS_PER_MM: f64 = 96. / 25.4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DisplayLayer {
@@ -114,12 +114,12 @@ impl Display for DisplayTest {
         return self.0.borrow_mut().new_node(TestKind::Blank);
     }
 
-    fn display_details(&mut self) -> (DisplayNodeId, f64) {
-        return (self.0.borrow_mut().new_node(TestKind::Blank), 10.);
-    }
-
     fn display_destroy(&mut self, node: DisplayNodeId) {
         self.0.borrow_mut().nodes[node] = None;
+    }
+
+    fn display_details(&mut self) -> (DisplayNodeId, f64) {
+        return (self.0.borrow_mut().new_node(TestKind::Blank), 10.);
     }
 
     fn display_drawing(&mut self) -> DisplayNodeId {
@@ -293,11 +293,7 @@ impl DisplayTestState {
 
 #[derive(Debug, Clone)]
 pub enum DrawCommand {
-    ArcTo {
-        corner: Vector,
-        to: Vector,
-        radius: f64,
-    },
+    ArcTo(DrawCommandArcTo),
     BeginFillPath,
     BeginStrokePath,
     ClosePath,
@@ -308,12 +304,22 @@ pub enum DrawCommand {
     SetLineCapRound,
     SetLineColor(String),
     SetLineThickness(f64),
-    SplineTo {
-        handle1: Vector,
-        handle2: Vector,
-        to: Vector,
-    },
+    SplineTo(DrawCommandSplineTo),
     Translate(Vector),
+}
+
+#[derive(Debug, Clone)]
+pub struct DrawCommandArcTo {
+    pub corner: Vector,
+    pub radius: f64,
+    pub to: Vector,
+}
+
+#[derive(Debug, Clone)]
+pub struct DrawCommandSplineTo {
+    pub handle1: Vector,
+    pub handle2: Vector,
+    pub to: Vector,
 }
 
 pub fn obbox_commands(points: &[(Vector, bool)], style: &SpecObbox) -> Vec<DrawCommand> {
@@ -340,6 +346,16 @@ pub fn obbox_path(points: &[(Vector, bool)], style: &SpecObbox, out: &mut Vec<Dr
     for i in 0 .. n {
         let (mid, round) = points[i];
         if round {
+            fn simple_norm(v: f64) -> f64 {
+                if (v * v) < 0.1 * 0.1 {
+                    return 0.;
+                }
+                if v < 0. {
+                    return -1.;
+                }
+                return 1.;
+            }
+
             let (pre, _) = points[(i + n - 1) % n];
             let (post, _) = points[(i + 1) % n];
             let to_pre = Vector::new(pre.converse - mid.converse, pre.transverse - mid.transverse);
@@ -357,30 +373,20 @@ pub fn obbox_path(points: &[(Vector, bool)], style: &SpecObbox, out: &mut Vec<Dr
                     ),
                 );
             }
-            out.push(DrawCommand::ArcTo {
+            out.push(DrawCommand::ArcTo(DrawCommandArcTo {
                 corner: mid,
                 to: Vector::new(
                     mid.converse + simple_norm(to_post.converse) * radius,
                     mid.transverse + simple_norm(to_post.transverse) * radius,
                 ),
                 radius: radius,
-            });
+            }));
         } else if i == 0 {
             out.push(DrawCommand::MoveTo(mid));
         } else {
             out.push(DrawCommand::LineTo(mid));
         }
     }
-}
-
-fn simple_norm(v: f64) -> f64 {
-    if (v * v) < 0.1 * 0.1 {
-        return 0.;
-    }
-    if v < 0. {
-        return -1.;
-    }
-    return 1.;
 }
 
 pub struct TestBrick {

@@ -1,11 +1,29 @@
 //! Validated syntax: the spec with names resolved to indices and all cross
 //! references checked.
-use crate::direction::DirectionConvert;
 use {
     crate::{
+        direction::DirectionConvert,
         display::PIXELS_PER_MM,
         error::{
             ErrorKind,
+            ErrorKindAtomTypeDoesntExist,
+            ErrorKindBackFieldWrongType,
+            ErrorKindDuplicateAtomTypeIds,
+            ErrorKindDuplicateAtomTypeIdsInGroup,
+            ErrorKindDuplicateBackId,
+            ErrorKindDuplicateGroupId,
+            ErrorKindEmptyGroup,
+            ErrorKindGroupChildDoesntExist,
+            ErrorKindKeyInvalidForGroupMember,
+            ErrorKindMissingBack,
+            ErrorKindNonKeyInvalidAtLocation,
+            ErrorKindNonexistentDefaultSelection,
+            ErrorKindNotTransverse,
+            ErrorKindRecordDiscardDuplicateKey,
+            ErrorKindReservedAtomTypeId,
+            ErrorKindTypeCircularReference,
+            ErrorKindUnknownStyle,
+            ErrorKindUnusedBackData,
             MultiError,
         },
         measure::FontSpec,
@@ -13,28 +31,25 @@ use {
         spec::{
             SpecAlignment,
             SpecBack,
-            SpecCondition,
-            SpecDirection,
-            SpecFront,
-            SpecFrontArray,
-            SpecFrontArrayAsAtom,
-            SpecFrontAtom,
-            SpecFrontPrimitive,
-            SpecPattern,
             SpecBackArray,
             SpecBackEntry,
             SpecBackField,
             SpecBackPair,
+            SpecCondition,
+            SpecDirection,
+            SpecFront,
+            SpecFrontArray,
+            SpecFrontPrimitive,
             SpecMark,
             SpecObbox,
             SpecPadding,
+            SpecPattern,
             SpecScope,
             SpecSplit,
             SpecSymbol,
             SpecSyntax,
             SpecTheme,
             SpecType,
-            SpecTypeRoot,
             default_invalid_style,
         },
     },
@@ -48,13 +63,14 @@ use {
     },
 };
 
-/// Type index of the document root.
-pub const TYPE_ROOT: TypeId = 0;
-pub const GROUP_ANY: &str = "__any";
 pub const GAP_PAIR_KEY_PREFIX: &str = "__gap_pair_";
+pub const GROUP_ANY: &str = "__any";
 pub const GROUP_JSON: &str = "__json";
 pub const GROUP_JSON_PAIRS: &str = "__json_pairs";
 pub const STYLE_INVALID: &str = "invalid";
+
+/// Type index of the document root.
+pub const TYPE_ROOT: TypeId = 0;
 
 pub fn back_sub_array_slots(elems: &[SpecBack]) -> (usize, Option<usize>) {
     let mut fixed = 0;
@@ -81,358 +97,11 @@ pub fn back_sub_array_slots(elems: &[SpecBack]) -> (usize, Option<usize>) {
     return (fixed, variable);
 }
 
-fn build_symbol(
-    errors: &mut Errors,
-    styles: &StyleTable,
-    path: &str,
-    fields: &HashMap<String, FieldKind>,
-    s: &SpecSymbol,
-) -> Symbol {
-    let (kind, split, alignment, split_alignment, condition, gap_key) = match s {
-        SpecSymbol::Text(t) => (SymbolKind::Text {
-            text: t.text.clone(),
-            style: styles.lookup(errors, path, &t.style),
-        }, t.split, t.alignment.clone(), t.split_alignment.clone(), t.condition.clone(), t.gap_key.clone()),
-        SpecSymbol::Space(t) => (SymbolKind::Space {
-            width: t.width,
-            ascent: t.ascent,
-            descent: t.descent,
-        }, t.split, t.alignment.clone(), t.split_alignment.clone(), t.condition.clone(), t.gap_key.clone()),
-    };
-    if let Some(SpecCondition::Empty(c)) = &condition {
-        match fields.get(&c.field) {
-            Some(FieldKind::Primitive) | Some(FieldKind::Array) => { },
-            Some(FieldKind::Atom) => errors.multi_error_add(path, ErrorKind::BackFieldWrongType {
-                field: c.field.clone(),
-                found: "Atom".to_string(),
-                expected: "Primitive or Array".to_string(),
-            }),
-            None => errors.multi_error_add(path, ErrorKind::MissingBack { field: c.field.clone() }),
-        }
-    }
-    return Symbol {
-        kind: kind,
-        split: split,
-        alignment: alignment,
-        split_alignment: split_alignment,
-        condition: condition,
-        gap_key: gap_key,
-    };
-}
-
-fn build_type(errors: &mut Errors, styles: &StyleTable, path: &str, t: SpecType, gap: GapKind) -> TypeDef {
-    let mut fields = HashMap::new();
-    collect_fields(errors, &format!("{}.back", path), &t.back, true, &mut fields);
-    let is_pair = matches!(t.back, SpecBack::Pair(_));
-    let mut used = HashSet::new();
-    let mut check_field = |errors: &mut Errors, path: &str, field: &str, want: FieldKind| {
-        used.insert(field.to_string());
-        match fields.get(field) {
-            Some(k) if *k == want => { },
-            Some(k) => errors.multi_error_add(path, ErrorKind::BackFieldWrongType {
-                field: field.to_string(),
-                found: format!("{:?}", k),
-                expected: format!("{:?}", want),
-            }),
-            None => errors.multi_error_add(path, ErrorKind::MissingBack { field: field.to_string() }),
-        }
-    };
-    let mut front = vec![];
-    for (i, f) in t.front.iter().enumerate() {
-        let fpath = format!("{}.front[{}]", path, i);
-        match f {
-            SpecFront::Symbol(s) => {
-                front.push(Front::Symbol(build_symbol(errors, styles, &fpath, &fields, s)))
-            },
-            SpecFront::Primitive(
-                SpecFrontPrimitive {
-                    field,
-                    style,
-                    split,
-                    first_alignment,
-                    first_split_alignment,
-                    hard_split_alignment,
-                    soft_split_alignment,
-                    invalid_style,
-                },
-            ) => {
-                check_field(errors, &fpath, field, FieldKind::Primitive);
-                let style = styles.lookup(errors, &fpath, style);
-                front.push(Front::Primitive(FrontPrimitive {
-                    field: field.clone(),
-                    invalid_style: match invalid_style {
-                        Some(_) => styles.lookup(errors, &fpath, invalid_style),
-                        None => styles.invalid,
-                    },
-                    style: style,
-                    split: *split,
-                    first_alignment: first_alignment.clone(),
-                    first_split_alignment: first_split_alignment.clone(),
-                    hard_split_alignment: hard_split_alignment.clone(),
-                    soft_split_alignment: soft_split_alignment.clone(),
-                }));
-            },
-            SpecFront::Atom(SpecFrontAtom { field, ellipsis, forward_alignments }) => {
-                check_field(errors, &fpath, field, FieldKind::Atom);
-                front.push(Front::Atom(FrontAtom {
-                    ellipsis: build_symbol(errors, styles, &format!("{}.ellipsis", fpath), &fields, ellipsis),
-                    field: field.clone(),
-                    from_array: false,
-                    forward_alignments: Rc::new(forward_alignments.iter().cloned().collect()),
-                }));
-            },
-            SpecFront::ArrayAsAtom(SpecFrontArrayAsAtom { field, ellipsis, forward_alignments }) => {
-                check_field(errors, &fpath, field, FieldKind::Array);
-                front.push(Front::Atom(FrontAtom {
-                    ellipsis: build_symbol(errors, styles, &format!("{}.ellipsis", fpath), &fields, ellipsis),
-                    field: field.clone(),
-                    from_array: true,
-                    forward_alignments: Rc::new(forward_alignments.iter().cloned().collect()),
-                }));
-            },
-            SpecFront::Array(SpecFrontArray { field, prefix, suffix, separator, empty, forward_alignments }) => {
-                check_field(errors, &fpath, field, FieldKind::Array);
-                let build = |errors: &mut Errors, name: &str, syms: &Vec<SpecSymbol>| {
-                    return syms.iter().enumerate().map(|(j, s)| {
-                        return build_symbol(errors, styles, &format!("{}.{}[{}]", fpath, name, j), &fields, s);
-                    }).collect::<Vec<_>>();
-                };
-                front.push(Front::Array(FrontArray {
-                    field: field.clone(),
-                    prefix: build(errors, "prefix", prefix),
-                    suffix: build(errors, "suffix", suffix),
-                    separator: build(errors, "separator", separator),
-                    empty: empty
-                        .as_ref()
-                        .map(|s| build_symbol(errors, styles, &format!("{}.empty", fpath), &fields, s)),
-                    forward_alignments: Rc::new(forward_alignments.iter().cloned().collect()),
-                }));
-            },
-        }
-    }
-    if let Some(SpecScope::Bind(field) | SpecScope::Use(field)) = &t.scope {
-        check_field(errors, &format!("{}.scope", path), field, FieldKind::Primitive);
-    }
-    if let Some(field) = &t.import {
-        check_field(errors, &format!("{}.import", path), field, FieldKind::Atom);
-    }
-    for (id, _) in &fields {
-        if !used.contains(id) {
-            errors.multi_error_add(path, ErrorKind::UnusedBackData { unused: id.clone() });
-        }
-    }
-    if let Some(field) = &t.default_selection {
-        if !fields.contains_key(field) {
-            errors.multi_error_add(
-                format!("{}.default_selection", path),
-                ErrorKind::NonexistentDefaultSelection { field: field.clone() },
-            );
-        }
-    }
-    for (name, a) in &t.alignments {
-        if let SpecAlignment::Relative(r) = a {
-            if r.base.is_empty() {
-                errors.multi_error_add(format!("{}.alignments.{}", path, name), ErrorKind::EmptyAlignmentBase);
-            }
-        }
-    }
-    let mut patterns = HashMap::new();
-    for (id, kind) in &fields {
-        if *kind != FieldKind::Primitive {
-            continue;
-        }
-        let one = |s: &str| SpecPattern::String(s.to_string());
-        let pattern = match crate::cursor::back_of_field(&t.back, id) {
-            Some(SpecBack::String(f)) => f.pattern.clone(),
-            Some(SpecBack::Number(f)) => Some(f.pattern.clone().unwrap_or(SpecPattern::JsonDecimal)),
-            Some(SpecBack::Literal(f)) => Some(
-                f
-                    .pattern
-                    .clone()
-                    .unwrap_or(
-                        SpecPattern::Union(vec![one("null"), one("true"), one("false"), SpecPattern::JsonDecimal]),
-                    ),
-            ),
-            _ => None,
-        };
-        if let Some(pattern) = pattern {
-            patterns.insert(id.clone(), Rc::new(PatternMatcher::pattern_new(&pattern)));
-        }
-    }
-    return TypeDef {
-        patterns: patterns,
-        suffix_on_pattern_mismatch: t.suffix_on_pattern_mismatch,
-        name: t.name.clone().unwrap_or_else(|| t.id.clone()),
-        id: t.id,
-        precedence: t.precedence,
-        associate_forward: t.associate_forward,
-        auto_choose_unambiguous: t.auto_choose_unambiguous,
-        default_selection: t.default_selection,
-        depth_score: t.depth_score,
-        scope: t.scope,
-        import: t.import,
-        alignments: t.alignments.into_iter().collect(),
-        back: t.back,
-        front: front,
-        fields: fields,
-        is_pair: is_pair,
-        gap: gap,
-    };
-}
-
-fn check_back_refs(
-    errors: &mut Errors,
-    path: &str,
-    groups: &HashMap<String, Vec<TypeId>>,
-    types: &[TypeDef],
-    back: &SpecBack,
-) {
-    let check_group = |errors: &mut Errors, path: &str, name: &str, want_pair: bool| {
-        let Some(members) = groups.get(name) else {
-            errors.multi_error_add(path, ErrorKind::AtomTypeDoesntExist { candidate_type: name.to_string() });
-            return;
-        };
-        for m in members {
-            if types[*m].is_pair != want_pair {
-                if want_pair {
-                    errors.multi_error_add(
-                        path,
-                        ErrorKind::NonKeyInvalidAtLocation { atom_type: types[*m].id.clone() },
-                    );
-                } else {
-                    errors.multi_error_add(
-                        path,
-                        ErrorKind::KeyInvalidForGroupMember { atom_type: types[*m].id.clone() },
-                    );
-                }
-            }
-        }
-    };
-    match back {
-        SpecBack::FixedString(_) |
-        SpecBack::FixedLiteral(_) |
-        SpecBack::String(_) |
-        SpecBack::Number(_) |
-        SpecBack::Literal(_) => {
-        },
-        SpecBack::Atom(a) => check_group(errors, path, &a.type_, false),
-        SpecBack::Array(a) => check_group(errors, path, &a.element, false),
-        SpecBack::Optional(a) => check_group(errors, path, &a.element, false),
-        SpecBack::Record(a) => check_group(errors, path, &a.element, true),
-        SpecBack::Pair(p) => {
-            check_back_refs(errors, &format!("{}.key", path), groups, types, &p.key);
-            check_back_refs(errors, &format!("{}.value", path), groups, types, &p.value);
-        },
-        SpecBack::FixedArray(elems) | SpecBack::FixedSubArray(elems) => {
-            for (i, e) in elems.iter().enumerate() {
-                check_back_refs(errors, &format!("{}[{}]", path, i), groups, types, e);
-            }
-        },
-        SpecBack::SubArray(a) => check_group(errors, path, &a.element, false),
-        SpecBack::Id(_) => { },
-        SpecBack::FixedRecord(entries) => {
-            for e in entries {
-                if let Some(v) = &e.value {
-                    check_back_refs(errors, &format!("{}.{}", path, e.key), groups, types, v);
-                }
-            }
-        },
-    }
-}
-
-fn collect_fields(
-    errors: &mut Errors,
-    path: &str,
-    back: &SpecBack,
-    top: bool,
-    fields: &mut HashMap<String, FieldKind>,
-) {
-    let mut put = |errors: &mut Errors, id: &str, kind: FieldKind| {
-        if fields.insert(id.to_string(), kind).is_some() {
-            errors.multi_error_add(path, ErrorKind::DuplicateBackId { id: id.to_string() });
-        }
-    };
-    match back {
-        SpecBack::FixedString(_) | SpecBack::FixedLiteral(_) => { },
-        SpecBack::String(f) | SpecBack::Number(f) | SpecBack::Literal(f) => {
-            put(errors, &f.id, FieldKind::Primitive)
-        },
-        SpecBack::Atom(a) => put(errors, &a.id, FieldKind::Atom),
-        SpecBack::Array(a) | SpecBack::Record(a) | SpecBack::SubArray(a) => {
-            put(errors, &a.id, FieldKind::Array)
-        },
-        SpecBack::Id(_) => { },
-        SpecBack::Optional(a) => put(errors, &a.id, FieldKind::Array),
-        SpecBack::Pair(p) => {
-            if !top {
-                errors.multi_error_add(path, ErrorKind::KeyInvalidAtLocation);
-            }
-            match &*p.key {
-                SpecBack::FixedString(_) | SpecBack::String(_) => { },
-                _ => errors.multi_error_add(path, ErrorKind::BackFieldWrongType {
-                    field: "key".to_string(),
-                    found: "other".to_string(),
-                    expected: "fixed_string or string".to_string(),
-                }),
-            }
-            collect_fields(errors, &format!("{}.key", path), &p.key, false, fields);
-            collect_fields(errors, &format!("{}.value", path), &p.value, false, fields);
-        },
-        SpecBack::FixedArray(elems) | SpecBack::FixedSubArray(elems) => {
-            if let SpecBack::FixedArray(_) = back {
-                if count_variable_runs(elems) > 1 {
-                    errors.multi_error_add(path, ErrorKind::ArrayMultipleAtoms);
-                }
-            }
-            for (i, e) in elems.iter().enumerate() {
-                match e {
-                    SpecBack::SubArray(_) | SpecBack::FixedSubArray(_) => { },
-                    _ => { },
-                }
-                collect_fields(errors, &format!("{}[{}]", path, i), e, false, fields);
-            }
-        },
-        SpecBack::FixedRecord(entries) => {
-            let mut keys = HashSet::new();
-            for e in entries {
-                if !keys.insert(&e.key) {
-                    errors.multi_error_add(path, ErrorKind::RecordDiscardDuplicateKey { key: e.key.clone() });
-                }
-                if let Some(v) = &e.value {
-                    collect_fields(errors, &format!("{}.{}", path, e.key), v, false, fields);
-                }
-            }
-        },
-    }
-}
-
-fn count_variable_runs(elems: &[SpecBack]) -> usize {
-    let mut out = 0;
-    for e in elems {
-        match e {
-            SpecBack::SubArray(_) => out += 1,
-            SpecBack::FixedSubArray(inner) => out += count_variable_runs(inner),
-            _ => { },
-        }
-    }
-    return out;
-}
-
-type Errors = MultiError;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldKind {
     Array,
     Atom,
     Primitive,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GapKind {
-    Gap,
-    GapPair,
-    None,
-    SuffixGap,
 }
 
 pub enum Front {
@@ -461,30 +130,20 @@ pub struct FrontAtom {
 pub struct FrontPrimitive {
     pub field: String,
     pub first_alignment: Option<String>,
-    pub invalid_style: StyleId,
     pub first_split_alignment: Option<String>,
     pub hard_split_alignment: Option<String>,
+    pub invalid_style: StyleId,
     pub soft_split_alignment: Option<String>,
     pub split: SpecSplit,
     pub style: StyleId,
 }
 
-fn scale_obbox(o: &SpecObbox, to_pixels: f64) -> SpecObbox {
-    return SpecObbox {
-        padding: scale_padding(&o.padding, to_pixels),
-        round_radius: o.round_radius * to_pixels,
-        line_thickness_px: o.line_thickness_px,
-        ..o.clone()
-    };
-}
-
-fn scale_padding(p: &SpecPadding, to_pixels: f64) -> SpecPadding {
-    return SpecPadding {
-        converse_start: p.converse_start * to_pixels,
-        converse_end: p.converse_end * to_pixels,
-        transverse_start: p.transverse_start * to_pixels,
-        transverse_end: p.transverse_end * to_pixels,
-    };
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GapKind {
+    Gap,
+    GapPair,
+    None,
+    SuffixGap,
 }
 
 /// Global settings copied out of the spec, lengths converted to px.
@@ -512,26 +171,6 @@ pub struct Style {
 
 pub type StyleId = usize;
 
-struct StyleTable {
-    ids: HashMap<String, StyleId>,
-    invalid: StyleId,
-}
-
-impl StyleTable {
-    fn lookup(&self, errors: &mut Errors, path: &str, name: &Option<String>) -> StyleId {
-        match name {
-            None => return 0,
-            Some(n) => match self.ids.get(n) {
-                Some(i) => return *i,
-                None => {
-                    errors.multi_error_add(path, ErrorKind::UnknownStyle { style: n.clone() });
-                    return 0;
-                },
-            },
-        }
-    }
-}
-
 pub struct Symbol {
     pub alignment: Option<String>,
     pub condition: Option<SpecCondition>,
@@ -546,9 +185,9 @@ impl Symbol {
     /// condition.
     pub fn symbol_delimits(&self) -> bool {
         match &self.kind {
-            SymbolKind::Space { .. } => return false,
-            SymbolKind::Text { text, .. } => {
-                if text.trim().is_empty() {
+            SymbolKind::Space(_) => return false,
+            SymbolKind::Text(text) => {
+                if text.text.trim().is_empty() {
                     return false;
                 }
             },
@@ -561,15 +200,19 @@ impl Symbol {
 }
 
 pub enum SymbolKind {
-    Space {
-        width: f64,
-        ascent: f64,
-        descent: f64,
-    },
-    Text {
-        text: String,
-        style: StyleId,
-    },
+    Space(SymbolKindSpace),
+    Text(SymbolKindText),
+}
+
+pub struct SymbolKindSpace {
+    pub ascent: f64,
+    pub descent: f64,
+    pub width: f64,
+}
+
+pub struct SymbolKindText {
+    pub style: StyleId,
+    pub text: String,
 }
 
 pub struct Syntax {
@@ -577,24 +220,428 @@ pub struct Syntax {
     pub spec_root: SpecSyntaxSettings,
     pub styles: Vec<Style>,
     pub type_gap: TypeId,
-    pub type_json_root: TypeId,
     pub type_gap_pair: TypeId,
+    pub type_json_root: TypeId,
     pub type_suffix_gap: TypeId,
     pub types: Vec<TypeDef>,
 }
 
 impl Syntax {
+    pub fn syntax_group_types(&self, group: &str) -> Vec<TypeId> {
+        let members = self.groups.get(group).unwrap_or_else(|| panic!("unknown group `{}`", group));
+        let mut out = members.clone();
+        if members.first().is_some_and(|t| self.types[*t].is_pair) {
+            out.push(self.type_gap_pair);
+        } else {
+            out.push(self.type_gap);
+            out.push(self.type_suffix_gap);
+        }
+        return out;
+    }
+
+    pub fn syntax_primitive_valid(&self, type_: TypeId, field: &str, text: &str) -> bool {
+        let t = self.syntax_type(type_);
+        let Some(pattern) = t.patterns.get(field) else {
+            return true;
+        };
+        let glyphs: Vec<String> =
+            unicode_segmentation::UnicodeSegmentation::graphemes(text, true).map(|g| g.to_string()).collect();
+        if !pattern.pattern_matches(&glyphs, false) {
+            return false;
+        }
+        match crate::cursor::back_of_field(&t.back, field) {
+            Some(SpecBack::Number(_)) => return !crate::serialize::serialize_literal(text, true).is_string(),
+            Some(SpecBack::Literal(_)) => return !crate::serialize::serialize_literal(text, false).is_string(),
+            _ => return true,
+        }
+    }
+
     pub fn syntax_resolve(spec: SpecSyntax, theme: &SpecTheme) -> Result<Syntax, MultiError> {
+        type Errors = MultiError;
+
+        struct StyleTable {
+            ids: HashMap<String, StyleId>,
+            invalid: StyleId,
+        }
+
+        impl StyleTable {
+            fn lookup(&self, errors: &mut Errors, path: &str, name: &Option<String>) -> StyleId {
+                match name {
+                    None => return 0,
+                    Some(n) => match self.ids.get(n) {
+                        Some(i) => return *i,
+                        None => {
+                            errors.multi_error_add(
+                                path,
+                                ErrorKind::UnknownStyle(ErrorKindUnknownStyle { style: n.clone() }),
+                            );
+                            return 0;
+                        },
+                    },
+                }
+            }
+        }
+
+        fn build_type(errors: &mut Errors, styles: &StyleTable, path: &str, t: SpecType, gap: GapKind) -> TypeDef {
+            fn collect_fields(
+                errors: &mut Errors,
+                path: &str,
+                back: &SpecBack,
+                top: bool,
+                fields: &mut HashMap<String, FieldKind>,
+            ) {
+                let mut put = |errors: &mut Errors, id: &str, kind: FieldKind| {
+                    if fields.insert(id.to_string(), kind).is_some() {
+                        errors.multi_error_add(
+                            path,
+                            ErrorKind::DuplicateBackId(ErrorKindDuplicateBackId { id: id.to_string() }),
+                        );
+                    }
+                };
+                match back {
+                    SpecBack::FixedString(_) | SpecBack::FixedLiteral(_) => { },
+                    SpecBack::String(f) | SpecBack::Number(f) | SpecBack::Literal(f) => {
+                        put(errors, &f.id, FieldKind::Primitive)
+                    },
+                    SpecBack::Atom(a) => put(errors, &a.id, FieldKind::Atom),
+                    SpecBack::Array(a) | SpecBack::Record(a) | SpecBack::SubArray(a) => {
+                        put(errors, &a.id, FieldKind::Array)
+                    },
+                    SpecBack::Id(_) => { },
+                    SpecBack::Optional(a) => put(errors, &a.id, FieldKind::Array),
+                    SpecBack::Pair(p) => {
+                        if !top {
+                            errors.multi_error_add(path, ErrorKind::KeyInvalidAtLocation);
+                        }
+                        match &*p.key {
+                            SpecBack::FixedString(_) | SpecBack::String(_) => { },
+                            _ => errors.multi_error_add(
+                                path,
+                                ErrorKind::BackFieldWrongType(ErrorKindBackFieldWrongType {
+                                    field: "key".to_string(),
+                                    found: "other".to_string(),
+                                    expected: "fixed_string or string".to_string(),
+                                }),
+                            ),
+                        }
+                        collect_fields(errors, &format!("{}.key", path), &p.key, false, fields);
+                        collect_fields(errors, &format!("{}.value", path), &p.value, false, fields);
+                    },
+                    SpecBack::FixedArray(elems) | SpecBack::FixedSubArray(elems) => {
+                        if let SpecBack::FixedArray(_) = back {
+                            fn count_variable_runs(elems: &[SpecBack]) -> usize {
+                                let mut out = 0;
+                                for e in elems {
+                                    match e {
+                                        SpecBack::SubArray(_) => out += 1,
+                                        SpecBack::FixedSubArray(inner) => out += count_variable_runs(inner),
+                                        _ => { },
+                                    }
+                                }
+                                return out;
+                            }
+
+                            if count_variable_runs(elems) > 1 {
+                                errors.multi_error_add(path, ErrorKind::ArrayMultipleAtoms);
+                            }
+                        }
+                        for (i, e) in elems.iter().enumerate() {
+                            match e {
+                                SpecBack::SubArray(_) | SpecBack::FixedSubArray(_) => { },
+                                _ => { },
+                            }
+                            collect_fields(errors, &format!("{}[{}]", path, i), e, false, fields);
+                        }
+                    },
+                    SpecBack::FixedRecord(entries) => {
+                        let mut keys = HashSet::new();
+                        for e in entries {
+                            if !keys.insert(&e.key) {
+                                errors.multi_error_add(
+                                    path,
+                                    ErrorKind::RecordDiscardDuplicateKey(
+                                        ErrorKindRecordDiscardDuplicateKey { key: e.key.clone() },
+                                    ),
+                                );
+                            }
+                            if let Some(v) = &e.value {
+                                collect_fields(errors, &format!("{}.{}", path, e.key), v, false, fields);
+                            }
+                        }
+                    },
+                }
+            }
+
+            let mut fields = HashMap::new();
+            collect_fields(errors, &format!("{}.back", path), &t.back, true, &mut fields);
+            let is_pair = matches!(t.back, SpecBack::Pair(_));
+            let mut used = HashSet::new();
+            let mut check_field = |errors: &mut Errors, path: &str, field: &str, want: FieldKind| {
+                used.insert(field.to_string());
+                match fields.get(field) {
+                    Some(k) if *k == want => { },
+                    Some(k) => errors.multi_error_add(
+                        path,
+                        ErrorKind::BackFieldWrongType(ErrorKindBackFieldWrongType {
+                            field: field.to_string(),
+                            found: format!("{:?}", k),
+                            expected: format!("{:?}", want),
+                        }),
+                    ),
+                    None => errors.multi_error_add(
+                        path,
+                        ErrorKind::MissingBack(ErrorKindMissingBack { field: field.to_string() }),
+                    ),
+                }
+            };
+            let mut front = vec![];
+            for (i, f) in t.front.iter().enumerate() {
+                fn build_symbol(
+                    errors: &mut Errors,
+                    styles: &StyleTable,
+                    path: &str,
+                    fields: &HashMap<String, FieldKind>,
+                    s: &SpecSymbol,
+                ) -> Symbol {
+                    let (kind, split, alignment, split_alignment, condition, gap_key) = match s {
+                        SpecSymbol::Text(t) => (
+                            SymbolKind::Text(SymbolKindText {
+                                text: t.text.clone(),
+                                style: styles.lookup(errors, path, &t.style),
+                            }),
+                            t.split,
+                            t.alignment.clone(),
+                            t.split_alignment.clone(),
+                            t.condition.clone(),
+                            t.gap_key.clone(),
+                        ),
+                        SpecSymbol::Space(t) => (
+                            SymbolKind::Space(SymbolKindSpace {
+                                width: t.width,
+                                ascent: t.ascent,
+                                descent: t.descent,
+                            }),
+                            t.split,
+                            t.alignment.clone(),
+                            t.split_alignment.clone(),
+                            t.condition.clone(),
+                            t.gap_key.clone(),
+                        ),
+                    };
+                    if let Some(SpecCondition::Empty(c)) = &condition {
+                        match fields.get(&c.field) {
+                            Some(FieldKind::Primitive) | Some(FieldKind::Array) => { },
+                            Some(FieldKind::Atom) => errors.multi_error_add(
+                                path,
+                                ErrorKind::BackFieldWrongType(ErrorKindBackFieldWrongType {
+                                    field: c.field.clone(),
+                                    found: "Atom".to_string(),
+                                    expected: "Primitive or Array".to_string(),
+                                }),
+                            ),
+                            None => errors.multi_error_add(
+                                path,
+                                ErrorKind::MissingBack(ErrorKindMissingBack { field: c.field.clone() }),
+                            ),
+                        }
+                    }
+                    return Symbol {
+                        kind: kind,
+                        split: split,
+                        alignment: alignment,
+                        split_alignment: split_alignment,
+                        condition: condition,
+                        gap_key: gap_key,
+                    };
+                }
+
+                let fpath = format!("{}.front[{}]", path, i);
+                match f {
+                    SpecFront::Symbol(s) => {
+                        front.push(Front::Symbol(build_symbol(errors, styles, &fpath, &fields, s)))
+                    },
+                    SpecFront::Primitive(p) => {
+                        check_field(errors, &fpath, &p.field, FieldKind::Primitive);
+                        let style = styles.lookup(errors, &fpath, &p.style);
+                        front.push(Front::Primitive(FrontPrimitive {
+                            field: p.field.clone(),
+                            invalid_style: match p.invalid_style {
+                                Some(_) => styles.lookup(errors, &fpath, &p.invalid_style),
+                                None => styles.invalid,
+                            },
+                            style: style,
+                            split: p.split,
+                            first_alignment: p.first_alignment.clone(),
+                            first_split_alignment: p.first_split_alignment.clone(),
+                            hard_split_alignment: p.hard_split_alignment.clone(),
+                            soft_split_alignment: p.soft_split_alignment.clone(),
+                        }));
+                    },
+                    SpecFront::Atom(a) => {
+                        check_field(errors, &fpath, &a.field, FieldKind::Atom);
+                        front.push(Front::Atom(FrontAtom {
+                            ellipsis: build_symbol(
+                                errors,
+                                styles,
+                                &format!("{}.ellipsis", fpath),
+                                &fields,
+                                &a.ellipsis,
+                            ),
+                            field: a.field.clone(),
+                            from_array: false,
+                            forward_alignments: Rc::new(a.forward_alignments.iter().cloned().collect()),
+                        }));
+                    },
+                    SpecFront::ArrayAsAtom(a) => {
+                        check_field(errors, &fpath, &a.field, FieldKind::Array);
+                        front.push(Front::Atom(FrontAtom {
+                            ellipsis: build_symbol(
+                                errors,
+                                styles,
+                                &format!("{}.ellipsis", fpath),
+                                &fields,
+                                &a.ellipsis,
+                            ),
+                            field: a.field.clone(),
+                            from_array: true,
+                            forward_alignments: Rc::new(a.forward_alignments.iter().cloned().collect()),
+                        }));
+                    },
+                    SpecFront::Array(a) => {
+                        check_field(errors, &fpath, &a.field, FieldKind::Array);
+                        let build = |errors: &mut Errors, name: &str, syms: &Vec<SpecSymbol>| {
+                            return syms.iter().enumerate().map(|(j, s)| {
+                                return build_symbol(
+                                    errors,
+                                    styles,
+                                    &format!("{}.{}[{}]", fpath, name, j),
+                                    &fields,
+                                    s,
+                                );
+                            }).collect::<Vec<_>>();
+                        };
+                        front.push(Front::Array(FrontArray {
+                            field: a.field.clone(),
+                            prefix: build(errors, "prefix", &a.prefix),
+                            suffix: build(errors, "suffix", &a.suffix),
+                            separator: build(errors, "separator", &a.separator),
+                            empty: a
+                                .empty
+                                .as_ref()
+                                .map(|s| build_symbol(errors, styles, &format!("{}.empty", fpath), &fields, s)),
+                            forward_alignments: Rc::new(a.forward_alignments.iter().cloned().collect()),
+                        }));
+                    },
+                }
+            }
+            if let Some(SpecScope::Bind(field) | SpecScope::Use(field)) = &t.scope {
+                check_field(errors, &format!("{}.scope", path), field, FieldKind::Primitive);
+            }
+            if let Some(field) = &t.import {
+                check_field(errors, &format!("{}.import", path), field, FieldKind::Atom);
+            }
+            for (id, _) in &fields {
+                if !used.contains(id) {
+                    errors.multi_error_add(
+                        path,
+                        ErrorKind::UnusedBackData(ErrorKindUnusedBackData { unused: id.clone() }),
+                    );
+                }
+            }
+            if let Some(field) = &t.default_selection {
+                if !fields.contains_key(field) {
+                    errors.multi_error_add(
+                        format!("{}.default_selection", path),
+                        ErrorKind::NonexistentDefaultSelection(
+                            ErrorKindNonexistentDefaultSelection { field: field.clone() },
+                        ),
+                    );
+                }
+            }
+            for (name, a) in &t.alignments {
+                if let SpecAlignment::Relative(r) = a {
+                    if r.base.is_empty() {
+                        errors.multi_error_add(
+                            format!("{}.alignments.{}", path, name),
+                            ErrorKind::EmptyAlignmentBase,
+                        );
+                    }
+                }
+            }
+            let mut patterns = HashMap::new();
+            for (id, kind) in &fields {
+                if *kind != FieldKind::Primitive {
+                    continue;
+                }
+                let one = |s: &str| SpecPattern::String(s.to_string());
+                let pattern = match crate::cursor::back_of_field(&t.back, id) {
+                    Some(SpecBack::String(f)) => f.pattern.clone(),
+                    Some(SpecBack::Number(f)) => Some(f.pattern.clone().unwrap_or(SpecPattern::JsonDecimal)),
+                    Some(SpecBack::Literal(f)) => Some(
+                        f
+                            .pattern
+                            .clone()
+                            .unwrap_or(
+                                SpecPattern::Union(
+                                    vec![one("null"), one("true"), one("false"), SpecPattern::JsonDecimal],
+                                ),
+                            ),
+                    ),
+                    _ => None,
+                };
+                if let Some(pattern) = pattern {
+                    patterns.insert(id.clone(), Rc::new(PatternMatcher::pattern_new(&pattern)));
+                }
+            }
+            return TypeDef {
+                patterns: patterns,
+                suffix_on_pattern_mismatch: t.suffix_on_pattern_mismatch,
+                name: t.name.clone().unwrap_or_else(|| t.id.clone()),
+                id: t.id,
+                precedence: t.precedence,
+                associate_forward: t.associate_forward,
+                auto_choose_unambiguous: t.auto_choose_unambiguous,
+                default_selection: t.default_selection,
+                depth_score: t.depth_score,
+                scope: t.scope,
+                import: t.import,
+                alignments: t.alignments.into_iter().collect(),
+                back: t.back,
+                front: front,
+                fields: fields,
+                is_pair: is_pair,
+                gap: gap,
+            };
+        }
+
+        fn scale_obbox(o: &SpecObbox, to_pixels: f64) -> SpecObbox {
+            return SpecObbox {
+                padding: scale_padding(&o.padding, to_pixels),
+                round_radius: o.round_radius * to_pixels,
+                line_thickness_px: o.line_thickness_px,
+                ..o.clone()
+            };
+        }
+
+        fn scale_padding(p: &SpecPadding, to_pixels: f64) -> SpecPadding {
+            return SpecPadding {
+                converse_start: p.converse_start * to_pixels,
+                converse_end: p.converse_end * to_pixels,
+                transverse_start: p.transverse_start * to_pixels,
+                transverse_end: p.transverse_end * to_pixels,
+            };
+        }
+
         let mut errors = Errors::default();
         let to_pixels = PIXELS_PER_MM;
 
         // Directions
         let vertical = |d: SpecDirection| matches!(d, SpecDirection::Up | SpecDirection::Down);
         if vertical(spec.converse_direction) == vertical(spec.transverse_direction) {
-            errors.multi_error_add("transverse_direction", ErrorKind::NotTransverse {
+            errors.multi_error_add("transverse_direction", ErrorKind::NotTransverse(ErrorKindNotTransverse {
                 converse: spec.converse_direction,
                 transverse: spec.transverse_direction,
-            });
+            }));
         }
 
         // Styles
@@ -634,7 +681,7 @@ impl Syntax {
         let mut types = vec![];
         let mut type_ids: HashMap<String, TypeId> = HashMap::new();
         {
-            let SpecTypeRoot { back, front, alignments } = spec.root;
+            let root = spec.root;
             types.push(build_type(&mut errors, &style_table, "root", SpecType {
                 id: "__root".to_string(),
                 name: Some("root".to_string()),
@@ -646,18 +693,24 @@ impl Syntax {
                 depth_score: 0,
                 scope: None,
                 import: None,
-                alignments: alignments,
-                back: back,
-                front: front,
+                alignments: root.alignments,
+                back: root.back,
+                front: root.front,
             }, GapKind::None));
         }
         for (i, t) in spec.types.into_iter().enumerate() {
             let path = format!("types[{}]({})", i, t.id);
             if t.id.starts_with("__") {
-                errors.multi_error_add(&path, ErrorKind::ReservedAtomTypeId { atom_type: t.id.clone() });
+                errors.multi_error_add(
+                    &path,
+                    ErrorKind::ReservedAtomTypeId(ErrorKindReservedAtomTypeId { atom_type: t.id.clone() }),
+                );
             }
             if type_ids.insert(t.id.clone(), types.len()).is_some() {
-                errors.multi_error_add(&path, ErrorKind::DuplicateAtomTypeIds { atom_type: t.id.clone() });
+                errors.multi_error_add(
+                    &path,
+                    ErrorKind::DuplicateAtomTypeIds(ErrorKindDuplicateAtomTypeIds { atom_type: t.id.clone() }),
+                );
             }
             types.push(build_type(&mut errors, &style_table, &path, t, GapKind::None));
         }
@@ -969,56 +1022,74 @@ impl Syntax {
             for (i, g) in spec.groups.iter().enumerate() {
                 let path = format!("groups[{}]({})", i, g.id);
                 if type_ids.contains_key(&g.id) {
-                    errors.multi_error_add(&path, ErrorKind::DuplicateAtomTypeIdsInGroup { group: g.id.clone() });
+                    errors.multi_error_add(
+                        &path,
+                        ErrorKind::DuplicateAtomTypeIdsInGroup(
+                            ErrorKindDuplicateAtomTypeIdsInGroup { group: g.id.clone() },
+                        ),
+                    );
                     continue;
                 }
                 if groups.contains_key(&g.id) {
-                    errors.multi_error_add(&path, ErrorKind::DuplicateGroupId { group: g.id.clone() });
+                    errors.multi_error_add(
+                        &path,
+                        ErrorKind::DuplicateGroupId(ErrorKindDuplicateGroupId { group: g.id.clone() }),
+                    );
                     continue;
                 }
                 let mut out = vec![];
                 let mut seen = HashSet::new();
                 let mut stack: Vec<String> = vec![g.id.clone()];
-
-                fn walk(
-                    errors: &mut Errors,
-                    path: &str,
-                    spec_groups: &HashMap<&String, &Vec<String>>,
-                    type_ids: &HashMap<String, TypeId>,
-                    stack: &mut Vec<String>,
-                    seen: &mut HashSet<TypeId>,
-                    out: &mut Vec<TypeId>,
-                    member: &str,
-                ) {
-                    if let Some(t) = type_ids.get(member) {
-                        if seen.insert(*t) {
-                            out.push(*t);
-                        }
-                        return;
-                    }
-                    if let Some(members) = spec_groups.get(&member.to_string()) {
-                        if stack.iter().any(|s| s == member) {
-                            errors.multi_error_add(path, ErrorKind::TypeCircularReference {
-                                stack: stack.clone(),
-                                member: member.to_string(),
-                            });
+                for m in &g.members {
+                    fn walk(
+                        errors: &mut Errors,
+                        path: &str,
+                        spec_groups: &HashMap<&String, &Vec<String>>,
+                        type_ids: &HashMap<String, TypeId>,
+                        stack: &mut Vec<String>,
+                        seen: &mut HashSet<TypeId>,
+                        out: &mut Vec<TypeId>,
+                        member: &str,
+                    ) {
+                        if let Some(t) = type_ids.get(member) {
+                            if seen.insert(*t) {
+                                out.push(*t);
+                            }
                             return;
                         }
-                        stack.push(member.to_string());
-                        for m in members.iter() {
-                            walk(errors, path, spec_groups, type_ids, stack, seen, out, m);
+                        if let Some(members) = spec_groups.get(&member.to_string()) {
+                            if stack.iter().any(|s| s == member) {
+                                errors.multi_error_add(
+                                    path,
+                                    ErrorKind::TypeCircularReference(ErrorKindTypeCircularReference {
+                                        stack: stack.clone(),
+                                        member: member.to_string(),
+                                    }),
+                                );
+                                return;
+                            }
+                            stack.push(member.to_string());
+                            for m in members.iter() {
+                                walk(errors, path, spec_groups, type_ids, stack, seen, out, m);
+                            }
+                            stack.pop();
+                            return;
                         }
-                        stack.pop();
-                        return;
+                        errors.multi_error_add(
+                            path,
+                            ErrorKind::GroupChildDoesntExist(
+                                ErrorKindGroupChildDoesntExist { member: member.to_string() },
+                            ),
+                        );
                     }
-                    errors.multi_error_add(path, ErrorKind::GroupChildDoesntExist { member: member.to_string() });
-                }
 
-                for m in &g.members {
                     walk(&mut errors, &path, &spec_groups, &type_ids, &mut stack, &mut seen, &mut out, m);
                 }
                 if out.is_empty() {
-                    errors.multi_error_add(&path, ErrorKind::EmptyGroup { group: g.id.clone() });
+                    errors.multi_error_add(
+                        &path,
+                        ErrorKind::EmptyGroup(ErrorKindEmptyGroup { group: g.id.clone() }),
+                    );
                 }
                 groups.insert(g.id.clone(), out);
             }
@@ -1037,6 +1108,75 @@ impl Syntax {
 
         // Cross references between types
         for (ti, t) in types.iter().enumerate() {
+            fn check_back_refs(
+                errors: &mut Errors,
+                path: &str,
+                groups: &HashMap<String, Vec<TypeId>>,
+                types: &[TypeDef],
+                back: &SpecBack,
+            ) {
+                let check_group = |errors: &mut Errors, path: &str, name: &str, want_pair: bool| {
+                    let Some(members) = groups.get(name) else {
+                        errors.multi_error_add(
+                            path,
+                            ErrorKind::AtomTypeDoesntExist(
+                                ErrorKindAtomTypeDoesntExist { candidate_type: name.to_string() },
+                            ),
+                        );
+                        return;
+                    };
+                    for m in members {
+                        if types[*m].is_pair != want_pair {
+                            if want_pair {
+                                errors.multi_error_add(
+                                    path,
+                                    ErrorKind::NonKeyInvalidAtLocation(
+                                        ErrorKindNonKeyInvalidAtLocation { atom_type: types[*m].id.clone() },
+                                    ),
+                                );
+                            } else {
+                                errors.multi_error_add(
+                                    path,
+                                    ErrorKind::KeyInvalidForGroupMember(
+                                        ErrorKindKeyInvalidForGroupMember { atom_type: types[*m].id.clone() },
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                };
+                match back {
+                    SpecBack::FixedString(_) |
+                    SpecBack::FixedLiteral(_) |
+                    SpecBack::String(_) |
+                    SpecBack::Number(_) |
+                    SpecBack::Literal(_) => {
+                    },
+                    SpecBack::Atom(a) => check_group(errors, path, &a.type_, false),
+                    SpecBack::Array(a) => check_group(errors, path, &a.element, false),
+                    SpecBack::Optional(a) => check_group(errors, path, &a.element, false),
+                    SpecBack::Record(a) => check_group(errors, path, &a.element, true),
+                    SpecBack::Pair(p) => {
+                        check_back_refs(errors, &format!("{}.key", path), groups, types, &p.key);
+                        check_back_refs(errors, &format!("{}.value", path), groups, types, &p.value);
+                    },
+                    SpecBack::FixedArray(elems) | SpecBack::FixedSubArray(elems) => {
+                        for (i, e) in elems.iter().enumerate() {
+                            check_back_refs(errors, &format!("{}[{}]", path, i), groups, types, e);
+                        }
+                    },
+                    SpecBack::SubArray(a) => check_group(errors, path, &a.element, false),
+                    SpecBack::Id(_) => { },
+                    SpecBack::FixedRecord(entries) => {
+                        for e in entries {
+                            if let Some(v) = &e.value {
+                                check_back_refs(errors, &format!("{}.{}", path, e.key), groups, types, v);
+                            }
+                        }
+                    },
+                }
+            }
+
             let path = if ti == TYPE_ROOT {
                 "root".to_string()
             } else {
@@ -1070,35 +1210,6 @@ impl Syntax {
             type_gap_pair: type_gap_pair,
             type_suffix_gap: type_suffix_gap,
         });
-    }
-
-    pub fn syntax_group_types(&self, group: &str) -> Vec<TypeId> {
-        let members = self.groups.get(group).unwrap_or_else(|| panic!("unknown group `{}`", group));
-        let mut out = members.clone();
-        if members.first().is_some_and(|t| self.types[*t].is_pair) {
-            out.push(self.type_gap_pair);
-        } else {
-            out.push(self.type_gap);
-            out.push(self.type_suffix_gap);
-        }
-        return out;
-    }
-
-    pub fn syntax_primitive_valid(&self, type_: TypeId, field: &str, text: &str) -> bool {
-        let t = self.syntax_type(type_);
-        let Some(pattern) = t.patterns.get(field) else {
-            return true;
-        };
-        let glyphs: Vec<String> =
-            unicode_segmentation::UnicodeSegmentation::graphemes(text, true).map(|g| g.to_string()).collect();
-        if !pattern.pattern_matches(&glyphs, false) {
-            return false;
-        }
-        match crate::cursor::back_of_field(&t.back, field) {
-            Some(SpecBack::Number(_)) => return !crate::serialize::serialize_literal(text, true).is_string(),
-            Some(SpecBack::Literal(_)) => return !crate::serialize::serialize_literal(text, false).is_string(),
-            _ => return true,
-        }
     }
 
     pub fn syntax_style(&self, id: StyleId) -> &Style {

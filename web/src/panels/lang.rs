@@ -229,8 +229,8 @@ fn lang_location_text(location: &Location, here: &str) -> String {
 fn lang_target(server: &str, location: &Location) -> Target {
     let reference = location.expr.map(|expr| format!("#{}", expr));
     match &location.source {
-        Source::Local { path } => return Target::Local(path.clone(), reference),
-        Source::Remote { .. } => return Target::Remote(server.to_string(), location.source.clone(), reference),
+        Source::Local(local) => return Target::Local(local.path.clone(), reference),
+        Source::Remote(_) => return Target::Remote(server.to_string(), location.source.clone(), reference),
     }
 }
 

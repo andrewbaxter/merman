@@ -9,7 +9,6 @@ use {
         settle,
     },
     merman_core::{
-        display::PIXELS_PER_MM,
         context::{
             Context,
             Vector,
@@ -18,9 +17,15 @@ use {
             DirectionConvert,
             DirectionKey,
         },
-        display::DisplayTest,
+        display::{
+            DisplayTest,
+            PIXELS_PER_MM,
+        },
         environment::EnvironmentTest,
-        error::ErrorKind,
+        error::{
+            ErrorKind,
+            ErrorKindNonexistentDefaultSelection,
+        },
         keys::{
             Action,
             KeyName,
@@ -121,6 +126,98 @@ fn configured_bindings_replace_the_defaults() {
     assert_eq!(path(&ctx), vec!["named", "value", "named", "entries", "0"]);
 }
 
+fn drag(ctx: &mut Context, display: &DisplayTest, from: &str, to: &str) {
+    let rows = display.display_test_rows();
+    let row = &rows[0];
+    let pad = ctx.syntax.spec_root.pad.converse_start;
+    let at = |text: &str| -> Vector {
+        let brick = row.bricks.iter().find(|b| b.text == text).unwrap();
+        return Vector::new(brick.converse + 1. + pad, row.transverse + 1.);
+    };
+    ctx.mouse_moved(at(from));
+    settle(ctx);
+    assert!(ctx.mouse_button(true));
+    ctx.mouse_moved(at(to));
+    settle(ctx);
+    assert!(ctx.mouse_button(false));
+    settle(ctx);
+}
+
+#[test]
+fn dragging_sets_which_end_the_arrows_move() {
+    let (mut ctx, display, environment) = json_context(Keymap::default());
+    let copied = |ctx: &mut Context| -> String {
+        press_char(ctx, 'c');
+        return environment.0.borrow_mut().clipboard.take().unwrap();
+    };
+    drag(&mut ctx, &display, "true", "null");
+    assert!(press(&mut ctx, KeyName::Char('k'), true), "select_previous");
+    assert_eq!(copied(&mut ctx), "[\n  true\n]", "dragging down leaves the start where the drag began");
+    drag(&mut ctx, &display, "null", "true");
+    assert!(press(&mut ctx, KeyName::Char('j'), true), "select_next");
+    assert_eq!(copied(&mut ctx), "[\n  null\n]", "dragging up leaves the end where the drag began");
+}
+
+#[test]
+fn entering_an_atom_selects_its_default_child() {
+    let mut spec: serde_json::Value = serde_json::from_str(include_str!("../../syntaxes/json.json")).unwrap();
+    for t in spec["types"].as_array_mut().unwrap() {
+        if t["id"] == "record_pair" {
+            t["default_selection"] = "value".into();
+        }
+    }
+    let syntax = load_syntax(&spec.to_string());
+    let document = load_document(&syntax, SOURCE);
+    let (mut ctx, _display, _environment) = build(syntax, document, 600., 600.);
+    settle(&mut ctx);
+    for key in ['j', 'l', 'l'] {
+        press_char(&mut ctx, key);
+    }
+    assert_eq!(path(&ctx), vec!["named", "value", "named", "entries", "0", "named", "value"]);
+    for t in spec["types"].as_array_mut().unwrap() {
+        if t["id"] == "record_pair" {
+            t["default_selection"] = "missing".into();
+        }
+    }
+    let errors =
+        merman_core::syntax::Syntax::syntax_resolve(serde_json::from_value(spec).unwrap(), &common::theme())
+            .err()
+            .expect("should not resolve");
+    assert!(
+        errors
+            .0
+            .iter()
+            .any(
+                |e| e.kind ==
+                    ErrorKind::NonexistentDefaultSelection(
+                        ErrorKindNonexistentDefaultSelection { field: "missing".to_string() }
+                    )
+            ),
+        "got {}",
+        errors
+    );
+}
+
+#[test]
+fn exits_to_the_nearest_enclosing_array() {
+    let (mut ctx, _display, _environment) = json_context(Keymap::default());
+    for key in ['j', 'l', 'j', 'l', 'j', 'l'] {
+        press_char(&mut ctx, key);
+    }
+    assert_eq!(
+        path(&ctx),
+        vec!["named", "value", "named", "entries", "1", "named", "value", "named", "elements", "0"]
+    );
+    assert!(press(&mut ctx, KeyName::Char('h'), true));
+    assert_eq!(path(&ctx), vec!["named", "value", "named", "entries", "1"]);
+    press_char(&mut ctx, 'l');
+    press_char(&mut ctx, 'j');
+    assert_eq!(path(&ctx), vec!["named", "value", "named", "entries", "1", "named", "value"]);
+    assert!(press(&mut ctx, KeyName::Char('h'), true));
+    assert_eq!(path(&ctx), vec!["named", "value", "named", "entries", "1"]);
+    assert!(!press(&mut ctx, KeyName::Char('h'), true), "no array encloses the root's entries");
+}
+
 #[test]
 fn first_press_selects_the_root() {
     let (mut ctx, _display, _environment) = json_context(Keymap::default());
@@ -142,38 +239,6 @@ fn function_keys_and_insert_can_be_bound() {
         assert_eq!(stroke.key, want);
         assert_eq!(serde_json::to_string(&stroke.key).unwrap(), format!("{:?}", text));
     }
-}
-
-#[test]
-fn dragging_sets_which_end_the_arrows_move() {
-    let (mut ctx, display, environment) = json_context(Keymap::default());
-    let copied = |ctx: &mut Context| -> String {
-        press_char(ctx, 'c');
-        return environment.0.borrow_mut().clipboard.take().unwrap();
-    };
-    drag(&mut ctx, &display, "true", "null");
-    assert!(press(&mut ctx, KeyName::Char('k'), true), "select_previous");
-    assert_eq!(copied(&mut ctx), "[\n  true\n]", "dragging down leaves the start where the drag began");
-    drag(&mut ctx, &display, "null", "true");
-    assert!(press(&mut ctx, KeyName::Char('j'), true), "select_next");
-    assert_eq!(copied(&mut ctx), "[\n  null\n]", "dragging up leaves the end where the drag began");
-}
-
-fn drag(ctx: &mut Context, display: &DisplayTest, from: &str, to: &str) {
-    let rows = display.display_test_rows();
-    let row = &rows[0];
-    let pad = ctx.syntax.spec_root.pad.converse_start;
-    let at = |text: &str| -> Vector {
-        let brick = row.bricks.iter().find(|b| b.text == text).unwrap();
-        return Vector::new(brick.converse + 1. + pad, row.transverse + 1.);
-    };
-    ctx.mouse_moved(at(from));
-    settle(ctx);
-    assert!(ctx.mouse_button(true));
-    ctx.mouse_moved(at(to));
-    settle(ctx);
-    assert!(ctx.mouse_button(false));
-    settle(ctx);
 }
 
 #[test]
@@ -224,26 +289,6 @@ fn moves_through_an_array_and_into_atoms() {
     press_char(&mut ctx, 'h');
     assert_eq!(path(&ctx), vec!["named", "value"]);
     assert!(!press_char(&mut ctx, 'h'), "the root has nothing to exit to");
-}
-
-#[test]
-fn exits_to_the_nearest_enclosing_array() {
-    let (mut ctx, _display, _environment) = json_context(Keymap::default());
-    for key in ['j', 'l', 'j', 'l', 'j', 'l'] {
-        press_char(&mut ctx, key);
-    }
-    assert_eq!(
-        path(&ctx),
-        vec!["named", "value", "named", "entries", "1", "named", "value", "named", "elements", "0"]
-    );
-    assert!(press(&mut ctx, KeyName::Char('h'), true));
-    assert_eq!(path(&ctx), vec!["named", "value", "named", "entries", "1"]);
-    press_char(&mut ctx, 'l');
-    press_char(&mut ctx, 'j');
-    assert_eq!(path(&ctx), vec!["named", "value", "named", "entries", "1", "named", "value"]);
-    assert!(press(&mut ctx, KeyName::Char('h'), true));
-    assert_eq!(path(&ctx), vec!["named", "value", "named", "entries", "1"]);
-    assert!(!press(&mut ctx, KeyName::Char('h'), true), "no array encloses the root's entries");
 }
 
 #[test]
@@ -380,38 +425,6 @@ fn shift_from_a_caret_grows_either_way() {
 }
 
 #[test]
-fn entering_an_atom_selects_its_default_child() {
-    let mut spec: serde_json::Value = serde_json::from_str(include_str!("../../syntaxes/json.json")).unwrap();
-    for t in spec["types"].as_array_mut().unwrap() {
-        if t["id"] == "record_pair" {
-            t["default_selection"] = "value".into();
-        }
-    }
-    let syntax = load_syntax(&spec.to_string());
-    let document = load_document(&syntax, SOURCE);
-    let (mut ctx, _display, _environment) = build(syntax, document, 600., 600.);
-    settle(&mut ctx);
-    for key in ['j', 'l', 'l'] {
-        press_char(&mut ctx, key);
-    }
-    assert_eq!(path(&ctx), vec!["named", "value", "named", "entries", "0", "named", "value"]);
-    for t in spec["types"].as_array_mut().unwrap() {
-        if t["id"] == "record_pair" {
-            t["default_selection"] = "missing".into();
-        }
-    }
-    let errors =
-        merman_core::syntax::Syntax::syntax_resolve(serde_json::from_value(spec).unwrap(), &common::theme())
-            .err()
-            .expect("should not resolve");
-    assert!(
-        errors.0.iter().any(|e| e.kind == ErrorKind::NonexistentDefaultSelection { field: "missing".to_string() }),
-        "got {}",
-        errors
-    );
-}
-
-#[test]
 fn the_common_section_can_bind_the_context_actions() {
     let keys = SpecKeys {
         common: HashMap::from(
@@ -448,11 +461,7 @@ fn unusable_bindings_are_reported() {
     let errors = Keymap::keymap_resolve(&bad).err().expect("should fail");
     assert_eq!(errors.0.len(), 3, "{}", errors);
     let kinds = errors.0.iter().map(|e| &e.kind).collect::<Vec<_>>();
-    assert!(
-        kinds.iter().any(|k| matches!(k, ErrorKind::UnknownAction { action, .. } if action == "nxt")),
-        "{}",
-        errors
-    );
-    assert!(kinds.iter().any(|k| matches!(k, ErrorKind::AmbiguousKeyBinding { .. })), "{}", errors);
-    assert!(kinds.iter().any(|k| matches!(k, ErrorKind::ShadowedKeyBinding { .. })), "{}", errors);
+    assert!(kinds.iter().any(|k| matches!(k, ErrorKind:: UnknownAction(e) if e.action == "nxt")), "{}", errors);
+    assert!(kinds.iter().any(|k| matches!(k, ErrorKind::AmbiguousKeyBinding(_))), "{}", errors);
+    assert!(kinds.iter().any(|k| matches!(k, ErrorKind::ShadowedKeyBinding(_))), "{}", errors);
 }

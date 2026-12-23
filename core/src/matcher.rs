@@ -25,6 +25,9 @@ use {
     },
 };
 
+pub const INVALID_LITERAL_PREFIX: &str = "invalid_json_literal:";
+pub const INVALID_NUMBER_PREFIX: &str = "invalid_json_dec:";
+
 fn describe(value: &Value) -> String {
     match value {
         Value::Null => return "null".to_string(),
@@ -36,70 +39,6 @@ fn describe(value: &Value) -> String {
             return format!("object with keys [{}]", o.keys().map(|k| k.as_str()).collect::<Vec<_>>().join(", "))
         },
     }
-}
-
-fn literal_text(value: &Value) -> Option<String> {
-    match value {
-        Value::Null => return Some("null".to_string()),
-        Value::Bool(b) => return Some(b.to_string()),
-        Value::Number(n) => return Some(n.to_string()),
-        _ => return None,
-    }
-}
-
-const SOURCE_DEPTH_MAX: usize = 512;
-
-pub fn source_parse(text: &str) -> Result<Value, serde_json::Error> {
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    for b in text.bytes() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match b {
-            b'"' => in_string = true,
-            b'[' | b'{' => {
-                depth += 1;
-                if depth > SOURCE_DEPTH_MAX {
-                    return Err(
-                        <serde_json::Error as serde::de::Error>::custom(
-                            format!("nesting is deeper than {} levels", SOURCE_DEPTH_MAX),
-                        ),
-                    );
-                }
-            },
-            b']' | b'}' => depth = depth.saturating_sub(1),
-            _ => { },
-        }
-    }
-    let mut deserializer = serde_json::Deserializer::from_str(text);
-    deserializer.disable_recursion_limit();
-    let value = Value::deserialize(&mut deserializer)?;
-    deserializer.end()?;
-    return Ok(value);
-}
-
-pub const INVALID_LITERAL_PREFIX: &str = "invalid_json_literal:";
-pub const INVALID_NUMBER_PREFIX: &str = "invalid_json_dec:";
-
-fn literal_invalid(value: &Value, number_only: bool) -> Option<String> {
-    let Value::String(text) = value else {
-        return None;
-    };
-    let prefix = if number_only {
-        INVALID_NUMBER_PREFIX
-    } else {
-        INVALID_LITERAL_PREFIX
-    };
-    return text.strip_prefix(prefix).map(|t| t.to_string());
 }
 
 pub fn match_document(syntax: &Syntax, value: &Value) -> Result<Document, Mismatch> {
@@ -171,6 +110,27 @@ impl<'a> Matcher<'a> {
         owner: AtomId,
         fields: &mut HashMap<String, Field>,
     ) -> Result<(), Mismatch> {
+        fn literal_invalid(value: &Value, number_only: bool) -> Option<String> {
+            let Value::String(text) = value else {
+                return None;
+            };
+            let prefix = if number_only {
+                INVALID_NUMBER_PREFIX
+            } else {
+                INVALID_LITERAL_PREFIX
+            };
+            return text.strip_prefix(prefix).map(|t| t.to_string());
+        }
+
+        fn literal_text(value: &Value) -> Option<String> {
+            match value {
+                Value::Null => return Some("null".to_string()),
+                Value::Bool(b) => return Some(b.to_string()),
+                Value::Number(n) => return Some(n.to_string()),
+                _ => return None,
+            }
+        }
+
         match back {
             SpecBack::FixedString(want) => match value {
                 Value::String(s) if s == want => return Ok(()),
@@ -397,15 +357,6 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    fn match_pattern(&self, atom: AtomId, field: &str, text: &str) -> bool {
-        let Some(pattern) = self.syntax.syntax_type(self.atoms[atom].type_).patterns.get(field) else {
-            return true;
-        };
-        let glyphs: Vec<String> =
-            unicode_segmentation::UnicodeSegmentation::graphemes(text, true).map(|g| g.to_string()).collect();
-        return pattern.pattern_matches(&glyphs, false);
-    }
-
     fn match_group(&mut self, group: &str, value: &Value, path: &str) -> Result<AtomId, Mismatch> {
         let is_gap =
             matches!(
@@ -491,6 +442,15 @@ impl<'a> Matcher<'a> {
             message: format!("entry `{}` matched no type in `{}`", key, group),
             alternatives: alternatives,
         });
+    }
+
+    fn match_pattern(&self, atom: AtomId, field: &str, text: &str) -> bool {
+        let Some(pattern) = self.syntax.syntax_type(self.atoms[atom].type_).patterns.get(field) else {
+            return true;
+        };
+        let glyphs: Vec<String> =
+            unicode_segmentation::UnicodeSegmentation::graphemes(text, true).map(|g| g.to_string()).collect();
+        return pattern.pattern_matches(&glyphs, false);
     }
 
     fn match_sub_array(
@@ -604,4 +564,43 @@ impl Mismatch {
         self.format_into(&mut out, 0, &mut lines);
         return out;
     }
+}
+
+pub fn source_parse(text: &str) -> Result<Value, serde_json::Error> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for b in text.bytes() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'[' | b'{' => {
+                const SOURCE_DEPTH_MAX: usize = 512;
+                depth += 1;
+                if depth > SOURCE_DEPTH_MAX {
+                    return Err(
+                        <serde_json::Error as serde::de::Error>::custom(
+                            format!("nesting is deeper than {} levels", SOURCE_DEPTH_MAX),
+                        ),
+                    );
+                }
+            },
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => { },
+        }
+    }
+    let mut deserializer = serde_json::Deserializer::from_str(text);
+    deserializer.disable_recursion_limit();
+    let value = Value::deserialize(&mut deserializer)?;
+    deserializer.end()?;
+    return Ok(value);
 }

@@ -53,7 +53,121 @@ const ARITH_SYNTAX: &str =
   ]
 }"##;
 const JSON_SYNTAX: &str = include_str!("../../syntaxes/json.json");
+const PATTERN_SYNTAX: &str =
+    r##"{
+  "groups": [
+    {"id": "expr", "members": ["num", "var", "add"]},
+    {"id": "named", "members": ["ident", "text"]}
+  ],
+  "root": {
+    "back": {"fixed_record": [
+      {"key": "body", "value": {"array": {"id": "body", "element": "expr"}}},
+      {"key": "names", "value": {"array": {"id": "names", "element": "named"}}}
+    ]},
+    "front": [{"array": {"field": "body", "suffix": [{"text": {"text": ";"}}]}}, {"array": {"field": "names", "suffix": [{"text": {"text": ","}}]}}]
+  },
+  "types": [
+    {"id": "num", "back": {"fixed_record": [{"key": "num", "value": {"number": {"id": "value"}}}]}, "front": [{"primitive": {"field": "value"}}]},
+    {"id": "var", "suffix_on_pattern_mismatch": true, "back": {"fixed_record": [{"key": "var", "value": {"string": {"id": "name", "pattern": {"repeat1": "letters"}}}}]}, "front": [{"primitive": {"field": "name"}}]},
+    {"id": "add", "precedence": 10, "back": {"fixed_record": [{"key": "add", "value": {"fixed_record": [{"key": "a", "value": {"atom": {"id": "a", "type": "expr"}}}, {"key": "b", "value": {"atom": {"id": "b", "type": "expr"}}}]}}]}, "front": [{"atom": {"field": "a"}}, {"symbol": {"text": {"text": "+"}}}, {"atom": {"field": "b"}}]},
+    {"id": "ident", "back": {"fixed_record": [{"key": "name", "value": {"string": {"id": "name", "pattern": {"repeat1": "letters"}}}}]}, "front": [{"primitive": {"field": "name"}}]},
+    {"id": "text", "back": {"fixed_record": [{"key": "name", "value": {"string": {"id": "name"}}}]}, "front": [{"symbol": {"text": {"text": "'"}}}, {"primitive": {"field": "name"}}]}
+  ]
+}"##;
 const UNIT: f64 = 4. * PIXELS_PER_MM * 0.6;
+
+#[test]
+fn a_gap_with_several_candidates_waits_for_a_choice() {
+    let mut e = Editor::new(ARITH_SYNTAX, r#"{"body": [{"num": 1}]}"#);
+    e.press('j');
+    e.press('a');
+    e.type_text("'");
+    assert_eq!(e.json_text(), r#"{"body":[{"num":1},{"word":""}]}"#, "only a word starts with a quote");
+    e.type_text("hi");
+    assert_eq!(e.json_text(), r#"{"body":[{"num":1},{"word":"hi"}]}"#);
+}
+
+#[test]
+fn a_number_being_typed_is_kept_as_text_until_it_is_one() {
+    let mut e = Editor::new(ARITH_SYNTAX, r#"{"body": [{"num": 1}]}"#);
+    e.press('j');
+    e.press('l');
+    e.key(KeyName::Backspace, false, false);
+    assert_eq!(e.json_text(), r#"{"body":[{"num":"invalid_json_dec:"}]}"#);
+    e.type_text("-");
+    assert_eq!(e.json_text(), r#"{"body":[{"num":"invalid_json_dec:-"}]}"#);
+    e.type_text("5");
+    assert_eq!(e.json_text(), r#"{"body":[{"num":-5}]}"#);
+}
+
+#[test]
+fn a_pattern_picks_the_type_and_typing_past_it_starts_a_suffix_gap() {
+    let mut e = Editor::new(PATTERN_SYNTAX, r#"{"body": [{"num": 1}], "names": []}"#);
+    e.press('j');
+    e.press('l');
+    e.press('a');
+    e.type_text("x");
+    assert_eq!(e.json_text(), r#"{"body":[{"num":1},{"var":"x"}],"names":[]}"#, "only a var's pattern takes a letter");
+    e.type_text("y+");
+    assert_eq!(
+        e.json_text(),
+        r#"{"body":[{"num":1},{"add":{"a":{"var":"xy"},"b":{"__gap":""}}}],"names":[]}"#,
+        "a `+` doesn't fit the var, so it goes to a suffix gap after it"
+    );
+    e.type_text("2");
+    assert_eq!(e.json_text(), r#"{"body":[{"num":1},{"add":{"a":{"var":"xy"},"b":{"num":2}}}],"names":[]}"#);
+    e.undo();
+    e.undo();
+    assert_eq!(
+        e.json_text(),
+        r#"{"body":[{"num":1},{"var":"xy"}],"names":[]}"#,
+        "the suffix and its choice undo together"
+    );
+}
+
+#[test]
+fn a_record_key_can_not_be_typed_into_one_another_entry_has() {
+    let mut e = Editor::new(JSON_SYNTAX, r#"{"ab": 1, "a": 2}"#);
+    for key in ['l', 'l', 'j', 'l', 'l'] {
+        e.press(key);
+    }
+    assert_eq!(e.ctx.cursor_reference().unwrap().reference_format(), "#.a[1:1]");
+    assert!(!e.ctx.edit_type("b"), "the key would be taken");
+    assert_eq!(e.json_text(), r#"{"ab":1,"a":2}"#);
+    e.type_text("c");
+    assert_eq!(e.json_text(), r#"{"ab":1,"ac":2}"#);
+    e.undo();
+    assert_eq!(e.json_text(), r#"{"ab":1,"a":2}"#);
+}
+
+#[test]
+fn a_suffix_gap_takes_the_atom_before_it() {
+    let mut e = Editor::new(ARITH_SYNTAX, r#"{"body": [{"num": 1}]}"#);
+    e.press('j');
+    assert!(e.press('s'));
+    assert_eq!(e.json_text(), r#"{"body":[{"__suffix_gap":{"text":"","preceding":[{"num":1}]}}]}"#);
+    e.type_text("+");
+    assert_eq!(e.json_text(), r#"{"body":[{"add":{"a":{"num":1},"b":{"__gap":""}}}]}"#);
+    e.type_text("2");
+    assert_eq!(e.json_text(), r#"{"body":[{"add":{"a":{"num":1},"b":{"num":2}}}]}"#);
+    assert_eq!(e.rendered(), vec!["1+2;"]);
+    e.undo();
+    e.undo();
+    assert_eq!(e.json_text(), r#"{"body":[{"__suffix_gap":{"text":"","preceding":[{"num":1}]}}]}"#);
+    e.undo();
+    assert_eq!(e.json_text(), r#"{"body":[{"num":1}]}"#);
+}
+
+#[test]
+fn deleting_every_root_element_leaves_a_gap() {
+    let mut e = Editor::new(ARITH_SYNTAX, r#"{"body": [{"num": 1}, {"num": 2}]}"#);
+    e.press('j');
+    assert!(e.key(KeyName::Next, false, true));
+    assert!(e.press('x'));
+    assert_eq!(e.json_text(), r#"{"body":[{"__gap":""}]}"#);
+    e.undo();
+    assert_eq!(e.json_text(), r#"{"body":[{"num":1},{"num":2}]}"#);
+}
 
 struct Editor {
     ctx: Context,
@@ -66,28 +180,6 @@ struct Editor {
 }
 
 impl Editor {
-    fn new(syntax_text: &str, source: &str) -> Editor {
-        let syntax = load_syntax(syntax_text);
-        let document = load_document(&syntax, source);
-        let display = DisplayTest::default();
-        let environment = EnvironmentTest::default();
-        let mut ctx = Context::context_new(syntax.clone(), document, ContextConfig {
-            lay_beyond_view: f64::INFINITY,
-            editable: true,
-            ..ContextConfig::default()
-        }, Box::new(display.clone()), Box::new(environment.clone()), 2000., 2000.);
-        settle(&mut ctx);
-        return Editor {
-            ctx: ctx,
-            display: display,
-            environment: environment,
-            json: serde_json::from_str(source).unwrap(),
-            levels: vec![],
-            redo: vec![],
-            syntax: syntax,
-        };
-    }
-
     fn check(&mut self) {
         settle(&mut self.ctx);
         let written = serialize_atom(&self.syntax, &self.ctx.document, self.ctx.document.root);
@@ -128,6 +220,35 @@ impl Editor {
         return handled;
     }
 
+    fn new(syntax_text: &str, source: &str) -> Editor {
+        let syntax = load_syntax(syntax_text);
+        let document = load_document(&syntax, source);
+        let display = DisplayTest::default();
+        let environment = EnvironmentTest::default();
+        let mut ctx = Context::context_new(syntax.clone(), document, ContextConfig {
+            lay_beyond_view: f64::INFINITY,
+            editable: true,
+            ..ContextConfig::default()
+        }, Box::new(display.clone()), Box::new(environment.clone()), 2000., 2000.);
+        settle(&mut ctx);
+        return Editor {
+            ctx: ctx,
+            display: display,
+            environment: environment,
+            json: serde_json::from_str(source).unwrap(),
+            levels: vec![],
+            redo: vec![],
+            syntax: syntax,
+        };
+    }
+
+    fn patch(&mut self, patch: &Patch) {
+        match self.ctx.patch_apply(patch).unwrap() {
+            PatchApplied::Done => { },
+            PatchApplied::Reload(_) => panic!("unexpected reload"),
+        }
+    }
+
     fn press(&mut self, c: char) -> bool {
         return self.key(KeyName::Char(c), false, false);
     }
@@ -141,13 +262,6 @@ impl Editor {
         self.levels.push(level);
         self.ctx.edit_break();
         self.check();
-    }
-
-    fn patch(&mut self, patch: &Patch) {
-        match self.ctx.patch_apply(patch).unwrap() {
-            PatchApplied::Done => { },
-            PatchApplied::Reload(_) => panic!("unexpected reload"),
-        }
     }
 
     fn rendered(&self) -> Vec<String> {
@@ -196,32 +310,6 @@ impl Editor {
 }
 
 #[test]
-fn a_record_key_can_not_be_typed_into_one_another_entry_has() {
-    let mut e = Editor::new(JSON_SYNTAX, r#"{"ab": 1, "a": 2}"#);
-    for key in ['l', 'l', 'j', 'l', 'l'] {
-        e.press(key);
-    }
-    assert_eq!(e.ctx.cursor_reference().unwrap().reference_format(), "#.a[1:1]");
-    assert!(!e.ctx.edit_type("b"), "the key would be taken");
-    assert_eq!(e.json_text(), r#"{"ab":1,"a":2}"#);
-    e.type_text("c");
-    assert_eq!(e.json_text(), r#"{"ab":1,"ac":2}"#);
-    e.undo();
-    assert_eq!(e.json_text(), r#"{"ab":1,"a":2}"#);
-}
-
-#[test]
-fn deleting_every_root_element_leaves_a_gap() {
-    let mut e = Editor::new(ARITH_SYNTAX, r#"{"body": [{"num": 1}, {"num": 2}]}"#);
-    e.press('j');
-    assert!(e.key(KeyName::Next, false, true));
-    assert!(e.press('x'));
-    assert_eq!(e.json_text(), r#"{"body":[{"__gap":""}]}"#);
-    e.undo();
-    assert_eq!(e.json_text(), r#"{"body":[{"num":1},{"num":2}]}"#);
-}
-
-#[test]
 fn elements_move_and_the_move_undoes() {
     let mut e = Editor::new(ARITH_SYNTAX, r#"{"body": [{"num": 1}, {"num": 2}, {"num": 3}]}"#);
     e.press('j');
@@ -234,6 +322,20 @@ fn elements_move_and_the_move_undoes() {
     assert_eq!(e.json_text(), r#"{"body":[{"num":1},{"num":2},{"num":3}]}"#);
     e.redo();
     assert_eq!(e.json_text(), r#"{"body":[{"num":2},{"num":3},{"num":1}]}"#);
+}
+
+#[test]
+fn gap_choices_are_listed_and_chosen_from() {
+    let mut e = Editor::new(ARITH_SYNTAX, r#"{"body": [{"num": 1}]}"#);
+    e.press('j');
+    e.press('a');
+    e.ctx.gap_choices_sync();
+    let names: Vec<String> = e.ctx.gap_choices.as_ref().unwrap().choices.iter().map(|c| c.name.clone()).collect();
+    assert_eq!(names, vec!["num", "neg", "word"]);
+    assert!(e.key(KeyName::Next, false, false));
+    assert!(e.key(KeyName::Enter, false, false));
+    assert_eq!(e.json_text(), r#"{"body":[{"num":1},{"neg":{"__gap":""}}]}"#);
+    assert!(e.ctx.gap_cursor().is_some(), "the cursor moves into the new atom's gap");
 }
 
 #[test]
@@ -255,59 +357,36 @@ fn inserting_an_element_makes_a_gap_and_typing_chooses_its_type() {
 }
 
 #[test]
-fn a_number_being_typed_is_kept_as_text_until_it_is_one() {
-    let mut e = Editor::new(ARITH_SYNTAX, r#"{"body": [{"num": 1}]}"#);
-    e.press('j');
-    e.press('l');
-    e.key(KeyName::Backspace, false, false);
-    assert_eq!(e.json_text(), r#"{"body":[{"num":"invalid_json_dec:"}]}"#);
-    e.type_text("-");
-    assert_eq!(e.json_text(), r#"{"body":[{"num":"invalid_json_dec:-"}]}"#);
-    e.type_text("5");
-    assert_eq!(e.json_text(), r#"{"body":[{"num":-5}]}"#);
-}
-
-#[test]
-fn a_suffix_gap_takes_the_atom_before_it() {
-    let mut e = Editor::new(ARITH_SYNTAX, r#"{"body": [{"num": 1}]}"#);
-    e.press('j');
-    assert!(e.press('s'));
-    assert_eq!(e.json_text(), r#"{"body":[{"__suffix_gap":{"text":"","preceding":[{"num":1}]}}]}"#);
-    e.type_text("+");
-    assert_eq!(e.json_text(), r#"{"body":[{"add":{"a":{"num":1},"b":{"__gap":""}}}]}"#);
-    e.type_text("2");
-    assert_eq!(e.json_text(), r#"{"body":[{"add":{"a":{"num":1},"b":{"num":2}}}]}"#);
-    assert_eq!(e.rendered(), vec!["1+2;"]);
-    e.undo();
-    e.undo();
-    assert_eq!(e.json_text(), r#"{"body":[{"__suffix_gap":{"text":"","preceding":[{"num":1}]}}]}"#);
-    e.undo();
-    assert_eq!(e.json_text(), r#"{"body":[{"num":1}]}"#);
-}
-
-#[test]
-fn a_gap_with_several_candidates_waits_for_a_choice() {
-    let mut e = Editor::new(ARITH_SYNTAX, r#"{"body": [{"num": 1}]}"#);
-    e.press('j');
-    e.press('a');
-    e.type_text("'");
-    assert_eq!(e.json_text(), r#"{"body":[{"num":1},{"word":""}]}"#, "only a word starts with a quote");
-    e.type_text("hi");
-    assert_eq!(e.json_text(), r#"{"body":[{"num":1},{"word":"hi"}]}"#);
-}
-
-#[test]
-fn gap_choices_are_listed_and_chosen_from() {
-    let mut e = Editor::new(ARITH_SYNTAX, r#"{"body": [{"num": 1}]}"#);
-    e.press('j');
-    e.press('a');
-    e.ctx.gap_choices_sync();
-    let names: Vec<String> = e.ctx.gap_choices.as_ref().unwrap().choices.iter().map(|c| c.name.clone()).collect();
-    assert_eq!(names, vec!["num", "neg", "word"]);
-    assert!(e.key(KeyName::Next, false, false));
-    assert!(e.key(KeyName::Enter, false, false));
-    assert_eq!(e.json_text(), r#"{"body":[{"num":1},{"neg":{"__gap":""}}]}"#);
-    assert!(e.ctx.gap_cursor().is_some(), "the cursor moves into the new atom's gap");
+fn json_fallback_text_all_uses_the_invalid_style() {
+    let syntax = load_syntax(ARITH_SYNTAX);
+    let invalid = syntax.types.iter().find(|t| t.id == "__json_string").map(|t| match &t.front[1] {
+        merman_core::syntax::Front::Primitive(p) => p.style,
+        _ => panic!(),
+    }).unwrap();
+    assert_eq!(
+        syntax.syntax_style(invalid).color,
+        merman_core::spec::default_invalid_style().color,
+        "without an `invalid` theme style, the default one"
+    );
+    for t in syntax.types.iter().filter(|t| t.id.starts_with("__json")) {
+        let symbol = |s: &merman_core::syntax::Symbol| match &s.kind {
+            merman_core::syntax::SymbolKind::Text(text) => assert_eq!(text.style, invalid, "{}", t.id),
+            merman_core::syntax::SymbolKind::Space(_) => { },
+        };
+        for front in &t.front {
+            match front {
+                merman_core::syntax::Front::Symbol(s) => symbol(s),
+                merman_core::syntax::Front::Primitive(p) => {
+                    assert_eq!(p.style, invalid, "{}", t.id);
+                    assert_eq!(p.invalid_style, invalid, "{}", t.id);
+                },
+                merman_core::syntax::Front::Array(a) => {
+                    a.prefix.iter().chain(&a.separator).chain(&a.suffix).for_each(symbol);
+                },
+                merman_core::syntax::Front::Atom(_) => { },
+            }
+        }
+    }
 }
 
 #[test]
@@ -317,6 +396,16 @@ fn leaving_an_empty_suffix_gap_puts_its_atoms_back() {
     e.press('s');
     assert!(e.key(KeyName::Escape, false, false));
     assert_eq!(e.json_text(), r#"{"body":[{"num":1}]}"#);
+}
+
+#[test]
+fn number_text_is_kept_as_written() {
+    let mut e = Editor::new(ARITH_SYNTAX, r#"{"body": [{"num": 1.50}]}"#);
+    assert_eq!(e.json_text(), r#"{"body":[{"num":1.50}]}"#);
+    e.press('j');
+    e.press('l');
+    e.type_text("0");
+    assert_eq!(e.json_text(), r#"{"body":[{"num":1.500}]}"#);
 }
 
 #[test]
@@ -330,88 +419,6 @@ fn pasting_replaces_the_selection() {
     e.undo();
     assert_eq!(e.json_text(), r#"{"body":[{"num":1},{"num":2}]}"#);
     let _ = &e.environment;
-}
-
-#[test]
-fn typing_in_a_string_changes_the_text_and_undoes_as_a_word() {
-    let mut e = Editor::new(JSON_SYNTAX, r#"{"a": "hi", "b": [true, null]}"#);
-    for key in ['l', 'l', 'l', 'j', 'l'] {
-        e.press(key);
-    }
-    assert_eq!(e.ctx.cursor_reference().unwrap().reference_format(), "#.a[2:2]");
-    e.type_text(" there");
-    assert_eq!(e.json_text(), r#"{"a":"hi there","b":[true,null]}"#);
-    assert_eq!(e.levels.len(), 1, "typing joins one undo level");
-    e.key(KeyName::Backspace, false, false);
-    assert_eq!(e.json_text(), r#"{"a":"hi ther","b":[true,null]}"#);
-    e.undo();
-    assert_eq!(e.json_text(), r#"{"a":"hi","b":[true,null]}"#);
-    e.redo();
-    assert_eq!(e.json_text(), r#"{"a":"hi ther","b":[true,null]}"#);
-}
-
-#[test]
-fn typing_a_newline_splits_the_line() {
-    let mut e = Editor::new(JSON_SYNTAX, r#"{"a": "hi"}"#);
-    for key in ['l', 'l', 'l', 'j', 'l'] {
-        e.press(key);
-    }
-    e.key(KeyName::Surface, false, false);
-    assert!(e.key(KeyName::Enter, false, false));
-    assert_eq!(e.json_text(), r#"{"a":"h\ni"}"#);
-    e.type_text("o");
-    assert_eq!(e.json_text(), r#"{"a":"h\noi"}"#);
-    e.key(KeyName::Surface, false, false);
-    e.key(KeyName::Backspace, false, false);
-    assert_eq!(e.json_text(), r#"{"a":"hoi"}"#);
-    let _ = Action::Undo;
-}
-
-const PATTERN_SYNTAX: &str =
-    r##"{
-  "groups": [
-    {"id": "expr", "members": ["num", "var", "add"]},
-    {"id": "named", "members": ["ident", "text"]}
-  ],
-  "root": {
-    "back": {"fixed_record": [
-      {"key": "body", "value": {"array": {"id": "body", "element": "expr"}}},
-      {"key": "names", "value": {"array": {"id": "names", "element": "named"}}}
-    ]},
-    "front": [{"array": {"field": "body", "suffix": [{"text": {"text": ";"}}]}}, {"array": {"field": "names", "suffix": [{"text": {"text": ","}}]}}]
-  },
-  "types": [
-    {"id": "num", "back": {"fixed_record": [{"key": "num", "value": {"number": {"id": "value"}}}]}, "front": [{"primitive": {"field": "value"}}]},
-    {"id": "var", "suffix_on_pattern_mismatch": true, "back": {"fixed_record": [{"key": "var", "value": {"string": {"id": "name", "pattern": {"repeat1": "letters"}}}}]}, "front": [{"primitive": {"field": "name"}}]},
-    {"id": "add", "precedence": 10, "back": {"fixed_record": [{"key": "add", "value": {"fixed_record": [{"key": "a", "value": {"atom": {"id": "a", "type": "expr"}}}, {"key": "b", "value": {"atom": {"id": "b", "type": "expr"}}}]}}]}, "front": [{"atom": {"field": "a"}}, {"symbol": {"text": {"text": "+"}}}, {"atom": {"field": "b"}}]},
-    {"id": "ident", "back": {"fixed_record": [{"key": "name", "value": {"string": {"id": "name", "pattern": {"repeat1": "letters"}}}}]}, "front": [{"primitive": {"field": "name"}}]},
-    {"id": "text", "back": {"fixed_record": [{"key": "name", "value": {"string": {"id": "name"}}}]}, "front": [{"symbol": {"text": {"text": "'"}}}, {"primitive": {"field": "name"}}]}
-  ]
-}"##;
-
-#[test]
-fn a_pattern_picks_the_type_and_typing_past_it_starts_a_suffix_gap() {
-    let mut e = Editor::new(PATTERN_SYNTAX, r#"{"body": [{"num": 1}], "names": []}"#);
-    e.press('j');
-    e.press('l');
-    e.press('a');
-    e.type_text("x");
-    assert_eq!(e.json_text(), r#"{"body":[{"num":1},{"var":"x"}],"names":[]}"#, "only a var's pattern takes a letter");
-    e.type_text("y+");
-    assert_eq!(
-        e.json_text(),
-        r#"{"body":[{"num":1},{"add":{"a":{"var":"xy"},"b":{"__gap":""}}}],"names":[]}"#,
-        "a `+` doesn't fit the var, so it goes to a suffix gap after it"
-    );
-    e.type_text("2");
-    assert_eq!(e.json_text(), r#"{"body":[{"num":1},{"add":{"a":{"var":"xy"},"b":{"num":2}}}],"names":[]}"#);
-    e.undo();
-    e.undo();
-    assert_eq!(
-        e.json_text(),
-        r#"{"body":[{"num":1},{"var":"xy"}],"names":[]}"#,
-        "the suffix and its choice undo together"
-    );
 }
 
 #[test]
@@ -437,13 +444,38 @@ fn patterns_decide_types_when_reading_but_never_stop_a_file_loading() {
 }
 
 #[test]
-fn number_text_is_kept_as_written() {
-    let mut e = Editor::new(ARITH_SYNTAX, r#"{"body": [{"num": 1.50}]}"#);
-    assert_eq!(e.json_text(), r#"{"body":[{"num":1.50}]}"#);
-    e.press('j');
-    e.press('l');
-    e.type_text("0");
-    assert_eq!(e.json_text(), r#"{"body":[{"num":1.500}]}"#);
+fn typing_a_newline_splits_the_line() {
+    let mut e = Editor::new(JSON_SYNTAX, r#"{"a": "hi"}"#);
+    for key in ['l', 'l', 'l', 'j', 'l'] {
+        e.press(key);
+    }
+    e.key(KeyName::Surface, false, false);
+    assert!(e.key(KeyName::Enter, false, false));
+    assert_eq!(e.json_text(), r#"{"a":"h\ni"}"#);
+    e.type_text("o");
+    assert_eq!(e.json_text(), r#"{"a":"h\noi"}"#);
+    e.key(KeyName::Surface, false, false);
+    e.key(KeyName::Backspace, false, false);
+    assert_eq!(e.json_text(), r#"{"a":"hoi"}"#);
+    let _ = Action::Undo;
+}
+
+#[test]
+fn typing_in_a_string_changes_the_text_and_undoes_as_a_word() {
+    let mut e = Editor::new(JSON_SYNTAX, r#"{"a": "hi", "b": [true, null]}"#);
+    for key in ['l', 'l', 'l', 'j', 'l'] {
+        e.press(key);
+    }
+    assert_eq!(e.ctx.cursor_reference().unwrap().reference_format(), "#.a[2:2]");
+    e.type_text(" there");
+    assert_eq!(e.json_text(), r#"{"a":"hi there","b":[true,null]}"#);
+    assert_eq!(e.levels.len(), 1, "typing joins one undo level");
+    e.key(KeyName::Backspace, false, false);
+    assert_eq!(e.json_text(), r#"{"a":"hi ther","b":[true,null]}"#);
+    e.undo();
+    assert_eq!(e.json_text(), r#"{"a":"hi","b":[true,null]}"#);
+    e.redo();
+    assert_eq!(e.json_text(), r#"{"a":"hi ther","b":[true,null]}"#);
 }
 
 #[test]
@@ -468,37 +500,4 @@ fn what_the_syntax_does_not_match_is_shown_and_edited_as_json() {
     e.undo();
     e.undo();
     assert_eq!(e.json_text(), r#"{"body":[{"num":1},{"mul":[2,"x"]}]}"#);
-}
-
-#[test]
-fn json_fallback_text_all_uses_the_invalid_style() {
-    let syntax = load_syntax(ARITH_SYNTAX);
-    let invalid = syntax.types.iter().find(|t| t.id == "__json_string").map(|t| match &t.front[1] {
-        merman_core::syntax::Front::Primitive(p) => p.style,
-        _ => panic!(),
-    }).unwrap();
-    assert_eq!(
-        syntax.syntax_style(invalid).color,
-        merman_core::spec::default_invalid_style().color,
-        "without an `invalid` theme style, the default one"
-    );
-    for t in syntax.types.iter().filter(|t| t.id.starts_with("__json")) {
-        let symbol = |s: &merman_core::syntax::Symbol| match &s.kind {
-            merman_core::syntax::SymbolKind::Text { style, .. } => assert_eq!(*style, invalid, "{}", t.id),
-            merman_core::syntax::SymbolKind::Space { .. } => { },
-        };
-        for front in &t.front {
-            match front {
-                merman_core::syntax::Front::Symbol(s) => symbol(s),
-                merman_core::syntax::Front::Primitive(p) => {
-                    assert_eq!(p.style, invalid, "{}", t.id);
-                    assert_eq!(p.invalid_style, invalid, "{}", t.id);
-                },
-                merman_core::syntax::Front::Array(a) => {
-                    a.prefix.iter().chain(&a.separator).chain(&a.suffix).for_each(symbol);
-                },
-                merman_core::syntax::Front::Atom(_) => { },
-            }
-        }
-    }
 }

@@ -4,6 +4,10 @@ use {
         direction::DirectionKey,
         error::{
             ErrorKind,
+            ErrorKindAmbiguousKeyBinding,
+            ErrorKindEmptyKeyBinding,
+            ErrorKindShadowedKeyBinding,
+            ErrorKindUnknownAction,
             MultiError,
         },
     },
@@ -400,28 +404,6 @@ impl Action {
     }
 }
 
-const fn alt(key: KeyName) -> KeyStroke {
-    return KeyStroke {
-        alt: true,
-        ..KeyStroke::key_stroke_new(key)
-    };
-}
-
-const fn ctrl(key: KeyName) -> KeyStroke {
-    return KeyStroke {
-        ctrl: true,
-        ..KeyStroke::key_stroke_new(key)
-    };
-}
-
-const fn ctrl_shift(key: KeyName) -> KeyStroke {
-    return KeyStroke {
-        ctrl: true,
-        shift: true,
-        ..KeyStroke::key_stroke_new(key)
-    };
-}
-
 fn is_false(v: &bool) -> bool {
     return !*v;
 }
@@ -483,6 +465,101 @@ impl Keymap {
     }
 
     pub fn keymap_resolve(spec: &SpecKeys) -> Result<Keymap, MultiError> {
+        const fn alt(key: KeyName) -> KeyStroke {
+            return KeyStroke {
+                alt: true,
+                ..KeyStroke::key_stroke_new(key)
+            };
+        }
+
+        const fn ctrl(key: KeyName) -> KeyStroke {
+            return KeyStroke {
+                ctrl: true,
+                ..KeyStroke::key_stroke_new(key)
+            };
+        }
+
+        const fn ctrl_shift(key: KeyName) -> KeyStroke {
+            return KeyStroke {
+                ctrl: true,
+                shift: true,
+                ..KeyStroke::key_stroke_new(key)
+            };
+        }
+
+        const fn plain(key: KeyName) -> KeyStroke {
+            return KeyStroke::key_stroke_new(key);
+        }
+
+        fn section_resolve(
+            spec: &SpecSection,
+            defaults: &[(Action, &[&[KeyStroke]])],
+            errors: &mut MultiError,
+        ) -> Section {
+            let mut out = vec![];
+            for (action, chords) in defaults {
+                match spec.get(action.action_id()) {
+                    Some(configured) => {
+                        for binding in configured {
+                            let chord = match binding {
+                                SpecBinding::Stroke(stroke) => vec![*stroke],
+                                SpecBinding::Chord(strokes) => strokes.clone(),
+                            };
+                            if chord.is_empty() {
+                                errors.multi_error_add(
+                                    "keys",
+                                    ErrorKind::EmptyKeyBinding(
+                                        ErrorKindEmptyKeyBinding { action: action.action_id().to_string() },
+                                    ),
+                                );
+                                continue;
+                            }
+                            out.push((chord, *action));
+                        }
+                    },
+                    None => {
+                        for chord in *chords {
+                            out.push((chord.to_vec(), *action));
+                        }
+                    },
+                }
+            }
+            for (id, configured) in spec {
+                if defaults.iter().any(|(action, _)| action.action_id() == id) {
+                    continue;
+                }
+                let Some((action, _)) = ACTIONS.iter().find(|(_, known)| known == id) else {
+                    errors.multi_error_add("keys", ErrorKind::UnknownAction(ErrorKindUnknownAction {
+                        action: id.clone(),
+                        known: ACTIONS.iter().map(|(_, known)| known.to_string()).collect(),
+                    }));
+                    continue;
+                };
+                for binding in configured {
+                    let chord = match binding {
+                        SpecBinding::Stroke(stroke) => vec![*stroke],
+                        SpecBinding::Chord(strokes) => strokes.clone(),
+                    };
+                    if chord.is_empty() {
+                        errors.multi_error_add(
+                            "keys",
+                            ErrorKind::EmptyKeyBinding(ErrorKindEmptyKeyBinding { action: id.clone() }),
+                        );
+                        continue;
+                    }
+                    out.push((chord, *action));
+                }
+            }
+            return out;
+        }
+
+        const fn shift(key: KeyName) -> KeyStroke {
+            return KeyStroke {
+                shift: true,
+                ..KeyStroke::key_stroke_new(key)
+            };
+        }
+
         let mut errors = MultiError::default();
         let common =
             section_resolve(
@@ -608,18 +685,18 @@ impl Keymap {
             for (i, (chord, action)) in searched.iter().enumerate() {
                 for (other, other_action) in &searched[i + 1..] {
                     let found = if other == chord {
-                        ErrorKind::AmbiguousKeyBinding {
+                        ErrorKind::AmbiguousKeyBinding(ErrorKindAmbiguousKeyBinding {
                             binding: serde_json::to_string(chord).unwrap(),
                             action: action.action_id().to_string(),
                             other: other_action.action_id().to_string(),
-                        }
+                        })
                     } else if other.starts_with(chord.as_slice()) || chord.starts_with(other.as_slice()) {
-                        ErrorKind::ShadowedKeyBinding {
+                        ErrorKind::ShadowedKeyBinding(ErrorKindShadowedKeyBinding {
                             binding: serde_json::to_string(chord).unwrap(),
                             action: action.action_id().to_string(),
                             other_binding: serde_json::to_string(other).unwrap(),
                             other: other_action.action_id().to_string(),
-                        }
+                        })
                     } else {
                         continue;
                     };
@@ -956,71 +1033,7 @@ impl KeyStroke {
     }
 }
 
-const fn plain(key: KeyName) -> KeyStroke {
-    return KeyStroke::key_stroke_new(key);
-}
-
 type Section = Vec<(Vec<KeyStroke>, Action)>;
-
-fn section_resolve(spec: &SpecSection, defaults: &[(Action, &[&[KeyStroke]])], errors: &mut MultiError) -> Section {
-    let mut out = vec![];
-    for (action, chords) in defaults {
-        match spec.get(action.action_id()) {
-            Some(configured) => {
-                for binding in configured {
-                    let chord = match binding {
-                        SpecBinding::Stroke(stroke) => vec![*stroke],
-                        SpecBinding::Chord(strokes) => strokes.clone(),
-                    };
-                    if chord.is_empty() {
-                        errors.multi_error_add(
-                            "keys",
-                            ErrorKind::EmptyKeyBinding { action: action.action_id().to_string() },
-                        );
-                        continue;
-                    }
-                    out.push((chord, *action));
-                }
-            },
-            None => {
-                for chord in *chords {
-                    out.push((chord.to_vec(), *action));
-                }
-            },
-        }
-    }
-    for (id, configured) in spec {
-        if defaults.iter().any(|(action, _)| action.action_id() == id) {
-            continue;
-        }
-        let Some((action, _)) = ACTIONS.iter().find(|(_, known)| known == id) else {
-            errors.multi_error_add("keys", ErrorKind::UnknownAction {
-                action: id.clone(),
-                known: ACTIONS.iter().map(|(_, known)| known.to_string()).collect(),
-            });
-            continue;
-        };
-        for binding in configured {
-            let chord = match binding {
-                SpecBinding::Stroke(stroke) => vec![*stroke],
-                SpecBinding::Chord(strokes) => strokes.clone(),
-            };
-            if chord.is_empty() {
-                errors.multi_error_add("keys", ErrorKind::EmptyKeyBinding { action: id.clone() });
-                continue;
-            }
-            out.push((chord, *action));
-        }
-    }
-    return out;
-}
-
-const fn shift(key: KeyName) -> KeyStroke {
-    return KeyStroke {
-        shift: true,
-        ..KeyStroke::key_stroke_new(key)
-    };
-}
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(untagged)]

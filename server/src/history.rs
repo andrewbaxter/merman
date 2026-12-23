@@ -68,6 +68,7 @@ use {
         matcher::source_parse,
         patch::{
             Patch,
+            PatchSet,
             SetTarget,
             patch_apply_json,
         },
@@ -567,15 +568,15 @@ pub fn history_take_disk(
     }
     if value != state.value {
         let old = std::mem::replace(&mut state.value, value.clone());
-        history_level_push(db, state, &[(Patch::Set {
+        history_level_push(db, state, &[(Patch::Set(PatchSet {
             path: vec![],
             target: SetTarget::Document,
             value: value,
-        }, Patch::Set {
+        }), Patch::Set(PatchSet {
             path: vec![],
             target: SetTarget::Document,
             value: old,
-        })], None, None)?;
+        }))], None, None)?;
         state.revision += 1;
         if unwritten {
             state.unwritten_revision = state.revision;

@@ -33,7 +33,9 @@ use {
         wall::{
             BrickEmpty,
             BrickInter,
+            BrickInterLine,
             BrickKind,
+            BrickKindLine,
             BrickText,
         },
     },
@@ -43,13 +45,6 @@ use {
     },
 };
 
-fn front_array_of(syntax: &Syntax, type_: TypeId, front: usize) -> &FrontArray {
-    let Front::Array(a) = &syntax.syntax_type(type_).front[front] else {
-        panic!("front {} of type {} is not an array", front, type_);
-    };
-    return a;
-}
-
 pub fn empty_forward() -> Rc<HashSet<String>> {
     return Rc::new(HashSet::new());
 }
@@ -58,6 +53,13 @@ pub enum ExtendBrickResult {
     Brick(BrickId),
     Empty,
     Exists,
+}
+
+fn front_array_of(syntax: &Syntax, type_: TypeId, front: usize) -> &FrontArray {
+    let Front::Array(a) = &syntax.syntax_type(type_).front[front] else {
+        panic!("front {} of type {} is not an array", front, type_);
+    };
+    return a;
 }
 
 pub struct Line {
@@ -152,37 +154,6 @@ pub struct VisualSymbol {
 }
 
 impl Context {
-    fn array_create_empty(&mut self, v: VisualId) -> Option<BrickId> {
-        let (type_, front) = {
-            let a = self.visual_field_array(v);
-            (a.type_, a.front)
-        };
-        let spec = self.front_array_spec(type_, front);
-        let empty = spec.empty.as_ref()?;
-        let split = empty.split;
-        let align = self.leaf_find_alignment(v, &empty.alignment);
-        let split_align = self.leaf_find_alignment(v, &empty.split_alignment);
-        let kind = match &empty.kind {
-            SymbolKind::Text { text, style } => BrickKind::Text(BrickText {
-                text: text.clone(),
-                style: *style,
-            }),
-            SymbolKind::Space { width, ascent, descent } => {
-                BrickKind::Empty(BrickEmpty {
-                    ascent: ascent * PIXELS_PER_MM,
-                    descent: descent * PIXELS_PER_MM,
-                    span: width * PIXELS_PER_MM,
-                })
-            },
-        };
-        let brick = self.brick_new(kind, BrickInter::ArrayEmpty(v), split, align, split_align);
-        let VisualKind::FieldArray(a) = &mut self.visuals[v].kind else {
-            unreachable!();
-        };
-        a.empty = Some(brick);
-        return Some(brick);
-    }
-
     pub fn array_create_element(&mut self, v: VisualId, element: AtomId, group_index: usize) -> VisualId {
         let (atom, type_, front) = {
             let a = self.visual_field_array(v);
@@ -226,6 +197,37 @@ impl Context {
         };
         g.children = children;
         return group;
+    }
+
+    fn array_create_empty(&mut self, v: VisualId) -> Option<BrickId> {
+        let (type_, front) = {
+            let a = self.visual_field_array(v);
+            (a.type_, a.front)
+        };
+        let spec = self.front_array_spec(type_, front);
+        let empty = spec.empty.as_ref()?;
+        let split = empty.split;
+        let align = self.leaf_find_alignment(v, &empty.alignment);
+        let split_align = self.leaf_find_alignment(v, &empty.split_alignment);
+        let kind = match &empty.kind {
+            SymbolKind::Text(text) => BrickKind::Text(BrickText {
+                text: text.text.clone(),
+                style: text.style,
+            }),
+            SymbolKind::Space(space) => {
+                BrickKind::Empty(BrickEmpty {
+                    ascent: space.ascent * PIXELS_PER_MM,
+                    descent: space.descent * PIXELS_PER_MM,
+                    span: space.width * PIXELS_PER_MM,
+                })
+            },
+        };
+        let brick = self.brick_new(kind, BrickInter::ArrayEmpty(v), split, align, split_align);
+        let VisualKind::FieldArray(a) = &mut self.visuals[v].kind else {
+            unreachable!();
+        };
+        a.empty = Some(brick);
+        return Some(brick);
     }
 
     pub fn array_create_separator(&mut self, v: VisualId, group_index: usize) -> VisualId {
@@ -292,11 +294,11 @@ impl Context {
             BrickInter::Symbol(v) | BrickInter::ArrayEmpty(v) | BrickInter::FieldAtomEllipsis(v) => {
                 return self.parent_create_next_brick(v)
             },
-            BrickInter::Line(v, i) => {
-                if i + 1 == self.visual_primitive(v).lines.len() {
-                    return self.parent_create_next_brick(v);
+            BrickInter::Line(line) => {
+                if line.index + 1 == self.visual_primitive(line.visual).lines.len() {
+                    return self.parent_create_next_brick(line.visual);
                 }
-                return self.line_create_brick(v, i + 1);
+                return self.line_create_brick(line.visual, line.index + 1);
             },
         }
     }
@@ -306,11 +308,11 @@ impl Context {
             BrickInter::Symbol(v) | BrickInter::ArrayEmpty(v) | BrickInter::FieldAtomEllipsis(v) => {
                 return self.parent_create_previous_brick(v)
             },
-            BrickInter::Line(v, i) => {
-                if i == 0 {
-                    return self.parent_create_previous_brick(v);
+            BrickInter::Line(line) => {
+                if line.index == 0 {
+                    return self.parent_create_previous_brick(line.visual);
                 }
-                return self.line_create_brick(v, i - 1);
+                return self.line_create_brick(line.visual, line.index - 1);
             },
         }
     }
@@ -318,8 +320,9 @@ impl Context {
     pub fn brick_hover(&mut self, brick: BrickId, point: Vector) -> Option<(HoverableId, bool)> {
         match self.bricks[brick].inter {
             BrickInter::Symbol(v) => return self.parent_hover(v, point),
-            BrickInter::Line(v, i) => {
-                let index = i;
+            BrickInter::Line(line) => {
+                let v = line.visual;
+                let index = line.index;
                 let selected = match self.cursor.and_then(|c| self.cursors[c].as_ref()) {
                     Some(Cursor::Primitive(pc)) => pc.visual == v,
                     _ => false,
@@ -347,8 +350,8 @@ impl Context {
                 };
                 s.brick = None;
             },
-            BrickInter::Line(v, i) => {
-                self.visual_primitive_mut(v).lines[i].brick = None;
+            BrickInter::Line(line) => {
+                self.visual_primitive_mut(line.visual).lines[line.index].brick = None;
             },
             BrickInter::ArrayEmpty(v) => {
                 let VisualKind::FieldArray(a) = &mut self.visuals[v].kind else {
@@ -381,15 +384,15 @@ impl Context {
         let align = self.leaf_find_alignment(v, &spec.alignment);
         let split_align = self.leaf_find_alignment(v, &spec.split_alignment);
         let kind = match &spec.kind {
-            SymbolKind::Text { text, style } => BrickKind::Text(BrickText {
-                text: text.clone(),
-                style: *style,
+            SymbolKind::Text(text) => BrickKind::Text(BrickText {
+                text: text.text.clone(),
+                style: text.style,
             }),
-            SymbolKind::Space { width, ascent, descent } => {
+            SymbolKind::Space(space) => {
                 BrickKind::Empty(BrickEmpty {
-                    ascent: ascent * PIXELS_PER_MM,
-                    descent: descent * PIXELS_PER_MM,
-                    span: width * PIXELS_PER_MM,
+                    ascent: space.ascent * PIXELS_PER_MM,
+                    descent: space.descent * PIXELS_PER_MM,
+                    span: space.width * PIXELS_PER_MM,
                 })
             },
         };
@@ -471,10 +474,16 @@ impl Context {
         };
         let text = p.lines[index].text.clone();
         let line_count = p.lines.len();
-        let brick = self.brick_new(BrickKind::Line(BrickText {
-            text: text,
-            style: style,
-        }, index), BrickInter::Line(v, index), split, align, split_align);
+        let brick = self.brick_new(BrickKind::Line(BrickKindLine {
+            text: BrickText {
+                text: text,
+                style: style,
+            },
+            index: index,
+        }), BrickInter::Line(BrickInterLine {
+            visual: v,
+            index: index,
+        }), split, align, split_align);
         self.visual_primitive_mut(v).lines[index].brick = Some(brick);
         if index == 0 {
             self.parent_notify_first_brick_created(v, brick);
@@ -782,7 +791,10 @@ impl Context {
                 .filter_map(|(i, l)| l.brick.map(|b| (i, b)))
                 .collect();
         for (i, b) in bricks {
-            self.bricks[b].inter = BrickInter::Line(v, i);
+            self.bricks[b].inter = BrickInter::Line(BrickInterLine {
+                visual: v,
+                index: i,
+            });
         }
     }
 
@@ -989,35 +1001,6 @@ impl Context {
         return text.len();
     }
 
-    fn symbol_create_brick(&mut self, v: VisualId) -> BrickId {
-        let VisualKind::Symbol(s) = &self.visuals[v].kind else {
-            unreachable!();
-        };
-        let spec = self.symbol_spec(s.symbol);
-        let split = spec.split;
-        let align = self.leaf_find_alignment(v, &spec.alignment);
-        let split_align = self.leaf_find_alignment(v, &spec.split_alignment);
-        let kind = match &spec.kind {
-            SymbolKind::Text { text, style } => BrickKind::Text(BrickText {
-                text: text.clone(),
-                style: *style,
-            }),
-            SymbolKind::Space { width, ascent, descent } => {
-                BrickKind::Empty(BrickEmpty {
-                    ascent: ascent * PIXELS_PER_MM,
-                    descent: descent * PIXELS_PER_MM,
-                    span: width * PIXELS_PER_MM,
-                })
-            },
-        };
-        let brick = self.brick_new(kind, BrickInter::Symbol(v), split, align, split_align);
-        let VisualKind::Symbol(s) = &mut self.visuals[v].kind else {
-            unreachable!();
-        };
-        s.brick = Some(brick);
-        return brick;
-    }
-
     pub fn symbol_condition_value(&self, c: &SpecCondition, atom: AtomId) -> bool {
         let a = self.document.document_atom(atom);
         return match c {
@@ -1108,6 +1091,35 @@ impl Context {
                 is_precedent != c.invert
             },
         };
+    }
+
+    fn symbol_create_brick(&mut self, v: VisualId) -> BrickId {
+        let VisualKind::Symbol(s) = &self.visuals[v].kind else {
+            unreachable!();
+        };
+        let spec = self.symbol_spec(s.symbol);
+        let split = spec.split;
+        let align = self.leaf_find_alignment(v, &spec.alignment);
+        let split_align = self.leaf_find_alignment(v, &spec.split_alignment);
+        let kind = match &spec.kind {
+            SymbolKind::Text(text) => BrickKind::Text(BrickText {
+                text: text.text.clone(),
+                style: text.style,
+            }),
+            SymbolKind::Space(space) => {
+                BrickKind::Empty(BrickEmpty {
+                    ascent: space.ascent * PIXELS_PER_MM,
+                    descent: space.descent * PIXELS_PER_MM,
+                    span: space.width * PIXELS_PER_MM,
+                })
+            },
+        };
+        let brick = self.brick_new(kind, BrickInter::Symbol(v), split, align, split_align);
+        let VisualKind::Symbol(s) = &mut self.visuals[v].kind else {
+            unreachable!();
+        };
+        s.brick = Some(brick);
+        return brick;
     }
 
     pub fn symbol_spec(&self, r: SymbolRef) -> &Symbol {
@@ -1789,11 +1801,9 @@ impl Context {
         }
         if let Some(h) = self.hover {
             let hover_visual = match self.hoverables[h].as_ref() {
-                Some(crate::cursor::Hoverable::Atom { visual, .. }) |
-                Some(crate::cursor::Hoverable::Array { visual, .. }) |
-                Some(crate::cursor::Hoverable::ArrayPlaceholder { visual, .. }) => Some(
-                    *visual,
-                ),
+                Some(crate::cursor::Hoverable::Atom(hover)) => Some(hover.visual),
+                Some(crate::cursor::Hoverable::Array(hover)) => Some(hover.visual),
+                Some(crate::cursor::Hoverable::ArrayPlaceholder(hover)) => Some(hover.visual),
                 Some(crate::cursor::Hoverable::Primitive(p)) => Some(p.visual),
                 None => None,
             };

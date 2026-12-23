@@ -68,6 +68,7 @@ use {
         },
         patch::{
             Patch,
+            PatchSet,
             PatchApplied,
             SetTarget,
         },
@@ -380,7 +381,7 @@ fn code_pump(state: &Rc<RefCell<State>>) {
                                             let select = ctx.cursor_reference().map(|r| r.reference_format());
                                             EditBatch {
                                                 new_level: true,
-                                                patches: vec![Patch::Set {
+                                                patches: vec![Patch::Set(PatchSet {
                                                     path: vec![],
                                                     target: SetTarget::Document,
                                                     value: serialize_atom(
@@ -388,7 +389,7 @@ fn code_pump(state: &Rc<RefCell<State>>) {
                                                         &ctx.document,
                                                         ctx.document.root,
                                                     ),
-                                                }],
+                                                })],
                                                 select_after: select.clone(),
                                                 select_before: select,
                                             }
@@ -1006,7 +1007,7 @@ impl State {
                     };
                     match target.located {
                         Located::Atom(atom) => atom,
-                        Located::Field(atom, _) => atom,
+                        Located::Field(located) => located.atom,
                     }
                 },
                 None => ctx.document.root,

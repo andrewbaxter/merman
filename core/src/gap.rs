@@ -7,15 +7,15 @@ use {
             Field,
         },
         edit::EditUnique,
+        pattern::PatternMatcher,
         syntax::{
             Front,
-            StyleId,
             GapKind,
+            StyleId,
             Symbol,
             SymbolKind,
             TypeId,
         },
-        pattern::PatternMatcher,
         visual::VisualKind,
     },
     std::{
@@ -26,8 +26,8 @@ use {
 
 #[derive(Clone)]
 pub struct GapChoice {
-    consume_text: usize,
     consume_preceding: usize,
+    consume_text: usize,
     cursor_field: Option<String>,
     following: Option<String>,
     pub name: String,
@@ -44,79 +44,7 @@ pub struct GapChoices {
     pub text: String,
 }
 
-struct Candidate {
-    following: Option<String>,
-    key: Vec<KeyPart>,
-    preceding: Vec<(String, String, bool)>,
-    preview: Vec<(String, Option<StyleId>)>,
-}
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct KeyState {
-    offset: usize,
-    part: usize,
-    texts: Vec<String>,
-}
-
-enum KeyPart {
-    Primitive(String, Option<Rc<PatternMatcher>>),
-    Symbol(Vec<String>),
-}
-
-fn preview_push(
-    preview: &mut Vec<(String, Option<StyleId>)>,
-    spaces: &mut Vec<(String, Option<StyleId>)>,
-    text: String,
-    style: Option<StyleId>,
-) {
-    if text.trim().is_empty() {
-        spaces.push((text, style));
-        return;
-    }
-    preview.extend(spaces.drain(..));
-    preview.push((text, style));
-}
-
-fn glyphs_of(text: &str) -> Vec<String> {
-    return unicode_segmentation::UnicodeSegmentation::graphemes(text, true).map(|g| g.to_string()).collect();
-}
-
-fn key_close(key: &[KeyPart], states: Vec<KeyState>) -> Vec<KeyState> {
-    let mut out = vec![];
-    let mut seen = HashSet::new();
-    let mut stack = states;
-    while let Some(s) = stack.pop() {
-        if !seen.insert(s.clone()) {
-            continue;
-        }
-        if let Some(KeyPart::Primitive(_, pattern)) = key.get(s.part) {
-            let i = key[..s.part].iter().filter(|p| matches!(p, KeyPart::Primitive(..))).count();
-            if pattern.as_ref().map_or(true, |p| p.pattern_matches(&glyphs_of(&s.texts[i]), false)) {
-                stack.push(KeyState {
-                    part: s.part + 1,
-                    offset: 0,
-                    texts: s.texts.clone(),
-                });
-            }
-        }
-        out.push(s);
-    }
-    return out;
-}
-
 impl Context {
-    pub fn gap_cursor(&self) -> Option<AtomId> {
-        let c = self.cursor?;
-        let Cursor::Primitive(p) = self.cursor_get(c) else {
-            return None;
-        };
-        let (atom, field) = self.primitive_field(p.visual);
-        if field != "gap" || self.syntax.syntax_type(self.document.document_atom(atom).type_).gap == GapKind::None {
-            return None;
-        }
-        return Some(atom);
-    }
-
     pub fn field_group_of_type(&self, type_: TypeId, field: &str) -> (String, bool) {
         let back = &self.syntax.syntax_type(type_).back;
         match crate::cursor::back_of_field(back, field) {
@@ -131,7 +59,34 @@ impl Context {
         }
     }
 
+    pub fn gap_choice_move(&mut self, next: bool) -> bool {
+        self.gap_choices_sync();
+        let Some(choices) = self.gap_choices.as_mut() else {
+            return false;
+        };
+        let count = choices.choices.len();
+        if count == 0 {
+            return false;
+        }
+        choices.index = if next {
+            (choices.index + 1) % count
+        } else {
+            (choices.index + count - 1) % count
+        };
+        return true;
+    }
+
     fn gap_choices_compute(&self, gap: AtomId, text: &str) -> (Vec<GapChoice>, usize, usize) {
+        enum KeyPart {
+            Primitive(KeyPartPrimitive),
+            Symbol(Vec<String>),
+        }
+
+        struct KeyPartPrimitive {
+            field: String,
+            pattern: Option<Rc<PatternMatcher>>,
+        }
+
         let glyphs = self.environment.environment_split_glyphs(text);
         let gap_type = self.syntax.syntax_type(self.document.document_atom(gap).type_).gap;
         let preceding: Vec<AtomId> = match self.document.document_atom(gap).fields.get("preceding") {
@@ -150,6 +105,27 @@ impl Context {
                 continue;
             }
             let info = {
+                struct Candidate {
+                    following: Option<String>,
+                    key: Vec<KeyPart>,
+                    preceding: Vec<(String, String, bool)>,
+                    preview: Vec<(String, Option<StyleId>)>,
+                }
+
+                fn preview_push(
+                    preview: &mut Vec<(String, Option<StyleId>)>,
+                    spaces: &mut Vec<(String, Option<StyleId>)>,
+                    text: String,
+                    style: Option<StyleId>,
+                ) {
+                    if text.trim().is_empty() {
+                        spaces.push((text, style));
+                        return;
+                    }
+                    preview.extend(spaces.drain(..));
+                    preview.push((text, style));
+                }
+
                 let type_def = self.syntax.syntax_type(t);
                 let mut preceding = vec![];
                 let mut key = vec![];
@@ -165,17 +141,17 @@ impl Context {
                     | {
                         let text = match (&s.gap_key, &s.kind) {
                             (Some(k), _) if !k.is_empty() => k.clone(),
-                            (None, SymbolKind::Text { text, .. }) => text.clone(),
+                            (None, SymbolKind::Text(text)) => text.text.clone(),
                             _ => return,
                         };
                         match &s.kind {
-                            SymbolKind::Text { text, style } => preview_push(
+                            SymbolKind::Text(text) => preview_push(
                                 preview,
                                 spaces,
-                                text.clone(),
-                                Some(*style),
+                                text.text.clone(),
+                                Some(text.style),
                             ),
-                            SymbolKind::Space { .. } => preview_push(preview, spaces, " ".to_string(), None),
+                            SymbolKind::Space(_) => preview_push(preview, spaces, " ".to_string(), None),
                         }
                         key.push(KeyPart::Symbol(self.environment.environment_split_glyphs(&text)));
                     };
@@ -213,7 +189,10 @@ impl Context {
                                     _ => None,
                                 });
                             preview_push(&mut preview, &mut spaces, "▢".to_string(), gap_style);
-                            key.push(KeyPart::Primitive(p.field.clone(), type_def.patterns.get(&p.field).cloned()));
+                            key.push(KeyPart::Primitive(KeyPartPrimitive {
+                                field: p.field.clone(),
+                                pattern: type_def.patterns.get(&p.field).cloned(),
+                            }));
                         },
                     }
                 }
@@ -292,7 +271,46 @@ impl Context {
         let mut all_states = vec![];
         let mut longest = 0;
         for (_, _, _, info) in &candidates {
-            let primitives = info.key.iter().filter(|p| matches!(p, KeyPart::Primitive(..))).count();
+            fn glyphs_of(text: &str) -> Vec<String> {
+                return unicode_segmentation::UnicodeSegmentation::graphemes(text, true)
+                    .map(|g| g.to_string())
+                    .collect();
+            }
+
+            #[derive(Clone, PartialEq, Eq, Hash)]
+            struct KeyState {
+                offset: usize,
+                part: usize,
+                texts: Vec<String>,
+            }
+
+            fn key_close(key: &[KeyPart], states: Vec<KeyState>) -> Vec<KeyState> {
+                let mut out = vec![];
+                let mut seen = HashSet::new();
+                let mut stack = states;
+                while let Some(s) = stack.pop() {
+                    if !seen.insert(s.clone()) {
+                        continue;
+                    }
+                    if let Some(KeyPart::Primitive(primitive)) = key.get(s.part) {
+                        let i = key[..s.part].iter().filter(|p| matches!(p, KeyPart::Primitive(_))).count();
+                        if primitive
+                            .pattern
+                            .as_ref()
+                            .map_or(true, |p| p.pattern_matches(&glyphs_of(&s.texts[i]), false)) {
+                            stack.push(KeyState {
+                                part: s.part + 1,
+                                offset: 0,
+                                texts: s.texts.clone(),
+                            });
+                        }
+                    }
+                    out.push(s);
+                }
+                return out;
+            }
+
+            let primitives = info.key.iter().filter(|p| matches!(p, KeyPart::Primitive(_))).count();
             let mut states = key_close(&info.key, vec![KeyState {
                 part: 0,
                 offset: 0,
@@ -310,15 +328,16 @@ impl Context {
                     let mut out = vec![];
                     for s in &states {
                         match info.key.get(s.part) {
-                            Some(KeyPart::Primitive(_, pattern)) => {
+                            Some(KeyPart::Primitive(primitive)) => {
                                 let mut texts = s.texts.clone();
                                 let i =
                                     info.key[..s.part]
                                         .iter()
-                                        .filter(|p| matches!(p, KeyPart::Primitive(..)))
+                                        .filter(|p| matches!(p, KeyPart::Primitive(_)))
                                         .count();
                                 texts[i].push_str(g);
-                                if !pattern
+                                if !primitive
+                                    .pattern
                                     .as_ref()
                                     .map_or(true, |p| p.pattern_matches(&glyphs_of(&texts[i]), true)) {
                                     continue;
@@ -373,26 +392,26 @@ impl Context {
                     .unwrap();
             let is_complete = best.part == info.key.len();
             let primitive_fields: Vec<String> = info.key.iter().filter_map(|p| match p {
-                KeyPart::Primitive(f, _) => Some(f.clone()),
+                KeyPart::Primitive(primitive) => Some(primitive.field.clone()),
                 KeyPart::Symbol(_) => None,
             }).collect();
             let parsed: Vec<(String, String)> =
                 primitive_fields.iter().cloned().zip(best.texts.iter().cloned()).collect();
             let next_primitive_after = |part: usize| info.key[part..].iter().find_map(|p| match p {
-                KeyPart::Primitive(f, _) => Some(f.clone()),
+                KeyPart::Primitive(primitive) => Some(primitive.field.clone()),
                 KeyPart::Symbol(_) => None,
             });
             let cursor_field = if is_complete {
                 match info.key.last() {
-                    Some(KeyPart::Primitive(f, _)) => Some(f.clone()),
+                    Some(KeyPart::Primitive(primitive)) => Some(primitive.field.clone()),
                     _ => None,
                 }
             } else {
                 match &info.key[best.part] {
-                    KeyPart::Primitive(f, _) => Some(f.clone()),
+                    KeyPart::Primitive(primitive) => Some(primitive.field.clone()),
                     KeyPart::Symbol(_) if best.offset > 0 => next_primitive_after(best.part + 1),
                     KeyPart::Symbol(_) => match best.part.checked_sub(1).map(|p| &info.key[p]) {
-                        Some(KeyPart::Primitive(f, _)) => Some(f.clone()),
+                        Some(KeyPart::Primitive(primitive)) => Some(primitive.field.clone()),
                         _ => None,
                     },
                 }
@@ -418,20 +437,21 @@ impl Context {
         return (complete, longest, glyphs.len());
     }
 
-    pub fn gap_choice_move(&mut self, next: bool) -> bool {
-        self.gap_choices_sync();
-        let Some(choices) = self.gap_choices.as_mut() else {
-            return false;
+    pub fn gap_choices_sync(&mut self) -> bool {
+        let Some(gap) = self.gap_cursor() else {
+            return self.gap_choices.take().is_some();
         };
-        let count = choices.choices.len();
-        if count == 0 {
+        let text = self.document.document_primitive(gap, "gap").to_string();
+        if self.gap_choices.as_ref().is_some_and(|c| c.gap == gap && c.text == text) {
             return false;
         }
-        choices.index = if next {
-            (choices.index + 1) % count
-        } else {
-            (choices.index + count - 1) % count
-        };
+        let (choices, _, _) = self.gap_choices_compute(gap, &text);
+        self.gap_choices = Some(GapChoices {
+            choices: choices,
+            gap: gap,
+            index: 0,
+            text: text,
+        });
         return true;
     }
 
@@ -528,22 +548,16 @@ impl Context {
         return true;
     }
 
-    pub fn gap_choices_sync(&mut self) -> bool {
-        let Some(gap) = self.gap_cursor() else {
-            return self.gap_choices.take().is_some();
+    pub fn gap_cursor(&self) -> Option<AtomId> {
+        let c = self.cursor?;
+        let Cursor::Primitive(p) = self.cursor_get(c) else {
+            return None;
         };
-        let text = self.document.document_primitive(gap, "gap").to_string();
-        if self.gap_choices.as_ref().is_some_and(|c| c.gap == gap && c.text == text) {
-            return false;
+        let (atom, field) = self.primitive_field(p.visual);
+        if field != "gap" || self.syntax.syntax_type(self.document.document_atom(atom).type_).gap == GapKind::None {
+            return None;
         }
-        let (choices, _, _) = self.gap_choices_compute(gap, &text);
-        self.gap_choices = Some(GapChoices {
-            choices: choices,
-            gap: gap,
-            index: 0,
-            text: text,
-        });
-        return true;
+        return Some(atom);
     }
 
     pub fn gap_exit(&mut self) -> bool {
@@ -612,10 +626,6 @@ impl Context {
         }
     }
 
-    pub fn gap_select_text(&mut self, gap: AtomId) {
-        self.primitive_select_field(gap, "gap");
-    }
-
     fn gap_select_into_following(&mut self, created: AtomId, field: &str) {
         match self.document.document_atom(created).fields.get(field) {
             Some(Field::Primitive(_)) => self.primitive_select_field(created, field),
@@ -629,6 +639,10 @@ impl Context {
             },
             None => panic!("following field `{}` missing", field),
         }
+    }
+
+    pub fn gap_select_text(&mut self, gap: AtomId) {
+        self.primitive_select_field(gap, "gap");
     }
 
     pub fn gap_type(&mut self, gap: AtomId, begin: usize, end: usize, text: &str) -> bool {
