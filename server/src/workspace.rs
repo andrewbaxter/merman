@@ -1,8 +1,11 @@
 use {
+    merman_files::{
+        config,
+        syntax_load,
+    },
     base64::Engine,
     crate::{
         ai,
-        config,
         display,
         events,
         history::{
@@ -1013,7 +1016,7 @@ impl Workspace {
                     let state = history.history_state(&mut db, &mut files, path, || self.compression_for(path))?;
                     history::history_take_disk(&mut db, state, path)?;
                     let source = if state.dirty {
-                        crate::compress::format_document(&state.value)
+                        merman_files::compress::format_document(&state.value)
                     } else {
                         state.disk.clone()
                     };
@@ -1107,7 +1110,7 @@ impl Workspace {
                         return Ok((state.revision, None, false));
                     }
                     let source = if state.dirty {
-                        crate::compress::format_document(&state.value)
+                        merman_files::compress::format_document(&state.value)
                     } else {
                         state.disk.clone()
                     };

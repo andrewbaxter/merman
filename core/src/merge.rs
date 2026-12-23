@@ -27,12 +27,23 @@ struct MergeSide {
     root: Value,
 }
 
-fn merge_element_id(value: &Value) -> Option<i64> {
-    return value.as_object()?.get("id")?.as_i64().filter(|id| *id >= 0);
+fn merge_element_id(key: Option<&str>, value: &Value) -> Option<i64> {
+    return value.as_object()?.get(key?)?.as_i64().filter(|id| *id >= 0);
 }
 
-fn merge_elements(value: &Value, elements: &mut BTreeMap<i64, Value>, duplicates: &mut BTreeSet<i64>) {
-    if let Some(id) = merge_element_id(value) {
+fn merge_placeholder(key: Option<&str>, id: i64) -> Value {
+    let mut placeholder = Map::new();
+    placeholder.insert(key.expect("an element id was read with this key").to_string(), json!(id));
+    return Value::Object(placeholder);
+}
+
+fn merge_elements(
+    key: Option<&str>,
+    value: &Value,
+    elements: &mut BTreeMap<i64, Value>,
+    duplicates: &mut BTreeSet<i64>,
+) {
+    if let Some(id) = merge_element_id(key, value) {
         if elements.insert(id, value.clone()).is_some() {
             duplicates.insert(id);
         }
@@ -40,42 +51,42 @@ fn merge_elements(value: &Value, elements: &mut BTreeMap<i64, Value>, duplicates
     match value {
         Value::Object(o) => {
             for v in o.values() {
-                merge_elements(v, elements, duplicates);
+                merge_elements(key, v, elements, duplicates);
             }
         },
         Value::Array(a) => {
             for v in a {
-                merge_elements(v, elements, duplicates);
+                merge_elements(key, v, elements, duplicates);
             }
         },
         _ => { },
     }
 }
 
-fn merge_split(value: &Value, top: bool, shells: &mut BTreeMap<i64, Value>) -> Value {
+fn merge_split(key: Option<&str>, value: &Value, top: bool, shells: &mut BTreeMap<i64, Value>) -> Value {
     if !top {
-        if let Some(id) = merge_element_id(value) {
-            let shell = merge_split(value, true, shells);
+        if let Some(id) = merge_element_id(key, value) {
+            let shell = merge_split(key, value, true, shells);
             shells.insert(id, shell);
-            return json!({
-                "id": id
-            });
+            return merge_placeholder(key, id);
         }
     }
     match value {
         Value::Object(o) => {
-            return Value::Object(o.iter().map(|(k, v)| (k.clone(), merge_split(v, false, shells))).collect());
+            return Value::Object(
+                o.iter().map(|(k, v)| (k.clone(), merge_split(key, v, false, shells))).collect(),
+            );
         },
-        Value::Array(a) => return Value::Array(a.iter().map(|v| merge_split(v, false, shells)).collect()),
+        Value::Array(a) => return Value::Array(a.iter().map(|v| merge_split(key, v, false, shells)).collect()),
         other => return other.clone(),
     }
 }
 
-fn merge_side(document: Value, duplicates: &mut BTreeSet<i64>) -> MergeSide {
+fn merge_side(key: Option<&str>, document: Value, duplicates: &mut BTreeSet<i64>) -> MergeSide {
     let mut elements = BTreeMap::new();
-    merge_elements(&document, &mut elements, duplicates);
+    merge_elements(key, &document, &mut elements, duplicates);
     let mut shells = BTreeMap::new();
-    let root = merge_split(&document, false, &mut shells);
+    let root = merge_split(key, &document, false, &mut shells);
     return MergeSide {
         document: document,
         elements: elements,
@@ -84,19 +95,19 @@ fn merge_side(document: Value, duplicates: &mut BTreeSet<i64>) -> MergeSide {
     };
 }
 
-fn merge_renumber(value: &mut Value, renumber: &HashMap<i64, i64>) {
-    if let Some(fresh) = merge_element_id(value).and_then(|id| renumber.get(&id)) {
-        value["id"] = json!(fresh);
+fn merge_renumber(key: Option<&str>, value: &mut Value, renumber: &HashMap<i64, i64>) {
+    if let Some(fresh) = merge_element_id(key, value).and_then(|id| renumber.get(&id)) {
+        value[key.expect("an element id was read with this key")] = json!(fresh);
     }
     match value {
         Value::Object(o) => {
             for v in o.values_mut() {
-                merge_renumber(v, renumber);
+                merge_renumber(key, v, renumber);
             }
         },
         Value::Array(a) => {
             for v in a {
-                merge_renumber(v, renumber);
+                merge_renumber(key, v, renumber);
             }
         },
         _ => { },
@@ -104,6 +115,7 @@ fn merge_renumber(value: &mut Value, renumber: &HashMap<i64, i64>) {
 }
 
 fn merge_option(
+    key: Option<&str>,
     base: Option<&Value>,
     ours: Option<&Value>,
     theirs: Option<&Value>,
@@ -116,33 +128,34 @@ fn merge_option(
         return Ok(theirs.cloned());
     }
     match (base, ours, theirs) {
-        (Some(base), Some(ours), Some(theirs)) => return merge_value(base, ours, theirs, top).map(Some),
+        (Some(base), Some(ours), Some(theirs)) => return merge_value(key, base, ours, theirs, top).map(Some),
         _ => return Err(()),
     }
 }
 
-fn merge_value(base: &Value, ours: &Value, theirs: &Value, top: bool) -> Result<Value, ()> {
+fn merge_value(key: Option<&str>, base: &Value, ours: &Value, theirs: &Value, top: bool) -> Result<Value, ()> {
     if ours == theirs || base == theirs {
         return Ok(ours.clone());
     }
     if base == ours {
         return Ok(theirs.clone());
     }
-    if !top && [base, ours, theirs].iter().any(|v| merge_element_id(v).is_some()) {
+    if !top && [base, ours, theirs].iter().any(|v| merge_element_id(key, v).is_some()) {
         return Err(());
     }
     match (base, ours, theirs) {
         (Value::Object(base), Value::Object(ours), Value::Object(theirs)) => {
             let mut out = Map::new();
-            for key in ours.keys().chain(theirs.keys().filter(|k| !ours.contains_key(*k))) {
-                if let Some(v) = merge_option(base.get(key), ours.get(key), theirs.get(key), false)? {
-                    out.insert(key.clone(), v);
+            for entry in ours.keys().chain(theirs.keys().filter(|k| !ours.contains_key(*k))) {
+                if let Some(v) = merge_option(key, base.get(entry), ours.get(entry), theirs.get(entry), false)? {
+                    out.insert(entry.clone(), v);
                 }
             }
             return Ok(Value::Object(out));
         },
         (Value::Array(base), Value::Array(ours), Value::Array(theirs)) => {
-            let ids = |a: &Vec<Value>| a.iter().map(merge_element_id).collect::<Option<Vec<i64>>>();
+            let ids =
+                |a: &Vec<Value>| a.iter().map(|v| merge_element_id(key, v)).collect::<Option<Vec<i64>>>();
             let (Some(base), Some(ours), Some(theirs)) = (ids(base), ids(ours), ids(theirs)) else {
                 return Err(());
             };
@@ -176,15 +189,14 @@ fn merge_value(base: &Value, ours: &Value, theirs: &Value, top: bool) -> Result<
                 out.push(id);
                 out.extend(groups.remove(&Some(id)).unwrap_or_default());
             }
-            return Ok(Value::Array(out.into_iter().map(|id| json!({
-                "id": id
-            })).collect()));
+            return Ok(Value::Array(out.into_iter().map(|id| merge_placeholder(key, id)).collect()));
         },
         _ => return Err(()),
     }
 }
 
 fn merge_rebuild(
+    key: Option<&str>,
     value: &Value,
     top: bool,
     merged: &BTreeMap<i64, Value>,
@@ -192,7 +204,7 @@ fn merge_rebuild(
     conflicts: &mut BTreeSet<Option<i64>>,
 ) -> Value {
     if !top {
-        if let Some(id) = merge_element_id(value) {
+        if let Some(id) = merge_element_id(key, value) {
             let shell = match merged.get(&id) {
                 Some(shell) if used.insert(id) => shell,
                 _ => {
@@ -200,27 +212,37 @@ fn merge_rebuild(
                     return value.clone();
                 },
             };
-            return merge_rebuild(shell, true, merged, used, conflicts);
+            return merge_rebuild(key, shell, true, merged, used, conflicts);
         }
     }
     match value {
         Value::Object(o) => {
             return Value::Object(
-                o.iter().map(|(k, v)| (k.clone(), merge_rebuild(v, false, merged, used, conflicts))).collect(),
+                o
+                    .iter()
+                    .map(|(k, v)| (k.clone(), merge_rebuild(key, v, false, merged, used, conflicts)))
+                    .collect(),
             );
         },
         Value::Array(a) => {
-            return Value::Array(a.iter().map(|v| merge_rebuild(v, false, merged, used, conflicts)).collect());
+            return Value::Array(
+                a.iter().map(|v| merge_rebuild(key, v, false, merged, used, conflicts)).collect(),
+            );
         },
         other => return other.clone(),
     }
 }
 
-pub fn merge_documents(base: &Value, ours: &Value, theirs: &Value) -> Result<Value, Vec<MergeConflict>> {
+pub fn merge_documents(
+    key: Option<&str>,
+    base: &Value,
+    ours: &Value,
+    theirs: &Value,
+) -> Result<Value, Vec<MergeConflict>> {
     let mut duplicates = BTreeSet::new();
-    let base = merge_side(base.clone(), &mut duplicates);
-    let ours = merge_side(ours.clone(), &mut duplicates);
-    let mut theirs = merge_side(theirs.clone(), &mut duplicates);
+    let base = merge_side(key, base.clone(), &mut duplicates);
+    let ours = merge_side(key, ours.clone(), &mut duplicates);
+    let mut theirs = merge_side(key, theirs.clone(), &mut duplicates);
     let mut conflicts = duplicates.into_iter().map(Some).collect::<BTreeSet<_>>();
     let mut root = None;
     let mut merged = BTreeMap::new();
@@ -240,10 +262,10 @@ pub fn merge_documents(base: &Value, ours: &Value, theirs: &Value) -> Result<Val
         }
         if !renumber.is_empty() {
             let mut document = theirs.document;
-            merge_renumber(&mut document, &renumber);
-            theirs = merge_side(document, &mut BTreeSet::new());
+            merge_renumber(key, &mut document, &renumber);
+            theirs = merge_side(key, document, &mut BTreeSet::new());
         }
-        match merge_value(&base.root, &ours.root, &theirs.root, false) {
+        match merge_value(key, &base.root, &ours.root, &theirs.root, false) {
             Ok(r) => root = Some(r),
             Err(()) => {
                 conflicts.insert(None);
@@ -258,7 +280,7 @@ pub fn merge_documents(base: &Value, ours: &Value, theirs: &Value) -> Result<Val
                 .copied()
                 .collect::<BTreeSet<_>>();
         for id in ids {
-            match merge_option(base.shells.get(&id), ours.shells.get(&id), theirs.shells.get(&id), true) {
+            match merge_option(key, base.shells.get(&id), ours.shells.get(&id), theirs.shells.get(&id), true) {
                 Ok(Some(shell)) => {
                     merged.insert(id, shell);
                 },
@@ -271,7 +293,7 @@ pub fn merge_documents(base: &Value, ours: &Value, theirs: &Value) -> Result<Val
     }
     if let (true, Some(root)) = (conflicts.is_empty(), root) {
         let mut used = HashSet::new();
-        let document = merge_rebuild(&root, false, &merged, &mut used, &mut conflicts);
+        let document = merge_rebuild(key, &root, false, &merged, &mut used, &mut conflicts);
         conflicts.extend(merged.keys().filter(|id| !used.contains(*id)).map(|id| Some(*id)));
         if conflicts.is_empty() {
             return Ok(document);
@@ -318,7 +340,7 @@ mod tests {
     }
 
     fn conflict_ids(base: &Value, ours: &Value, theirs: &Value) -> Vec<Option<i64>> {
-        return merge_documents(base, ours, theirs).unwrap_err().into_iter().map(|c| c.id).collect();
+        return merge_documents(Some("id"), base, ours, theirs).unwrap_err().into_iter().map(|c| c.id).collect();
     }
 
     #[test]
@@ -330,8 +352,8 @@ mod tests {
             "id": 2,
             "x": 2
         }]));
-        assert_eq!(merge_documents(&base(), &ours, &base()).unwrap(), ours);
-        assert_eq!(merge_documents(&base(), &base(), &ours).unwrap(), ours);
+        assert_eq!(merge_documents(Some("id"), &base(), &ours, &base()).unwrap(), ours);
+        assert_eq!(merge_documents(Some("id"), &base(), &base(), &ours).unwrap(), ours);
     }
 
     #[test]
@@ -351,7 +373,7 @@ mod tests {
             "x": 20,
             "y": true
         }]));
-        assert_eq!(merge_documents(&base(), &ours, &theirs).unwrap(), doc(json!([{
+        assert_eq!(merge_documents(Some("id"), &base(), &ours, &theirs).unwrap(), doc(json!([{
             "id": 1,
             "x": 10
         }, {
@@ -370,7 +392,7 @@ mod tests {
             "id": 2,
             "x": 2
         }]));
-        assert_eq!(merge_documents(&base(), &changed, &changed).unwrap(), changed);
+        assert_eq!(merge_documents(Some("id"), &base(), &changed, &changed).unwrap(), changed);
     }
 
     #[test]
@@ -389,7 +411,7 @@ mod tests {
             "id": 2,
             "x": 2
         }]));
-        let conflicts = merge_documents(&base(), &ours, &theirs).unwrap_err();
+        let conflicts = merge_documents(Some("id"), &base(), &ours, &theirs).unwrap_err();
         assert_eq!(conflicts.len(), 1);
         assert_eq!(conflicts[0].id, Some(1));
         assert_eq!(conflicts[0].base, Some(json!({
@@ -434,7 +456,7 @@ mod tests {
             "id": 6,
             "x": 6
         }]));
-        let merged = merge_documents(&base(), &ours, &theirs).unwrap();
+        let merged = merge_documents(Some("id"), &base(), &ours, &theirs).unwrap();
         let order =
             merged["body"].as_array().unwrap().iter().map(|e| e["id"].as_i64().unwrap()).collect::<Vec<_>>();
         assert_eq!(order, vec![5, 1, 3, 4, 2, 6]);
@@ -456,7 +478,7 @@ mod tests {
             "id": 2,
             "x": 2
         }]));
-        assert_eq!(merge_documents(&base(), &ours, &theirs).unwrap(), doc(json!([{
+        assert_eq!(merge_documents(Some("id"), &base(), &ours, &theirs).unwrap(), doc(json!([{
             "id": 3,
             "x": 3
         }, {
@@ -475,7 +497,7 @@ mod tests {
             "x": 1
         }]);
         let ours = doc(swapped.clone());
-        assert_eq!(merge_documents(&base(), &ours, &base()).unwrap(), ours);
+        assert_eq!(merge_documents(Some("id"), &base(), &ours, &base()).unwrap(), ours);
         let three = json!([{
             "id": 1,
             "x": 1
@@ -532,8 +554,8 @@ mod tests {
             "id": 1,
             "x": 1
         }]));
-        assert_eq!(merge_documents(&base(), &ours, &base()).unwrap(), ours);
-        assert_eq!(merge_documents(&base(), &base(), &ours).unwrap(), ours);
+        assert_eq!(merge_documents(Some("id"), &base(), &ours, &base()).unwrap(), ours);
+        assert_eq!(merge_documents(Some("id"), &base(), &base(), &ours).unwrap(), ours);
     }
 
     #[test]
@@ -558,7 +580,7 @@ mod tests {
                 }]
             }
         }]));
-        assert_eq!(merge_documents(&base, &ours, &base).unwrap(), ours);
+        assert_eq!(merge_documents(Some("id"), &base, &ours, &base).unwrap(), ours);
         assert_eq!(conflict_ids(&base, &ours, &theirs), vec![Some(4)]);
     }
 
@@ -584,7 +606,7 @@ mod tests {
             "id": 3,
             "x": "theirs"
         }]));
-        assert_eq!(merge_documents(&base(), &ours, &theirs).unwrap(), doc(json!([{
+        assert_eq!(merge_documents(Some("id"), &base(), &ours, &theirs).unwrap(), doc(json!([{
             "id": 1,
             "x": 1
         }, {
@@ -611,7 +633,7 @@ mod tests {
             "id": 2,
             "x": 2
         }]));
-        assert_eq!(merge_documents(&base(), &both, &both.clone()).unwrap(), both);
+        assert_eq!(merge_documents(Some("id"), &base(), &both, &both.clone()).unwrap(), both);
         let theirs = doc(json!([{
             "id": 1,
             "x": 1
@@ -622,7 +644,7 @@ mod tests {
             "id": 3,
             "x": 3
         }]));
-        let merged = merge_documents(&base(), &both, &theirs).unwrap();
+        let merged = merge_documents(Some("id"), &base(), &both, &theirs).unwrap();
         assert_eq!(merged["body"].as_array().unwrap().len(), 3);
     }
 
@@ -665,7 +687,7 @@ mod tests {
             },
             "h": null
         });
-        let merged = merge_documents(&base, &ours, &theirs).unwrap();
+        let merged = merge_documents(Some("id"), &base, &ours, &theirs).unwrap();
         assert_eq!(
             serde_json::to_string(&merged).unwrap(),
             r#"{"a":10,"b":20,"c":[1,2,3],"d":{"e":1,"f":1,"g":2},"h":null}"#

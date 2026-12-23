@@ -10,6 +10,7 @@ path = "src/main.rs"
 [dependencies]
 merman_core = { path = "../core" }
 merman_api = { path = "../api" }
+merman_files = { path = "../files" }
 merman_server = { path = "../server" }
 aargvark = "0.12"
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order", "unbounded_depth"] }

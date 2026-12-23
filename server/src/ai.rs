@@ -213,24 +213,63 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, resume: bool) -> Result<AiSession, log
     };
     let mut prompt =
         "The user is editing this project's syntax tree files in the merman editor and refers to \
-            places in them as FILE#REF. REF is the id of the nearest enclosing element that has one \
-            (every element's id is at `id` in the file), then a jq path below that element, e.g. \
-            `a.atz#16.variant.bind.value`; without an id the jq path starts from the file's root, e.g. \
-            `a.atz#.v1[0]`. A trailing jq slice selects a range: `#16.variant.seq[1:3]` is elements \
-            1 and 2, `#17.variant.literal.str[0:3]` the first three characters. The files are single-line JSON, \
-            zstd-compressed when the syntax says so, so use `merman-tool` (REF is from the `#` on) rather than text \
-            tools: `merman-tool get FILE REF` \
-            prints the canonical reference, the element id and the JSON there (`--up N` goes N jq levels up from REF \
-            first, a slice counting as one, to see what encloses it; `--depth N` elides what's nested deeper than \
-            N); `merman-tool find FILE PATTERN \
-            [--within REF] [--regex] [--depth N]` prints the same for every value matching a JSON pattern (an \
-            object matches objects having at least its keys, e.g. `'{\"bind\":{\"name\":\"x\"}}'`); \
-            `merman-tool set FILE REF` replaces the JSON at REF with the JSON on stdin (a slice takes an array \
-            or string to splice in, so `[i:i]` inserts); `merman-tool delete FILE REF` removes it. Edits are \
-            checked against the syntax before the file is written. Give new elements an id of -1 and it is \
-            assigned; ids copied from elsewhere in the file are reassigned too. The editor's language servers \
-            don't compile on their own while you run: after editing, run `merman-tool compile` to compile \
-            everything that changed and see the errors (each with FILE#REF locations). `merman-tool tools FILE` lists the \
+            places in them as FILE#REF. REF is an id, naming the JSON object whose `id` it is, then a jq path \
+            below that object, e.g. `a.atz#16.variant.bind.value`; without an id the jq path starts from the \
+            file's root, e.g. `a.atz#.v1[0]`. A trailing jq slice selects a range: `#16.variant.seq[1:3]` is \
+            elements 1 and 2, `#17.variant.literal.str[0:3]` the first three characters. The files are \
+            single-line JSON, zstd-compressed when the syntax says so, so use `merman-tool` (REF is from the `#` \
+            on) rather than text tools; every command prints JSON. Reading: `merman-tool get FILE REF [--up N] \
+            [--depth N]` prints the canonical reference, the id and the JSON there (`--up` goes N jq levels up, \
+            `--depth` elides deeper nesting); `context FILE REF` lists the enclosing elements from the root down \
+            (reference, syntax type, field, the names each holds); `defs FILE` the top-level expressions; \
+            `names FILE REF` the strings under REF with counts; `imports FILE|DIR` (alligatorus files only; a \
+            directory gives its alligatorus files) one line per entry of each import: `file`, `reference`, \
+            `kind`, `name` (null for a computed key, which is then given as `name_expression`) and `source`, \
+            either `{local, path, exists}` for `local \"...\"` (path resolved lexically against the file's \
+            directory) or `{expression}`; `find FILE PATTERN \
+            [--within REF] [--regex] [--depth N]` every value matching a JSON pattern (an object matches objects \
+            having at least its keys, e.g. `'{\"bind\":{\"name\":{\"variant\":{\"literal\":{\"str\":\"x\"}}}}}'`; \
+            syntactic, so it can over-match); `check FILE|DIR...` the root and every element match types of the \
+            syntax, ids unique and assigned; `dups FILE|DIR... [--min N] [--top N] [--budget]` repeated subtrees \
+            (ids ignored; an import counts as one node, equal to imports of the same target), two numbers per \
+            file: `copies_share` counts subtrees equal within the file, \
+            `copies_alpha_share` counts subtrees equal up to renaming the names bound inside them (a bound name \
+            hashes as its binding index, free names as written), with alpha classes taken across all files of \
+            the run and the first occurrence in run order (files as given, directories sorted) the original, so \
+            a file checked alone can report less than in a directory run; `--budget` prints only files over \
+            budget and fails on them, judged on the alpha numbers: more than 15% of nodes alpha copies, an \
+            alpha-repeated subtree of 200 nodes or more, or a top-level expression of more than 20000 nodes; \
+            `check`/`dups` print a line with `error` for a file they can't read and carry on; \
+            `diff A B [--expect-same]` an id-insensitive structural diff (elements paired by id first, so a \
+            moved element shows as moved, with its own changes inside). Editing (each checks the \
+            result against the syntax before writing, `--out OTHER` writes a copy instead): `set FILE REF` \
+            replaces the JSON at REF with the JSON on stdin (a slice takes an array or string to splice in); \
+            `delete FILE REF`; `insert FILE REF before|after|into [--index N]` (stdin; `into` takes an array \
+            reference); `replace FILE PATTERN TEMPLATE [--within REF] [--all]` (`{\"$hole\":\"name\"}` in the \
+            pattern binds whatever is there and is substituted in the template, so `{\"id\":{\"$hole\":\"i\"}}` \
+            keeps an id; `{\"$literal\":V}` is V uninterpreted; every other JSON is structural and no other `$` \
+            key is allowed, the same in `find`); \
+            `delete-matching FILE PATTERN [--within REF] [--all]`; `copy FILE FROM REF before|after|into \
+            [--from-file F]`; `move FILE FROM REF before|after|into [--index N]` (FROM and REF are both resolved in the file as it \
+            was before the move, so the element lands before/after the element REF named, or at index N of \
+            that array as numbered before the move; moving an element into itself fails); `extract FILE REF NAME \
+            [--all]` (alligatorus files only) binds the expression to NAME before its statement and uses the \
+            name (with `--all` also at its equal copies later in that statement list); `batch FILE` applies a JSON array of operations from stdin in order, each to the result of \
+            the ones before, in memory, and writes once, all or nothing; each operation is an object with `op` and \
+            its fields (unknown keys are errors, `?` marks optional ones, R is a REF, PLACE is \
+            `\"before\"|\"after\"|\"into\"`): `{\"op\":\"set\",\"reference\":R,\"value\":V}`, \
+            `{\"op\":\"delete\",\"reference\":R}`, \
+            `{\"op\":\"insert\",\"reference\":R,\"place\":PLACE,\"index\"?:N,\"value\":V}`, \
+            `{\"op\":\"replace\",\"pattern\":P,\"template\":T,\"within\"?:R,\"all\"?:BOOL}`, \
+            `{\"op\":\"delete_matching\",\"pattern\":P,\"within\"?:R,\"all\"?:BOOL}`, \
+            `{\"op\":\"copy\",\"from\":R,\"reference\":R,\"place\":PLACE,\"from_file\"?:PATH,\"index\"?:N}`, \
+            `{\"op\":\"move\",\"from\":R,\"reference\":R,\"place\":PLACE,\"index\"?:N}`, \
+            `{\"op\":\"extract\",\"reference\":R,\"name\":NAME,\"all\"?:BOOL}` (`index` is only used by \
+            `into`, default the end; `all` defaults to false; P and T are patterns as in `replace`). An edit \
+            matching more than once fails unless `--all`. Give new elements an id of -1 and it is assigned; \
+            ids copied from elsewhere in the file are reassigned too. The editor's language servers don't \
+            compile on their own while you run: after editing, run `merman-tool compile` to compile everything \
+            that changed and see the errors (each with FILE#REF locations). `merman-tool tools FILE` lists the \
             refactoring tools the language servers offer for FILE with their argument schemas; `merman-tool tool \
             FILE REF NAME [ARGS_JSON]` runs one at the element REF (source, import_state and expr are filled in \
             from FILE and REF), applies its edits to the files and prints its report.".to_string();

@@ -27,10 +27,12 @@ use {
         WS_PATH,
     },
     merman_core::keys::Keymap,
-    merman_server::{
+    merman_files::{
         config,
-        history,
         load_document,
+    },
+    merman_server::{
+        history,
         static_response,
         workspace::{
             WorkspaceArgs,

@@ -86,7 +86,7 @@ impl PatternMatcher {
                                             SpecPattern::Maybe(
                                                 Box::new(SpecPattern::Union(vec![one("-"), one("+")])),
                                             ),
-                                            no_leading_zero(),
+                                            SpecPattern::Repeat1(Box::new(digit())),
                                         ],
                                     ),
                                 ),

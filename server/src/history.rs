@@ -1,5 +1,5 @@
 use {
-    crate::compress::{
+    merman_files::compress::{
         encode_document,
         format_document,
         read_document,

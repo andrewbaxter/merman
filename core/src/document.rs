@@ -1,7 +1,12 @@
 //! A matched document: a tree of atoms with named fields.
 use crate::cursor::Located;
 use {
-    crate::syntax::TypeId,
+    crate::syntax::{
+        Syntax,
+        TypeId,
+        GROUP_JSON,
+        GROUP_JSON_PAIRS,
+    },
     std::collections::HashMap,
 };
 
@@ -125,6 +130,26 @@ pub enum Field {
 }
 
 impl Document {
+    /// The outermost atoms that matched no type of the syntax: the generic JSON types the matcher falls back to
+    /// and the editor's gaps (an unmatched atom's descendants are unmatched too and not listed). Empty for a document
+    /// whose root is JSON (the file is JSON, so JSON types are its types).
+    pub fn document_unmatched(&self, syntax: &Syntax) -> Vec<AtomId> {
+        if self.atoms[self.root].type_ == syntax.type_json_root {
+            return vec![];
+        }
+        let mut fallback: Vec<TypeId> = vec![syntax.type_gap, syntax.type_suffix_gap, syntax.type_gap_pair];
+        fallback.extend(&syntax.groups[GROUP_JSON]);
+        fallback.extend(&syntax.groups[GROUP_JSON_PAIRS]);
+        let unmatched = |atom: &Atom| fallback.contains(&atom.type_);
+        return self
+            .atoms
+            .iter()
+            .enumerate()
+            .filter(|(_, atom)| unmatched(atom) && !atom.parent.as_ref().is_some_and(|p| unmatched(&self.atoms[p.atom])))
+            .map(|(index, _)| index)
+            .collect();
+    }
+
     pub fn document_primitive<'a>(&'a self, atom: AtomId, field: &str) -> &'a str {
         let Some(Field::Primitive(text)) = self.atoms[atom].fields.get(field) else {
             panic!("field `{}` is not a primitive", field);

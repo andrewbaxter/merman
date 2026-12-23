@@ -1,0 +1,12 @@
+[package]
+name = "merman_files"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+merman_core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order", "unbounded_depth"] }
+loga = { version = "0.5.5", features = ["serde"] }
+directories = "6"
+zstd = "0.13"

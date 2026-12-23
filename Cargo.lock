@@ -3145,6 +3145,7 @@ dependencies = [
  "loga 0.5.5",
  "merman_api",
  "merman_core",
+ "merman_files",
  "merman_server",
  "open",
  "serde_json",
@@ -3174,6 +3175,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "merman_files"
+version = "0.1.0"
+dependencies = [
+ "directories",
+ "loga 0.5.5",
+ "merman_core",
+ "serde",
+ "serde_json",
+ "zstd",
+]
+
+[[package]]
 name = "merman_forge"
 version = "0.1.0"
 dependencies = [
@@ -3191,6 +3204,7 @@ dependencies = [
  "loga 0.5.5",
  "merman_api",
  "merman_core",
+ "merman_files",
  "merman_server",
  "openidconnect",
  "rand 0.9.5",
@@ -3232,6 +3246,7 @@ dependencies = [
  "loga 0.5.5",
  "merman_api",
  "merman_core",
+ "merman_files",
  "merman_langserver",
  "notify",
  "notify-rust",
@@ -3240,7 +3255,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "uuid",
- "zstd",
 ]
 
 [[package]]
@@ -3254,9 +3268,10 @@ dependencies = [
  "loga 0.5.5",
  "merman_api",
  "merman_core",
+ "merman_files",
  "merman_langserver",
- "merman_server",
  "regex",
+ "serde",
  "serde_json",
  "tokio",
 ]

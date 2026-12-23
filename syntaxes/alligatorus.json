@@ -129,6 +129,7 @@
   "types": [
     {
       "id": "scope_use_literal",
+      "scope": {"use": "key"},
       "depth_score": 1,
       "name": "Variable",
       "alignments": {
@@ -560,6 +561,7 @@
     },
     {
       "id": "bind_literal",
+      "scope": {"bind": "name"},
       "default_selection": "value",
       "depth_score": 1,
       "name": "Bind",
@@ -1591,6 +1593,7 @@
     },
     {
       "id": "foreach_literal",
+      "scope": {"bind": "element_key"},
       "depth_score": 1,
       "name": "For each",
       "precedence": 0,
@@ -2006,6 +2009,7 @@
     },
     {
       "id": "match_literal",
+      "scope": {"bind": "element_key"},
       "depth_score": 1,
       "name": "Match",
       "precedence": 0,
@@ -2904,6 +2908,7 @@
     },
     {
       "id": "import",
+      "import": "arg",
       "depth_score": 1,
       "name": "Import",
       "alignments": {
@@ -6119,6 +6124,7 @@
     },
     {
       "id": "try_catch_literal",
+      "scope": {"bind": "binding_name"},
       "depth_score": 1,
       "name": "Catch",
       "precedence": 0,

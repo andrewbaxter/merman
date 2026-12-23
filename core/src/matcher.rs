@@ -118,6 +118,18 @@ pub fn match_document(syntax: &Syntax, value: &Value) -> Result<Document, Mismat
     });
 }
 
+pub fn match_document_strict(syntax: &Syntax, value: &Value) -> Result<Document, Mismatch> {
+    let mut atoms = vec![];
+    let root = Matcher {
+        syntax: syntax,
+        atoms: &mut atoms,
+    }.match_type(TYPE_ROOT, value, "")?;
+    return Ok(Document {
+        atoms: atoms,
+        root: root,
+    });
+}
+
 pub fn match_group_into(
     syntax: &Syntax,
     document: &mut Document,
