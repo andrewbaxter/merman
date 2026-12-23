@@ -257,7 +257,7 @@ impl Workspace {
         match langserver::langserver_request(
             &self.langservers,
             server,
-            merman_langserver::Request::ExportList(merman_langserver::RequestExportList {
+            merman_langserver::Request::ExportList(merman_langserver::RequestExportListData {
                 source: source.clone(),
                 import_state: import_state,
                 path: path,
@@ -280,7 +280,7 @@ impl Workspace {
             match langserver::langserver_request(
                 &self.langservers,
                 server,
-                merman_langserver::Request::ExportRead(merman_langserver::RequestExportRead {
+                merman_langserver::Request::ExportRead(merman_langserver::RequestExportReadData {
                     source: source,
                     import_state: import_state,
                     path: path,
@@ -542,7 +542,7 @@ impl Workspace {
                             &self.langservers,
                             name,
                             merman_langserver::Request::FileState(
-                                merman_langserver::RequestFileState { path: req.path.clone() },
+                                merman_langserver::RequestFileStateData { path: req.path.clone() },
                             ),
                         ).await {
                             Ok(merman_langserver::Response::FileState(state)) => Some(state),
@@ -699,7 +699,7 @@ impl Workspace {
                                     &ls,
                                     &name,
                                     merman_langserver::Request::Roots(
-                                        merman_langserver::RequestRoots { roots: roots },
+                                        merman_langserver::RequestRootsData { roots: roots },
                                     ),
                                 ).await {
                                 langserver::langserver_log(&ls, &name, &format!("merman: {}", e));
@@ -742,7 +742,7 @@ impl Workspace {
                         &self.langservers,
                         &req.server,
                         merman_langserver::Request::SourceRead(
-                            merman_langserver::RequestSourceRead { source: req.source },
+                            merman_langserver::RequestSourceReadData { source: req.source },
                         ),
                     ).await? {
                         merman_langserver::Response::SourceRead(read) => return Ok(RespLangSourceRead {
@@ -806,7 +806,7 @@ impl Workspace {
                         match langserver::langserver_request(
                             &self.langservers,
                             &req.server,
-                            merman_langserver::Request::Tool(merman_langserver::RequestTool {
+                            merman_langserver::Request::Tool(merman_langserver::RequestToolData {
                                 name: req.name.clone(),
                                 args_json: req.args_json.clone(),
                             }),
@@ -1457,7 +1457,7 @@ impl Workspace {
                         langserver::langserver_request(
                             &ls,
                             &name,
-                            merman_langserver::Request::Roots(merman_langserver::RequestRoots { roots: roots }),
+                            merman_langserver::Request::Roots(merman_langserver::RequestRootsData { roots: roots }),
                         ).await {
                         langserver::langserver_log(&ls, &name, &format!("merman: {}", e));
                     }
@@ -1678,7 +1678,7 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
                                             &ls,
                                             &name,
                                             merman_langserver::Request::Pause(
-                                                merman_langserver::RequestPause { paused: true },
+                                                merman_langserver::RequestPauseData { paused: true },
                                             ),
                                         ).await;
                                 }
@@ -1688,7 +1688,7 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
                                         &ls,
                                         &name,
                                         merman_langserver::Request::Roots(
-                                            merman_langserver::RequestRoots { roots: roots },
+                                            merman_langserver::RequestRootsData { roots: roots },
                                         ),
                                     ).await {
                                     langserver::langserver_log(&ls, &name, &format!("merman: {}", e));
