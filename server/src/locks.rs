@@ -2,6 +2,7 @@ use {
     crate::events::Events,
     merman_api::{
         Event,
+        EventLock,
         Lock,
     },
     std::{
@@ -34,38 +35,17 @@ impl Locks {
             held.insert(path.to_string(), (client.to_string(), now + LOCK_TTL)).is_none_or(|(h, _)| h != client);
         drop(held);
         if fresh {
-            events.events_publish(Event::Lock {
+            events.events_publish(Event::Lock(EventLock {
                 path: path.to_string(),
                 holder: client.to_string(),
                 held: true,
-            });
+            }));
         }
         return Ok(());
     }
 
-    pub fn locks_release(&self, events: &Events, path: &str, client: &str) {
-        let mut held = self.held.lock().unwrap();
-        if !held.get(path).is_some_and(|(holder, _)| holder == client) {
-            return;
-        }
-        held.remove(path);
-        drop(held);
-        events.events_publish(Event::Lock {
-            path: path.to_string(),
-            holder: client.to_string(),
-            held: false,
-        });
-        return;
-    }
-
-    pub fn locks_refresh(&self, client: &str) {
-        let expires = Instant::now() + LOCK_TTL;
-        for (holder, until) in self.held.lock().unwrap().values_mut() {
-            if holder == client {
-                *until = expires;
-            }
-        }
-        return;
+    pub fn locks_any(&self) -> bool {
+        return !self.locks_list().is_empty();
     }
 
     pub fn locks_expire(&self, events: &Events) {
@@ -79,11 +59,11 @@ impl Locks {
             return false;
         });
         for (path, holder) in expired {
-            events.events_publish(Event::Lock {
+            events.events_publish(Event::Lock(EventLock {
                 path: path,
                 holder: holder,
                 held: false,
-            });
+            }));
         }
         return;
     }
@@ -103,7 +83,28 @@ impl Locks {
             .collect();
     }
 
-    pub fn locks_any(&self) -> bool {
-        return !self.locks_list().is_empty();
+    pub fn locks_refresh(&self, client: &str) {
+        let expires = Instant::now() + LOCK_TTL;
+        for (holder, until) in self.held.lock().unwrap().values_mut() {
+            if holder == client {
+                *until = expires;
+            }
+        }
+        return;
+    }
+
+    pub fn locks_release(&self, events: &Events, path: &str, client: &str) {
+        let mut held = self.held.lock().unwrap();
+        if !held.get(path).is_some_and(|(holder, _)| holder == client) {
+            return;
+        }
+        held.remove(path);
+        drop(held);
+        events.events_publish(Event::Lock(EventLock {
+            path: path.to_string(),
+            holder: client.to_string(),
+            held: false,
+        }));
+        return;
     }
 }

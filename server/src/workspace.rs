@@ -87,6 +87,7 @@ use {
         RespUndo,
         WsClient,
         WsServer,
+        WsServerEvent,
         api::{
             Req,
             ServerReq,
@@ -694,7 +695,7 @@ impl Workspace {
                         }
                     });
                 }
-                self.events.events_publish(merman_api::Event::Marks { marks: marks });
+                self.events.events_publish(merman_api::Event::Marks(merman_api::EventMarks { marks: marks }));
                 return Ok(RespMarkSet {});
             })() {
                 Ok(v) => respond(v),
@@ -1449,7 +1450,7 @@ impl Workspace {
                 }
             });
         }
-        self.events.events_publish(merman_api::Event::Marks { marks: api });
+        self.events.events_publish(merman_api::Event::Marks(merman_api::EventMarks { marks: api }));
         return Ok(());
     }
 
@@ -1523,7 +1524,9 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
                 return;
             }
             for path in event.paths {
-                events.events_publish(merman_api::Event::FileChanged { path: display(&path) });
+                events.events_publish(
+                    merman_api::Event::FileChanged(merman_api::EventFileChanged { path: display(&path) }),
+                );
             }
         }
     }, notify::Config::default().with_follow_symlinks(false)).context("Error creating file watcher")?;
@@ -1645,10 +1648,12 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
                             state.child = Some(child);
                             state.stdin = Some(stdin);
                         }
-                        ls.events.events_publish(merman_api::Event::LangServerStatus {
-                            server: name.clone(),
-                            running: true,
-                        });
+                        ls
+                            .events
+                            .events_publish(merman_api::Event::LangServerStatus(merman_api::EventLangServerStatus {
+                                server: name.clone(),
+                                running: true,
+                            }));
                         tokio::spawn({
                             let ls = ls.clone();
                             let name = name.clone();
@@ -1687,10 +1692,12 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
                             };
                             match message {
                                 merman_langserver::ServerMessage::Ev(ev) => {
-                                    ls.events.events_publish(merman_api::Event::LangServer {
-                                        server: name.clone(),
-                                        announce: ev.ev,
-                                    });
+                                    ls
+                                        .events
+                                        .events_publish(merman_api::Event::LangServer(merman_api::EventLangServer {
+                                            server: name.clone(),
+                                            announce: ev.ev,
+                                        }));
                                 },
                                 merman_langserver::ServerMessage::Res(res) => {
                                     let sender = server.state.lock().await.pending.remove(&res.id);
@@ -1718,10 +1725,10 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
                     if let Err(e) = ran {
                         langserver::langserver_log(&ls, &name, &format!("merman: {}", e));
                     }
-                    ls.events.events_publish(merman_api::Event::LangServerStatus {
+                    ls.events.events_publish(merman_api::Event::LangServerStatus(merman_api::EventLangServerStatus {
                         server: name.clone(),
                         running: false,
-                    });
+                    }));
                     if started.elapsed() > std::time::Duration::from_secs(60) {
                         backoff = std::time::Duration::from_secs(1);
                     }
@@ -1763,26 +1770,26 @@ pub fn workspace_ws(workspace: &Arc<Workspace>, req: &mut Request<Incoming>) -> 
         let Some(Ok(Message::Text(first))) = ws.next().await else {
             return;
         };
-        let Ok(WsClient { client, since }) = serde_json::from_str::<WsClient>(&first) else {
+        let Ok(hello) = serde_json::from_str::<WsClient>(&first) else {
             return;
         };
-        locks.locks_refresh(&client);
+        locks.locks_refresh(&hello.client);
         let mut rx = events.tx.subscribe();
-        let mut last = since.unwrap_or(0);
+        let mut last = hello.since.unwrap_or(0);
         let mut send = vec![];
         {
             let buffer = events.buffer.lock().unwrap();
-            match since {
+            match hello.since {
                 Some(since) => {
                     let first = buffer.1.front().map(|(seq, _)| *seq).unwrap_or(buffer.0 + 1);
                     if first > since + 1 {
                         send.push(WsServer::Gap);
                     }
                     for (seq, event) in buffer.1.iter().filter(|(seq, _)| *seq > since) {
-                        send.push(WsServer::Event {
+                        send.push(WsServer::Event(WsServerEvent {
                             seq: *seq,
                             event: event.clone(),
-                        });
+                        }));
                         last = *seq;
                     }
                 },
@@ -1804,10 +1811,10 @@ pub fn workspace_ws(workspace: &Arc<Workspace>, req: &mut Request<Incoming>) -> 
                             continue;
                         }
                         last = seq;
-                        send.push(WsServer::Event {
+                        send.push(WsServer::Event(WsServerEvent {
                             seq: seq,
                             event: event,
-                        });
+                        }));
                     },
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         let buffer = events.buffer.lock().unwrap();
@@ -1817,10 +1824,10 @@ pub fn workspace_ws(workspace: &Arc<Workspace>, req: &mut Request<Incoming>) -> 
                             send.push(WsServer::Gap);
                         }
                         for (seq, event,) in buffer.1.iter().filter(|(seq, _)| *seq > from) {
-                            send.push(WsServer::Event {
+                            send.push(WsServer::Event(WsServerEvent {
                                 seq: *seq,
                                 event: event.clone(),
-                            });
+                            }));
                             last = *seq;
                         }
                     },
@@ -1828,7 +1835,7 @@ pub fn workspace_ws(workspace: &Arc<Workspace>, req: &mut Request<Incoming>) -> 
                 },
                 incoming = ws.next() => match incoming {
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
-                    Some(Ok(_)) => locks.locks_refresh(&client),
+                    Some(Ok(_)) => locks.locks_refresh(&hello.client),
                 },
             }
         }

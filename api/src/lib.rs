@@ -154,39 +154,71 @@ pub struct EditorOutput {
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Event {
-    Ai {
-        message: AiMessage,
-    },
-    AiStatus {
-        status: AiStatus,
-    },
-    FileChanged {
-        path: String,
-    },
-    LangServer {
-        server: String,
-        announce: Announce,
-    },
-    LangServerStatus {
-        server: String,
-        running: bool,
-    },
-    Lock {
-        path: String,
-        holder: String,
-        held: bool,
-    },
-    Marks {
-        marks: Marks,
-    },
+    Ai(EventAi),
+    AiStatus(EventAiStatus),
+    FileChanged(EventFileChanged),
+    LangServer(EventLangServer),
+    LangServerStatus(EventLangServerStatus),
+    Lock(EventLock),
+    Marks(EventMarks),
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct EventAi {
+    pub message: AiMessage,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct EventAiStatus {
+    pub status: AiStatus,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct EventFileChanged {
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct EventLangServer {
+    pub announce: Announce,
+    pub server: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct EventLangServerStatus {
+    pub running: bool,
+    pub server: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct EventLock {
+    pub held: bool,
+    pub holder: String,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct EventMarks {
+    pub marks: Marks,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ForgeEvent {
-    Changed {
-        path: String,
-    },
+    Changed(ForgeEventChanged),
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ForgeEventChanged {
+    pub path: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
@@ -1002,27 +1034,38 @@ pub struct RespThreadList {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum RespThreadMerge {
-    /// The build of the merged result failed; the thread stays open with the failure
-    /// recorded.
-    BuildFailed {
-        errors: Vec<TurnError>,
-    },
+    BuildFailed(RespThreadMergeBuildFailed),
     Busy,
-    /// Merging the target into the thread conflicted; the files are left for the user
-    /// or claude to resolve.
-    Conflicts {
-        files: Vec<String>,
-        project: String,
-    },
-    /// Merged into the target thread, or into main when `target` is unset.
-    Merged {
-        merged: Vec<ThreadMerged>,
-        target: Option<String>,
-    },
-    Raced {
-        merged: Vec<ThreadMerged>,
-        project: String,
-    },
+    Conflicts(RespThreadMergeConflicts),
+    Merged(RespThreadMergeMerged),
+    Raced(RespThreadMergeRaced),
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespThreadMergeBuildFailed {
+    pub errors: Vec<TurnError>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespThreadMergeConflicts {
+    pub files: Vec<String>,
+    pub project: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespThreadMergeMerged {
+    pub merged: Vec<ThreadMerged>,
+    pub target: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespThreadMergeRaced {
+    pub merged: Vec<ThreadMerged>,
+    pub project: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -1067,14 +1110,22 @@ pub struct Thread {
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ThreadBase {
-    Main {
-        branch: String,
-        project: String,
-    },
-    Turn {
-        thread: String,
-        turn: u64,
-    },
+    Main(ThreadBaseMain),
+    Turn(ThreadBaseTurn),
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadBaseMain {
+    pub branch: String,
+    pub project: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadBaseTurn {
+    pub thread: String,
+    pub turn: u64,
 }
 
 /// A project's changes as a unified diff, with syntax files shown as their JSON.
@@ -1190,9 +1241,13 @@ pub struct WsClient {
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum WsServer {
-    Event {
-        seq: u64,
-        event: Event,
-    },
+    Event(WsServerEvent),
     Gap,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct WsServerEvent {
+    pub event: Event,
+    pub seq: u64,
 }

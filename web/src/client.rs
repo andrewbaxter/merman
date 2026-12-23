@@ -36,16 +36,20 @@ impl Client {
         };
     }
 
-    pub fn client_url(&self, path: &str) -> String {
-        return format!("{}{}", self.base, path);
-    }
-
     pub async fn client_send<I: ReqTrait>(&self, req: I) -> Result<I::Resp, String> {
         return client_post(&self.client_url(API_PATH), &req.to_enum()).await;
+    }
+
+    pub fn client_url(&self, path: &str) -> String {
+        return format!("{}{}", self.base, path);
     }
 }
 
 pub async fn client_post<T: Serialize, R: DeserializeOwned>(url: &str, req: &T) -> Result<R, String> {
+    fn js_error(context: &str, e: JsValue) -> String {
+        return format!("{}: {:?}", context, e);
+    }
+
     let init = RequestInit::new();
     init.set_method("POST");
     init.set_body(&JsValue::from_str(&serde_json::to_string(req).unwrap()));
@@ -69,8 +73,4 @@ pub async fn client_post<T: Serialize, R: DeserializeOwned>(url: &str, req: &T) 
         Ok(Resp::Err(e)) => return Err(e),
         Err(e) => return Err(format!("Error parsing the api response: {}\nBody: {}", e, body)),
     }
-}
-
-fn js_error(context: &str, e: JsValue) -> String {
-    return format!("{}: {:?}", context, e);
 }

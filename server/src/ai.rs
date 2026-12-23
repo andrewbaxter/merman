@@ -17,6 +17,8 @@ use {
         AiRole,
         AiStatus,
         Event,
+        EventAi,
+        EventAiStatus,
     },
     notify_rust::{
         Notification,
@@ -53,6 +55,23 @@ use {
         sync::Mutex,
     },
 };
+
+/// How a host that records the conversation as turns of work takes part in it: a
+/// workspace with these has exactly one claude session, which it resumes.
+pub trait AiTurns: Send + Sync {
+    /// Called when claude has finished answering, before the workspace reports it as
+    /// waiting. A returned prompt is sent to claude as the user's next message and the
+    /// session stays thinking.
+    fn after_result(&self, session: &str, log: &Path) -> BoxFuture<'_, Option<String>>;
+
+    /// Called before a prompt goes to claude, with the session's id and transcript. An
+    /// error refuses the prompt.
+    fn before_send(&self, session: &str, log: &Path, prompt: &str) -> BoxFuture<'_, Result<(), loga::Error>>;
+
+    /// The claude session to start, if the workspace has one to resume or fork; else a
+    /// fresh one is started.
+    fn session(&self) -> Option<AiResume>;
+}
 
 pub struct Ai {
     pub api_url: String,
@@ -96,7 +115,7 @@ pub fn ai_message(log: &Path, events: &Events, role: AiRole, text: String) -> Re
         "{}",
         serde_json::to_string(&message).unwrap()
     ).context_with("Error writing the transcript", ea!(path = log.display()))?;
-    events.events_publish(Event::Ai { message: message });
+    events.events_publish(Event::Ai(EventAi { message: message }));
     return Ok(());
 }
 
@@ -128,14 +147,6 @@ pub fn ai_notify(ai: &Arc<Ai>, status: AiStatus, summary: &str, body: String) {
         }
     });
     return;
-}
-
-/// Where a claude session starts from: fresh, resuming the session with its id, or
-/// resuming another session as a new one with this id.
-pub enum AiFrom {
-    Fork(String),
-    New,
-    Resume,
 }
 
 pub fn ai_spawn(ai: &Arc<Ai>, id: String, from: AiFrom) -> Result<AiSession, loga::Error> {
@@ -488,13 +499,27 @@ pub fn ai_status_set(state: &mut AiState, events: &Events, status: AiStatus) {
             notification.close_async().await;
         });
     }
-    events.events_publish(Event::AiStatus { status: status });
+    events.events_publish(Event::AiStatus(EventAiStatus { status: status }));
     return;
 }
 
 pub struct AiCredential {
     pub revoke: Box<dyn FnOnce() + Send>,
     pub token: String,
+}
+
+/// Where a claude session starts from: fresh, resuming the session with its id, or
+/// resuming another session as a new one with this id.
+pub enum AiFrom {
+    Fork(String),
+    New,
+    Resume,
+}
+
+pub struct AiResume {
+    /// Another session to fork into `id` rather than resuming `id` itself.
+    pub fork_from: Option<String>,
+    pub id: String,
 }
 
 pub struct AiSandbox {
@@ -522,29 +547,6 @@ impl AiSandbox {
             writable: vec![],
         };
     }
-}
-
-/// How a host that records the conversation as turns of work takes part in it: a
-/// workspace with these has exactly one claude session, which it resumes.
-pub trait AiTurns: Send + Sync {
-    /// The claude session to start, if the workspace has one to resume or fork; else
-    /// a fresh one is started.
-    fn session(&self) -> Option<AiResume>;
-
-    /// Called before a prompt goes to claude, with the session's id and transcript.
-    /// An error refuses the prompt.
-    fn before_send(&self, session: &str, log: &Path, prompt: &str) -> BoxFuture<'_, Result<(), loga::Error>>;
-
-    /// Called when claude has finished answering, before the workspace reports it as
-    /// waiting. A returned prompt is sent to claude as the user's next message and the
-    /// session stays thinking.
-    fn after_result(&self, session: &str, log: &Path) -> BoxFuture<'_, Option<String>>;
-}
-
-pub struct AiResume {
-    /// Another session to fork into `id` rather than resuming `id` itself.
-    pub fork_from: Option<String>,
-    pub id: String,
 }
 
 pub struct AiSession {

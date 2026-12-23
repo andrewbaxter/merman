@@ -58,23 +58,18 @@ use {
     wry::WebViewBuilder,
 };
 
-/// View a JSON source file using a merman3 syntax definition.
-#[derive(Aargvark)]
-struct Args {
-    browser: Option<()>,
-    /// Don't open the page in a browser
-    no_open: Option<()>,
-    port: Option<u16>,
-    source: Option<PathBuf>,
-}
-
-/// Make JSON safe to embed in a `<script>` element.
-fn embed_json(json: &str) -> String {
-    return json.replace("</", "<\\/").replace("<!--", "<\\u0021--");
-}
-
 fn main() {
     match (|| -> Result<(), loga::Error> {
+        /// View a JSON source file using a merman3 syntax definition.
+        #[derive(Aargvark)]
+        struct Args {
+            browser: Option<()>,
+            /// Don't open the page in a browser
+            no_open: Option<()>,
+            port: Option<u16>,
+            source: Option<PathBuf>,
+        }
+
         let args = vark::<Args>();
         let cwd = std::env::current_dir().context("Error getting the working directory")?;
         let source = cwd.join(args.source.unwrap_or_else(|| cwd.clone()));
@@ -117,6 +112,11 @@ fn main() {
         }
         let demo = args.browser.is_some();
         let html = if demo {
+            /// Make JSON safe to embed in a `<script>` element.
+            fn embed_json(json: &str) -> String {
+                return json.replace("</", "<\\/").replace("<!--", "<\\u0021--");
+            }
+
             let Some(source) = &file else {
                 return Err(
                     loga::err_with(

@@ -3,6 +3,7 @@ mod display;
 use {
     crate::{
         client::Client,
+        lang::lang_source_key,
         panels::{
             Panel,
             PanelChange,
@@ -39,8 +40,6 @@ use {
         ReqSync,
         ReqUndo,
     },
-    merman_langserver::CompileError,
-    crate::lang::lang_source_key,
     merman_core::{
         back::back_locate,
         context::{
@@ -76,6 +75,7 @@ use {
         serialize::serialize_atom,
         syntax::Syntax,
     },
+    merman_langserver::CompileError,
     rooting::{
         El,
         el,
@@ -104,14 +104,14 @@ use {
 fn after_context(state: &Rc<RefCell<State>>) {
     {
         let mut s = state.borrow_mut();
-        let State { context, details_atom, details_errors, errors_by_atom, .. } = &mut *s;
-        if let Some(ctx) = context.as_mut() {
+        let inner = &mut *s;
+        if let Some(ctx) = inner.context.as_mut() {
             let atom = ctx.cursor_atom();
-            if atom != *details_atom {
-                *details_atom = atom;
-                let errors = atom.and_then(|a| errors_by_atom.get(&a)).cloned().unwrap_or_default();
-                let changed = *details_errors.borrow() != errors;
-                *details_errors.borrow_mut() = errors;
+            if atom != inner.details_atom {
+                inner.details_atom = atom;
+                let errors = atom.and_then(|a| inner.errors_by_atom.get(&a)).cloned().unwrap_or_default();
+                let changed = *inner.details_errors.borrow() != errors;
+                *inner.details_errors.borrow_mut() = errors;
                 if changed && ctx.details.is_some() {
                     ctx.details_close();
                     ctx.details_open();
@@ -161,14 +161,14 @@ fn after_context(state: &Rc<RefCell<State>>) {
 fn code_after_edit(state: &Rc<RefCell<State>>) -> Option<PanelResult> {
     let out = {
         let mut s = state.borrow_mut();
-        let State { context, edit, choices, .. } = &mut *s;
-        let ctx = context.as_mut()?;
+        let inner = &mut *s;
+        let ctx = inner.context.as_mut()?;
         let batches = ctx.edit_take();
-        if let Some(edit) = edit.as_mut() {
+        if let Some(edit) = inner.edit.as_mut() {
             edit.queue.extend(batches.into_iter().map(Request::Edit));
         }
         ctx.gap_choices_sync();
-        match (ctx.gap_choices.as_ref().filter(|c| !c.choices.is_empty()), choices.as_mut()) {
+        match (ctx.gap_choices.as_ref().filter(|c| !c.choices.is_empty()), inner.choices.as_mut()) {
             (Some(gap_choices), Some((panel, shown))) => {
                 panel.choices_set(gap_choices);
                 if *shown {
@@ -187,14 +187,6 @@ fn code_after_edit(state: &Rc<RefCell<State>>) -> Option<PanelResult> {
     };
     code_pump(state);
     return out;
-}
-
-fn code_in_details(e: &MouseEvent) -> bool {
-    return e
-        .target()
-        .and_then(|t| t.dyn_into::<Element>().ok())
-        .and_then(|t| t.closest(".merman_display_details").ok().flatten())
-        .is_some();
 }
 
 fn code_host(state: &Rc<RefCell<State>>, result: PanelResult) {
@@ -231,6 +223,38 @@ fn code_pump(state: &Rc<RefCell<State>>) {
     };
     let weak = Rc::downgrade(state);
     wasm_bindgen_futures::spawn_local(async move {
+        fn code_reload_value(state: &Rc<RefCell<State>>, value: &serde_json::Value) -> Result<(), String> {
+            let syntax = state.borrow().syntax.clone();
+            let document =
+                match_document(
+                    &syntax,
+                    value,
+                ).map_err(|e| format!("Source doesn't match syntax:\n{}", e.mismatch_format()))?;
+            {
+                let mut s = state.borrow_mut();
+                let select = s.context.as_ref().and_then(|c| c.cursor_reference()).map(|r| r.reference_format());
+                if let Some(select) = select {
+                    s.select = Some(select);
+                }
+                s.context = None;
+                if let Some(timer) = s.timer.take() {
+                    timer.cancel();
+                }
+                s.shift.ref_clear();
+                s.origin = (0., 0.);
+                s.document = Some(document);
+                s.lay_out();
+            }
+            after_context(state);
+            return Ok(());
+        }
+
+        fn code_pumped(state: &Rc<RefCell<State>>) {
+            state.borrow_mut().edit.as_mut().unwrap().running = false;
+            after_context(state);
+            code_pump(state);
+        }
+
         match request {
             Request::Edit(batch) => {
                 let result = client.client_send(ReqEdit {
@@ -258,6 +282,12 @@ fn code_pump(state: &Rc<RefCell<State>>) {
                 code_pumped(&state);
             },
             Request::Step(redo) => {
+                fn code_queue_front(state: &Rc<RefCell<State>>, request: Request) {
+                    if let Some(edit) = state.borrow_mut().edit.as_mut() {
+                        edit.queue.push_front(request);
+                    }
+                }
+
                 let result = if redo {
                     client.client_send(ReqRedo {
                         client: client.id.to_string(),
@@ -344,6 +374,20 @@ fn code_pump(state: &Rc<RefCell<State>>) {
                     if let Some(source) = r.source {
                         let (revision, unwritten) = (r.revision, r.unwritten && !force);
                         'synced: {
+                            fn code_reload_source(state: &Rc<RefCell<State>>, source: &str) {
+                                let result =
+                                    source_parse(source)
+                                        .map_err(|e| format!("Error parsing source JSON: {}", e))
+                                        .and_then(|value| code_reload_value(state, &value));
+                                if let Err(e) = result {
+                                    let path = state.borrow().path.clone();
+                                    code_host(
+                                        state,
+                                        PanelResult::Replace(Rc::new(ErrorPanel::error_new(path, false, &e))),
+                                    );
+                                }
+                            }
+
                             let rejected = state.borrow().edit.as_ref().unwrap().rejected;
                             if !unwritten && !rejected {
                                 state.borrow_mut().edit.as_mut().unwrap().revision = revision;
@@ -420,12 +464,6 @@ fn code_pump(state: &Rc<RefCell<State>>) {
     });
 }
 
-fn code_pumped(state: &Rc<RefCell<State>>) {
-    state.borrow_mut().edit.as_mut().unwrap().running = false;
-    after_context(state);
-    code_pump(state);
-}
-
 fn code_queue(state: &Rc<RefCell<State>>, request: Request) {
     if let Some(edit) = state.borrow_mut().edit.as_mut() {
         edit.queue.push_back(request);
@@ -433,56 +471,13 @@ fn code_queue(state: &Rc<RefCell<State>>, request: Request) {
     code_pump(state);
 }
 
-fn code_queue_front(state: &Rc<RefCell<State>>, request: Request) {
-    if let Some(edit) = state.borrow_mut().edit.as_mut() {
-        edit.queue.push_front(request);
-    }
-}
-
-fn code_reload_value(state: &Rc<RefCell<State>>, value: &serde_json::Value) -> Result<(), String> {
-    let syntax = state.borrow().syntax.clone();
-    let document =
-        match_document(
-            &syntax,
-            value,
-        ).map_err(|e| format!("Source doesn't match syntax:\n{}", e.mismatch_format()))?;
-    {
-        let mut s = state.borrow_mut();
-        let select = s.context.as_ref().and_then(|c| c.cursor_reference()).map(|r| r.reference_format());
-        if let Some(select) = select {
-            s.select = Some(select);
-        }
-        s.context = None;
-        if let Some(timer) = s.timer.take() {
-            timer.cancel();
-        }
-        s.shift.ref_clear();
-        s.origin = (0., 0.);
-        s.document = Some(document);
-        s.lay_out();
-    }
-    after_context(state);
-    return Ok(());
-}
-
-fn code_reload_source(state: &Rc<RefCell<State>>, source: &str) {
-    let result =
-        source_parse(source)
-            .map_err(|e| format!("Error parsing source JSON: {}", e))
-            .and_then(|value| code_reload_value(state, &value));
-    if let Err(e) = result {
-        let path = state.borrow().path.clone();
-        code_host(state, PanelResult::Replace(Rc::new(ErrorPanel::error_new(path, false, &e))));
-    }
-}
-
-pub struct CodePanel(Rc<RefCell<State>>);
-
 pub struct CodeEdit {
     pub client: Client,
     pub host: PanelHost,
     pub revision: u64,
 }
+
+pub struct CodePanel(Rc<RefCell<State>>);
 
 impl CodePanel {
     pub fn code_new(
@@ -494,6 +489,14 @@ impl CodePanel {
         edit: Option<CodeEdit>,
     ) -> Rc<CodePanel> {
         return Rc::new_cyclic(|this: &Weak<CodePanel>| {
+            fn code_in_details(e: &MouseEvent) -> bool {
+                return e
+                    .target()
+                    .and_then(|t| t.dyn_into::<Element>().ok())
+                    .and_then(|t| t.closest(".merman_display_details").ok().flatten())
+                    .is_some();
+            }
+
             let shift = display_el("merman_origin");
             let measure = el("canvas").classes(&["merman_measure"]);
             let host = el("div").classes(&["merman"]).push(shift.clone()).push(measure.clone());
@@ -737,16 +740,16 @@ impl Panel for CodePanel {
         {
             let mut s = self.0.borrow_mut();
             s.focused = focused;
-            let State { context, select, edit, .. } = &mut *s;
-            if let Some(ctx) = context.as_mut() {
+            let inner = &mut *s;
+            if let Some(ctx) = inner.context.as_mut() {
                 if !focused {
                     ctx.clear_cursor();
                     ctx.details_close();
                 } else {
                     if ctx.cursor.is_none() {
-                        select_initial(ctx, select);
+                        select_initial(ctx, &mut inner.select);
                     }
-                    if edit.is_some() {
+                    if inner.edit.is_some() {
                         ctx.details_open();
                     }
                 }
@@ -757,19 +760,6 @@ impl Panel for CodePanel {
         }
         if let Some(result) = code_after_edit(&self.0) {
             code_host(&self.0, result);
-        }
-        after_context(&self.0);
-        return;
-    }
-
-    fn panel_lang_errors(&self, path: &str, errors: &[CompileError]) {
-        {
-            let mut s = self.0.borrow_mut();
-            if path != s.path {
-                return;
-            }
-            s.errors = errors.to_vec();
-            s.marks_apply();
         }
         after_context(&self.0);
         return;
@@ -859,6 +849,19 @@ impl Panel for CodePanel {
         return choices.unwrap_or(result);
     }
 
+    fn panel_lang_errors(&self, path: &str, errors: &[CompileError]) {
+        {
+            let mut s = self.0.borrow_mut();
+            if path != s.path {
+                return;
+            }
+            s.errors = errors.to_vec();
+            s.marks_apply();
+        }
+        after_context(&self.0);
+        return;
+    }
+
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult {
         if toolbar_action(e).as_deref() == Some("ai") {
             return PanelResult::Unused(Action::AiOpenReference);
@@ -910,17 +913,6 @@ struct EditState {
     rejected: bool,
     revision: u64,
     running: bool,
-}
-struct EnvironmentWeb;
-
-impl Environment for EnvironmentWeb {
-    fn environment_clipboard_set(&mut self, text: &str) {
-        let _ = window().navigator().clipboard().write_text(text);
-    }
-
-    fn environment_now_ms(&mut self) -> f64 {
-        return js_sys::Date::now();
-    }
 }
 
 enum Request {
@@ -987,45 +979,19 @@ impl State {
         return;
     }
 
-    fn marks_apply(&mut self) {
-        let Some(ctx) = self.context.as_mut() else {
-            return;
-        };
-        for mark in self.marks.drain(..) {
-            ctx.mark_destroy(mark);
-        }
-        self.errors_by_atom.clear();
-        for error in &self.errors {
-            let atom = match error.location.expr {
-                Some(expr) => {
-                    let Some(target) = back_locate(&ctx.syntax, &ctx.document, &Reference {
-                        id: Some(expr),
-                        path: vec![],
-                        range: None,
-                    }) else {
-                        continue;
-                    };
-                    match target.located {
-                        Located::Atom(atom) => atom,
-                        Located::Field(located) => located.atom,
-                    }
-                },
-                None => ctx.document.root,
-            };
-            let mut message = error.message.clone();
-            for related in &error.related {
-                message.push_str(
-                    &format!("\n{}: {}", related.description, lang_source_key(&related.location.source)),
-                );
-            }
-            self.errors_by_atom.entry(atom).or_default().push(message);
-            self.marks.push(ctx.mark_new(atom, ctx.stylist.style_mark()));
-        }
-        self.details_atom = None;
-        return;
-    }
-
     fn lay_out(&mut self) {
+        struct EnvironmentWeb;
+
+        impl Environment for EnvironmentWeb {
+            fn environment_clipboard_set(&mut self, text: &str) {
+                let _ = window().navigator().clipboard().write_text(text);
+            }
+
+            fn environment_now_ms(&mut self) -> f64 {
+                return js_sys::Date::now();
+            }
+        }
+
         let (Some(host), Some(panel)) = (self.host_size, self.panel_size) else {
             return;
         };
@@ -1087,6 +1053,44 @@ impl State {
         }
         self.context = Some(ctx);
         self.marks_apply();
+    }
+
+    fn marks_apply(&mut self) {
+        let Some(ctx) = self.context.as_mut() else {
+            return;
+        };
+        for mark in self.marks.drain(..) {
+            ctx.mark_destroy(mark);
+        }
+        self.errors_by_atom.clear();
+        for error in &self.errors {
+            let atom = match error.location.expr {
+                Some(expr) => {
+                    let Some(target) = back_locate(&ctx.syntax, &ctx.document, &Reference {
+                        id: Some(expr),
+                        path: vec![],
+                        range: None,
+                    }) else {
+                        continue;
+                    };
+                    match target.located {
+                        Located::Atom(atom) => atom,
+                        Located::Field(located) => located.atom,
+                    }
+                },
+                None => ctx.document.root,
+            };
+            let mut message = error.message.clone();
+            for related in &error.related {
+                message.push_str(
+                    &format!("\n{}: {}", related.description, lang_source_key(&related.location.source)),
+                );
+            }
+            self.errors_by_atom.entry(atom).or_default().push(message);
+            self.marks.push(ctx.mark_new(atom, ctx.stylist.style_mark()));
+        }
+        self.details_atom = None;
+        return;
     }
 }
 
