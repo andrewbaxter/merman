@@ -305,6 +305,7 @@ struct Find {
     file: ArgPath,
     pattern: ArgText,
     regex: Option<()>,
+    template: Option<ArgText>,
     within: Option<ArgText>,
 }
 
@@ -465,34 +466,107 @@ fn main() {
             ).context_with("An argument isn't valid JSON", ea!(argument = text));
         }
 
-        fn edit_run(file: &Path, out: Option<&Path>, ops: Vec<edit::Op>) -> Result<(), loga::Error> {
-            let mut loaded = load(&mut Syntaxes::default(), file)?;
+        fn edit_prepare(
+            syntaxes: &mut Syntaxes,
+            file: &Path,
+            ops: &[edit::Op],
+        ) -> Result<(Loaded, Vec<Value>), loga::Error> {
+            let mut loaded = load(syntaxes, file)?;
             let mut reports = vec![];
             for (index, op) in ops.iter().enumerate() {
                 reports.push(
                     edit::op_apply(
                         &mut loaded,
                         op,
-                    ).context_with("An edit failed; nothing was written", ea!(op = index))?,
+                    ).context_with("An edit failed; nothing was written", ea!(op = index, file = file.display()))?,
                 );
             }
-            {
-                let dest = out.unwrap_or(&loaded.file);
-                let text = format_document(&root_serialize(&loaded));
-                let bytes = encode_document(&text, loaded.compression)?;
-                let temp = dest.with_extension("merman_tool_tmp");
-                std::fs::write(
-                    &temp,
-                    bytes,
-                ).context_with("Error writing the edited file", ea!(path = temp.display()))?;
-                std::fs::rename(&temp, dest).context_with("Error replacing the file", ea!(path = dest.display()))?;
-            }
+            return Ok((loaded, reports));
+        }
+
+        fn edit_write(loaded: &Loaded, out: Option<&Path>) -> Result<(), loga::Error> {
+            let dest = out.unwrap_or(&loaded.file);
+            let text = format_document(&root_serialize(loaded));
+            let bytes = encode_document(&text, loaded.compression)?;
+            let temp = dest.with_extension("merman_tool_tmp");
+            std::fs::write(&temp, bytes).context_with("Error writing the edited file", ea!(path = temp.display()))?;
+            std::fs::rename(&temp, dest).context_with("Error replacing the file", ea!(path = dest.display()))?;
+            return Ok(());
+        }
+
+        fn edit_run(file: &Path, out: Option<&Path>, ops: Vec<edit::Op>) -> Result<(), loga::Error> {
+            let (loaded, reports) = edit_prepare(&mut Syntaxes::default(), file, &ops)?;
+            edit_write(&loaded, out)?;
             if reports.len() == 1 {
                 out!("{}", serde_json::to_string_pretty(&reports[0]).unwrap());
             } else {
                 lines_print(&reports);
             }
             return Ok(());
+        }
+
+        fn edit_run_pattern(
+            file: &Path,
+            out: Option<&Path>,
+            within: &Option<ArgText>,
+            pattern: &Value,
+            op: edit::Op,
+        ) -> Result<(), loga::Error> {
+            if !file.is_dir() {
+                return edit_run(file, out, vec![op]);
+            }
+            if out.is_some() {
+                return Err(loga::err("`out` names one output file, so it needs a file, not a directory"));
+            }
+            if within.is_some() {
+                return Err(loga::err("`within` refers into one file, so it needs a file, not a directory"));
+            }
+            let mut syntaxes = Syntaxes::default();
+            let mut edited = vec![];
+            for path in files_expand(&[ArgPath(file.to_path_buf())])? {
+                let loaded = load(&mut syntaxes, &path)?;
+                let mut found = vec![];
+                edit::matches_collect(
+                    loaded.id_key.as_deref(),
+                    pattern,
+                    &root_serialize(&loaded),
+                    &mut vec![],
+                    &mut found,
+                );
+                if found.is_empty() {
+                    continue;
+                }
+                let (loaded, reports) = edit_prepare(&mut syntaxes, &path, std::slice::from_ref(&op))?;
+                edited.push((loaded, reports));
+            }
+            if edited.is_empty() {
+                return Err(
+                    loga::err_with(
+                        "The pattern matches nothing in any file",
+                        ea!(pattern = pattern, dir = file.display()),
+                    ),
+                );
+            }
+            let mut lines = vec![];
+            for (loaded, reports) in &edited {
+                edit_write(loaded, None)?;
+                for report in reports {
+                    lines.push(file_line(loaded, report.clone()));
+                }
+            }
+            lines_print(&lines);
+            return Ok(());
+        }
+
+        fn file_line(loaded: &Loaded, line: Value) -> Value {
+            let mut out = serde_json::Map::new();
+            out.insert("file".to_string(), Value::String(loaded.file.display().to_string()));
+            if let Value::Object(o) = line {
+                out.extend(o);
+            } else {
+                out.insert("value".to_string(), line);
+            }
+            return Value::Object(out);
         }
 
         fn api_send<I: ReqTrait>(req: I) -> Result<I::Resp, loga::Error> {
@@ -571,64 +645,85 @@ fn main() {
                 return Ok(());
             },
             Command::Find(find) => {
-                fn find_walk(
-                    loaded: &Loaded,
-                    pattern: &Value,
-                    regex: bool,
-                    depth: usize,
-                    path: &mut Vec<Segment>,
-                    value: &Value,
-                    out: &mut Vec<Value>,
-                ) {
-                    if pattern::pattern_match(loaded.id_key.as_deref(), pattern, value, regex, &mut HashMap::new()) {
-                        let (reference, id) = reference_at(loaded, path, None);
-                        out.push(serde_json::json!({
-                            "reference": reference,
-                            "id": id,
-                            "value": value_truncate(value, depth)
-                        }));
-                    }
-                    match value {
-                        Value::Object(o) => {
-                            for (k, v) in o {
-                                path.push(Segment::Key(k.clone()));
-                                find_walk(loaded, pattern, regex, depth, path, v, out);
-                                path.pop();
-                            }
-                        },
-                        Value::Array(a) => {
-                            for (i, v) in a.iter().enumerate() {
-                                path.push(Segment::Index(i));
-                                find_walk(loaded, pattern, regex, depth, path, v, out);
-                                path.pop();
-                            }
-                        },
-                        _ => { },
-                    }
-                }
-
-                let loaded = load(&mut Syntaxes::default(), &find.file.0)?;
                 let pattern =
                     serde_json::from_str::<Value>(
                         &find.pattern.0,
                     ).context_with("The pattern isn't valid JSON", ea!(pattern = find.pattern.0))?;
                 pattern::pattern_validate(&pattern, find.regex.is_some())?;
-                let mut path = match &find.within {
-                    Some(within) => reference_path(&loaded, &reference_parse(&within.0)?)?.0,
-                    None => vec![],
+                let template = match &find.template {
+                    Some(t) => {
+                        let template = json_arg(&t.0)?;
+                        pattern::template_validate(&template)?;
+                        Some(template)
+                    },
+                    None => None,
                 };
-                let mut root = root_serialize(&loaded);
-                let value = value_walk(&mut root, &path).take();
+                let dir = find.file.0.is_dir();
+                if dir && find.within.is_some() {
+                    return Err(loga::err("`within` refers into one file, so it needs a file, not a directory"));
+                }
+                let depth = find.depth.unwrap_or(4);
+                let mut syntaxes = Syntaxes::default();
                 let mut out = vec![];
-                find_walk(
-                    &loaded,
-                    &pattern,
-                    find.regex.is_some(),
-                    find.depth.unwrap_or(4),
-                    &mut path,
-                    &value,
-                    &mut out,
-                );
+                for file in files_expand(&[find.file.clone()])? {
+                    fn find_walk(
+                        loaded: &Loaded,
+                        pattern: &Value,
+                        regex: bool,
+                        path: &mut Vec<Segment>,
+                        value: &Value,
+                        out: &mut Vec<(Vec<Segment>, HashMap<String, Value>, Value)>,
+                    ) {
+                        let mut bindings = HashMap::new();
+                        if pattern::pattern_match(loaded.id_key.as_deref(), pattern, value, regex, &mut bindings) {
+                            out.push((path.clone(), bindings, value.clone()));
+                        }
+                        match value {
+                            Value::Object(o) => {
+                                for (k, v) in o {
+                                    path.push(Segment::Key(k.clone()));
+                                    find_walk(loaded, pattern, regex, path, v, out);
+                                    path.pop();
+                                }
+                            },
+                            Value::Array(a) => {
+                                for (i, v) in a.iter().enumerate() {
+                                    path.push(Segment::Index(i));
+                                    find_walk(loaded, pattern, regex, path, v, out);
+                                    path.pop();
+                                }
+                            },
+                            _ => { },
+                        }
+                    }
+
+                    let loaded = load(&mut syntaxes, &file)?;
+                    let mut path = match &find.within {
+                        Some(within) => reference_path(&loaded, &reference_parse(&within.0)?)?.0,
+                        None => vec![],
+                    };
+                    let mut root = root_serialize(&loaded);
+                    let value = value_walk(&mut root, &path).take();
+                    let mut found = vec![];
+                    find_walk(&loaded, &pattern, find.regex.is_some(), &mut path, &value, &mut found);
+                    for (path, bindings, value) in found {
+                        let (reference, id) = reference_at(&loaded, &path, None);
+                        let value = match &template {
+                            Some(template) => pattern::template_fill(template, &bindings)?,
+                            None => value_truncate(&value, depth),
+                        };
+                        let line = serde_json::json!({
+                            "reference": reference,
+                            "id": id,
+                            "value": value
+                        });
+                        out.push(if dir {
+                            file_line(&loaded, line)
+                        } else {
+                            line
+                        });
+                    }
+                }
                 out!("{}", serde_json::to_string_pretty(&Value::Array(out)).unwrap());
                 return Ok(());
             },
@@ -664,26 +759,32 @@ fn main() {
                 );
             },
             Command::Replace(replace) => {
-                return edit_run(
+                let pattern = json_arg(&replace.pattern.0)?;
+                return edit_run_pattern(
                     &replace.file.0,
                     replace.out.as_ref().map(|o| o.0.as_path()),
-                    vec![edit::Op::Replace(edit::OpReplace {
-                        pattern: json_arg(&replace.pattern.0)?,
+                    &replace.within,
+                    &pattern,
+                    edit::Op::Replace(edit::OpReplace {
+                        pattern: pattern.clone(),
                         template: json_arg(&replace.template.0)?,
-                        within: replace.within.map(|w| w.0),
+                        within: replace.within.as_ref().map(|w| w.0.clone()),
                         all: replace.all.is_some(),
-                    })],
+                    }),
                 );
             },
             Command::DeleteMatching(delete) => {
-                return edit_run(
+                let pattern = json_arg(&delete.pattern.0)?;
+                return edit_run_pattern(
                     &delete.file.0,
                     delete.out.as_ref().map(|o| o.0.as_path()),
-                    vec![edit::Op::DeleteMatching(edit::OpDeleteMatching {
-                        pattern: json_arg(&delete.pattern.0)?,
-                        within: delete.within.map(|w| w.0),
+                    &delete.within,
+                    &pattern,
+                    edit::Op::DeleteMatching(edit::OpDeleteMatching {
+                        pattern: pattern.clone(),
+                        within: delete.within.as_ref().map(|w| w.0.clone()),
                         all: delete.all.is_some(),
-                    })],
+                    }),
                 );
             },
             Command::Copy(copy) => {
@@ -1523,38 +1624,46 @@ fn main() {
                 return Ok(());
             },
             Command::Defs(d) => {
-                let loaded = load(&mut Syntaxes::default(), &d.file.0)?;
-                let root = loaded.document.root;
+                let dir = d.file.0.is_dir();
+                let mut syntaxes = Syntaxes::default();
                 let mut lines = vec![];
-                let mut stack = vec![root];
-                while let Some(a) = stack.pop() {
-                    let atom = loaded.document.document_atom(a);
-                    let children = atom.fields.values().find_map(|f| match f {
-                        Field::Array(children) => Some(children.clone()),
-                        _ => None,
-                    });
-                    match children {
-                        Some(children) if a == root || atom.unique_id.is_none() => {
-                            stack.extend(children.into_iter().rev());
-                        },
-                        _ => {
-                            let mut line = atom_line(&loaded.syntax, &loaded.document, a);
-                            let mut size = 0;
-                            let mut sizes = vec![a];
-                            while let Some(s) = sizes.pop() {
-                                size += 1;
-                                for f in loaded.document.document_atom(s).fields.values() {
-                                    match f {
-                                        Field::Array(c) => sizes.extend(c.iter().copied()),
-                                        Field::Atom(c) => sizes.push(*c),
-                                        Field::Primitive(_) => { },
+                for file in files_expand(&[d.file.clone()])? {
+                    let loaded = load(&mut syntaxes, &file)?;
+                    let root = loaded.document.root;
+                    let mut stack = vec![root];
+                    while let Some(a) = stack.pop() {
+                        let atom = loaded.document.document_atom(a);
+                        let children = atom.fields.values().find_map(|f| match f {
+                            Field::Array(children) => Some(children.clone()),
+                            _ => None,
+                        });
+                        match children {
+                            Some(children) if a == root || atom.unique_id.is_none() => {
+                                stack.extend(children.into_iter().rev());
+                            },
+                            _ => {
+                                let mut line = atom_line(&loaded.syntax, &loaded.document, a);
+                                let mut size = 0;
+                                let mut sizes = vec![a];
+                                while let Some(s) = sizes.pop() {
+                                    size += 1;
+                                    for f in loaded.document.document_atom(s).fields.values() {
+                                        match f {
+                                            Field::Array(c) => sizes.extend(c.iter().copied()),
+                                            Field::Atom(c) => sizes.push(*c),
+                                            Field::Primitive(_) => { },
+                                        }
                                     }
                                 }
-                            }
-                            line["elements"] = size.into();
-                            line.as_object_mut().unwrap().remove("field");
-                            lines.push(line);
-                        },
+                                line["elements"] = size.into();
+                                line.as_object_mut().unwrap().remove("field");
+                                lines.push(if dir {
+                                    file_line(&loaded, line)
+                                } else {
+                                    line
+                                });
+                            },
+                        }
                     }
                 }
                 lines_print(&lines);

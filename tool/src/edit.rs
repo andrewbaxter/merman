@@ -5,11 +5,11 @@ use {
         alligatorus_types,
         load,
         pattern::{
-            Node,
-            node,
             pattern_match,
             pattern_validate,
             strip_ids,
+            template_fill,
+            template_validate,
         },
         reference_at,
         reference_parse,
@@ -34,6 +34,37 @@ use {
         path::PathBuf,
     },
 };
+
+pub fn matches_collect(
+    id_key: Option<&str>,
+    pattern: &Value,
+    value: &Value,
+    path: &mut Vec<Segment>,
+    out: &mut Vec<(Vec<Segment>, HashMap<String, Value>)>,
+) {
+    let mut bindings = HashMap::new();
+    if pattern_match(id_key, pattern, value, false, &mut bindings) {
+        out.push((path.clone(), bindings));
+        return;
+    }
+    match value {
+        Value::Object(o) => {
+            for (k, v) in o {
+                path.push(Segment::Key(k.clone()));
+                matches_collect(id_key, pattern, v, path, out);
+                path.pop();
+            }
+        },
+        Value::Array(a) => {
+            for (i, v) in a.iter().enumerate() {
+                path.push(Segment::Index(i));
+                matches_collect(id_key, pattern, v, path, out);
+                path.pop();
+            }
+        },
+        _ => { },
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -62,37 +93,6 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
         within: &Option<String>,
         all: bool,
     ) -> Result<Vec<(Vec<Segment>, HashMap<String, Value>)>, loga::Error> {
-        fn matches_collect(
-            id_key: Option<&str>,
-            pattern: &Value,
-            value: &Value,
-            path: &mut Vec<Segment>,
-            out: &mut Vec<(Vec<Segment>, HashMap<String, Value>)>,
-        ) {
-            let mut bindings = HashMap::new();
-            if pattern_match(id_key, pattern, value, false, &mut bindings) {
-                out.push((path.clone(), bindings));
-                return;
-            }
-            match value {
-                Value::Object(o) => {
-                    for (k, v) in o {
-                        path.push(Segment::Key(k.clone()));
-                        matches_collect(id_key, pattern, v, path, out);
-                        path.pop();
-                    }
-                },
-                Value::Array(a) => {
-                    for (i, v) in a.iter().enumerate() {
-                        path.push(Segment::Index(i));
-                        matches_collect(id_key, pattern, v, path, out);
-                        path.pop();
-                    }
-                },
-                _ => { },
-            }
-        }
-
         pattern_validate(pattern, false)?;
         let mut path = match within {
             Some(w) => reference_path(loaded, &reference_parse(w)?)?.0,
@@ -272,56 +272,9 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
             });
         },
         Op::Replace(replace) => {
-            fn template_validate(template: &Value) -> Result<(), loga::Error> {
-                match node(template, "template")? {
-                    Node::Hole(_) | Node::Literal(_) => return Ok(()),
-                    Node::Plain(Value::Object(o)) => {
-                        for v in o.values() {
-                            template_validate(v)?;
-                        }
-                    },
-                    Node::Plain(Value::Array(a)) => {
-                        for v in a {
-                            template_validate(v)?;
-                        }
-                    },
-                    Node::Plain(_) => { },
-                }
-                return Ok(());
-            }
-
             template_validate(&replace.template)?;
             let found = matches_find(loaded, &root, &replace.pattern, &replace.within, replace.all)?;
             for (path, bindings) in found {
-                fn template_fill(
-                    template: &Value,
-                    bindings: &HashMap<String, Value>,
-                ) -> Result<Value, loga::Error> {
-                    match node(template, "template").unwrap() {
-                        Node::Hole(name) => return bindings
-                            .get(name)
-                            .cloned()
-                            .ok_or_else(
-                                || loga::err_with(
-                                    "The template uses a hole the pattern doesn't bind",
-                                    ea!(hole = name),
-                                ),
-                            ),
-                        Node::Literal(literal) => return Ok(literal.clone()),
-                        Node::Plain(Value::Object(o)) => {
-                            let mut out = serde_json::Map::new();
-                            for (k, v) in o {
-                                out.insert(k.clone(), template_fill(v, bindings)?);
-                            }
-                            return Ok(Value::Object(out));
-                        },
-                        Node::Plain(Value::Array(a)) => return Ok(
-                            Value::Array(a.iter().map(|v| template_fill(v, bindings)).collect::<Result<_, _>>()?),
-                        ),
-                        Node::Plain(other) => return Ok(other.clone()),
-                    }
-                }
-
                 *value_walk(&mut root, &path) = template_fill(&replace.template, &bindings)?;
                 regions.push(Region {
                     path: path,

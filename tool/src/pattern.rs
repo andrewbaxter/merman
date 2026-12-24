@@ -125,3 +125,42 @@ pub fn strip_ids(id_key: Option<&str>, value: &Value) -> Value {
         other => return other.clone(),
     }
 }
+
+pub fn template_fill(template: &Value, bindings: &HashMap<String, Value>) -> Result<Value, loga::Error> {
+    match node(template, "template").unwrap() {
+        Node::Hole(name) => return bindings
+            .get(name)
+            .cloned()
+            .ok_or_else(|| loga::err_with("The template uses a hole the pattern doesn't bind", ea!(hole = name))),
+        Node::Literal(literal) => return Ok(literal.clone()),
+        Node::Plain(Value::Object(o)) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in o {
+                out.insert(k.clone(), template_fill(v, bindings)?);
+            }
+            return Ok(Value::Object(out));
+        },
+        Node::Plain(Value::Array(a)) => return Ok(
+            Value::Array(a.iter().map(|v| template_fill(v, bindings)).collect::<Result<_, _>>()?),
+        ),
+        Node::Plain(other) => return Ok(other.clone()),
+    }
+}
+
+pub fn template_validate(template: &Value) -> Result<(), loga::Error> {
+    match node(template, "template")? {
+        Node::Hole(_) | Node::Literal(_) => return Ok(()),
+        Node::Plain(Value::Object(o)) => {
+            for v in o.values() {
+                template_validate(v)?;
+            }
+        },
+        Node::Plain(Value::Array(a)) => {
+            for v in a {
+                template_validate(v)?;
+            }
+        },
+        Node::Plain(_) => { },
+    }
+    return Ok(());
+}
