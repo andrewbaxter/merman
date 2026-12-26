@@ -110,8 +110,44 @@ fn main() {
     let github = v2.table("github");
     github.rowid_field(None);
     github.field("token", field_str().build());
+    let v3 = Version::new();
+    let project = v3.table("project");
+    project.rowid_field(None);
+    let project_name = project.field("name", field_str().build());
+    project.field("folder", field_str().build());
+    project.field("public", field_i64().build());
+    project.field("created_ms", field_i64().build());
+    project.field("hidden", field_i64().build());
+    project.field("remote", field_str().build());
+    project.unique_index("project_name", &[&project_name]);
+    let folder = v3.table("folder");
+    folder.rowid_field(None);
+    let folder_path = folder.field("path", field_str().build());
+    folder.unique_index("folder_path", &[&folder_path]);
+    let session = v3.table("session");
+    session.rowid_field(None);
+    let session_id = session.field("id", field_str().build());
+    session.field("subject", field_str().build());
+    session.field("email", field_str().build());
+    session.field("created_ms", field_i64().build());
+    session.field("expires_ms", field_i64().build());
+    session.unique_index("session_id", &[&session_id]);
+    let api_token = v3.table("api_token");
+    api_token.rowid_field(None);
+    let api_token_token = api_token.field("token", field_str().build());
+    api_token.field("thread", field_str().build());
+    api_token.field("created_ms", field_i64().build());
+    api_token.unique_index("api_token_token", &[&api_token_token]);
+    let github = v3.table("github");
+    github.rowid_field(None);
+    github.field("token", field_str().build());
+    let project_tag = v3.table("project_tag");
+    project_tag.rowid_field(None);
+    let project_tag_project = project_tag.field("project", field_str().build());
+    let project_tag_tag = project_tag.field("tag", field_str().build());
+    project_tag.unique_index("project_tag_unique", &[&project_tag_project, &project_tag_tag]);
     generate(GenerateArgs {
-        versions: vec![(0usize, v0.build()), (1usize, v1.build()), (2usize, v2.build())],
+        versions: vec![(0usize, v0.build()), (1usize, v1.build()), (2usize, v2.build()), (3usize, v3.build())],
         ..Default::default()
     }).unwrap();
 }

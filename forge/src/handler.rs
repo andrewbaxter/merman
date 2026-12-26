@@ -116,7 +116,10 @@ use {
         RespProjectHidden,
         RespProjectList,
         RespProjectPush,
+        RespProjectTagAdd,
+        RespProjectTagRemove,
         RespProjectVisibility,
+        RespTagList,
         RespThreadAddProject,
         RespThreadCheckpoint,
         RespThreadCreate,
@@ -499,7 +502,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         if !store_folder_valid(&req.folder) {
                             return Err(loga::err_with("Not a folder", ea!(folder = req.folder)));
                         }
-                        let (projects, folders) = {
+                        let (projects, folders, project_tags) = {
                             let mut db = forge.store.db.lock().unwrap();
                             let projects = good_query_many!(
                                 dbm,
@@ -511,8 +514,17 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                 "select path from folder";
                                 &mut *db
                             ).map_err(|e| loga::err(e.to_string()))?;
-                            (projects, folders)
+                            let project_tags = good_query_many!(
+                                dbm,
+                                "select project, tag from project_tag order by tag";
+                                &mut *db
+                            ).map_err(|e| loga::err(e.to_string()))?;
+                            (projects, folders, project_tags)
                         };
+                        let mut tags = std::collections::HashMap::<String, Vec<String>>::new();
+                        for row in project_tags {
+                            tags.entry(row.project).or_default().push(row.tag);
+                        }
                         let prefix = if req.folder.is_empty() {
                             String::new()
                         } else {
@@ -552,6 +564,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             out.push(ProjectInfo {
                                 name: project.name.clone(),
                                 public: project.public != 0,
+                                tags: tags.remove(&project.name).unwrap_or_default(),
                                 updated_ms: branches.first().map(|b| b.time_ms).unwrap_or(0),
                             });
                         }
@@ -568,6 +581,11 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             "select remote from project where name = ${string = &req.project}";
                             &mut *forge.store.db.lock().unwrap()
                         ).map_err(|e| loga::err(e.to_string()))?.filter(|r| !r.is_empty());
+                        let tags = good_query_many!(
+                            dbm,
+                            "select tag from project_tag where project = ${string = &req.project} order by tag";
+                            &mut *forge.store.db.lock().unwrap()
+                        ).map_err(|e| loga::err(e.to_string()))?;
                         return Ok(respond(RespBranchList {
                             branches: branches.into_iter().map(|b| BranchInfo {
                                 commit: b.commit,
@@ -579,6 +597,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             } else {
                                 None
                             },
+                            tags: tags,
                         }));
                     },
                     ServerReq::TreeList(respond, req) => {
@@ -773,6 +792,82 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         args.extend(["push", "-q", "origin", &refspec]);
                         git_ok(&forge.git, &forge.store.store_repo(&req.project), &args).await?;
                         return Ok(respond(RespProjectPush {}));
+                    },
+                    ServerReq::ProjectTagAdd(respond, req) => {
+                        operator()?;
+                        handler_visible(forge, who, &req.project)?;
+                        if req.tag.is_empty() || req.tag.len() > 100 || req.tag.trim() != req.tag ||
+                            req.tag.chars().any(char::is_control) {
+                            return Err(loga::err_with("Not a valid tag", ea!(tag = req.tag)));
+                        }
+                        good_query!(
+                            dbm,
+                            "insert into project_tag (project, tag) values (${string = &req.project}, ${string = &req.tag}) on conflict do nothing";
+                            &mut *forge.store.db.lock().unwrap()
+                        ).map_err(|e| loga::err(e.to_string()))?;
+                        for path in [
+                            "forge:/projects".to_string(),
+                            "forge:/tags".to_string(),
+                            format!("forge:/tags/project/{}", req.project),
+                        ] {
+                            _ =
+                                forge
+                                    .events
+                                    .send(
+                                        merman_api::ForgeEvent::Changed(merman_api::ForgeEventChanged { path: path }),
+                                    );
+                        }
+                        return Ok(respond(RespProjectTagAdd {}));
+                    },
+                    ServerReq::ProjectTagRemove(respond, req) => {
+                        operator()?;
+                        good_query!(
+                            dbm,
+                            "delete from project_tag where project = ${string = &req.project} and tag = ${string = &req.tag}";
+                            &mut *forge.store.db.lock().unwrap()
+                        ).map_err(|e| loga::err(e.to_string()))?;
+                        for path in [
+                            "forge:/projects".to_string(),
+                            "forge:/tags".to_string(),
+                            format!("forge:/tags/project/{}", req.project),
+                        ] {
+                            _ =
+                                forge
+                                    .events
+                                    .send(
+                                        merman_api::ForgeEvent::Changed(merman_api::ForgeEventChanged { path: path }),
+                                    );
+                        }
+                        return Ok(respond(RespProjectTagRemove {}));
+                    },
+                    ServerReq::TagList(respond, _) => {
+                        let (projects, project_tags) = {
+                            let mut db = forge.store.db.lock().unwrap();
+                            let projects = good_query_many!(
+                                dbm,
+                                "select name, public, hidden from project";
+                                &mut *db
+                            ).map_err(|e| loga::err(e.to_string()))?;
+                            let project_tags = good_query_many!(
+                                dbm,
+                                "select project, tag from project_tag";
+                                &mut *db
+                            ).map_err(|e| loga::err(e.to_string()))?;
+                            (projects, project_tags)
+                        };
+                        let visible =
+                            projects
+                                .into_iter()
+                                .filter(|p| p.hidden == 0 && (p.public != 0 || *who == Who::Operator))
+                                .map(|p| p.name)
+                                .collect::<std::collections::HashSet<_>>();
+                        let tags =
+                            project_tags
+                                .into_iter()
+                                .filter(|t| visible.contains(&t.project))
+                                .map(|t| t.tag)
+                                .collect::<std::collections::BTreeSet<_>>();
+                        return Ok(respond(RespTagList { tags: tags.into_iter().collect() }));
                     },
                     ServerReq::EditorList(respond, _) => {
                         operator()?;

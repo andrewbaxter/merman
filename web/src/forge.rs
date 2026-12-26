@@ -58,8 +58,11 @@ use {
         ReqProjectHidden,
         ReqProjectList,
         ReqProjectPush,
+        ReqProjectTagAdd,
+        ReqProjectTagRemove,
         ReqProjectVisibility,
         ReqStart,
+        ReqTagList,
         ReqThreadAddProject,
         ReqThreadCheckpoint,
         ReqThreadCreate,
@@ -95,9 +98,16 @@ use {
         set_root,
         set_root_non_dom,
     },
+    serde::{
+        Deserialize,
+        Serialize,
+    },
     std::{
         cell::RefCell,
-        collections::HashMap,
+        collections::{
+            BTreeSet,
+            HashMap,
+        },
         rc::{
             Rc,
             Weak,
@@ -196,6 +206,23 @@ pub fn start_forge() {
             path: String,
             select: Option<String>,
         ) -> Rc<dyn Panel> {
+            #[derive(Serialize, Deserialize, Default)]
+            #[serde(deny_unknown_fields)]
+            struct ForgeTagsOff {
+                tags: BTreeSet<String>,
+                untagged: bool,
+            }
+
+            const FORGE_TAGS_OFF_KEY: &str = "merman_forge_tags_off";
+
+            fn forge_tags_off() -> ForgeTagsOff {
+                let Some(stored) =
+                    window().local_storage().unwrap().unwrap().get_item(FORGE_TAGS_OFF_KEY).unwrap() else {
+                        return ForgeTagsOff::default();
+                    };
+                return serde_json::from_str(&stored).unwrap();
+            }
+
             fn forge_age(ms: i64) -> String {
                 let seconds = ((js_sys::Date::now() as i64 - ms) / 1000).max(0);
                 for (unit, size) in [("d", 86400), ("h", 3600), ("m", 60)] {
@@ -235,7 +262,19 @@ pub fn start_forge() {
                 };
                 let pick = base.starts_with("forge:/pick/");
                 let project_base = format!("{}project", base.strip_suffix("projects").unwrap());
-                let mut rows = vec![];
+                let off = forge_tags_off();
+                let shown = listing.projects.iter().filter(|p| match p.tags.is_empty() {
+                    true => !off.untagged,
+                    false => p.tags.iter().any(|t| !off.tags.contains(t)),
+                }).collect::<Vec<_>>();
+                let mut rows = vec![MenuRow {
+                    icon: Some("\u{e892}"),
+                    target: Some((true, "forge:/tags".to_string())),
+                    text: match listing.projects.len() - shown.len() {
+                        0 => "Tags".to_string(),
+                        filtered => format!("Tags  {} filtered out", filtered),
+                    },
+                }];
                 for name in &listing.folders {
                     rows.push(MenuRow {
                         icon: Some("\u{e2c7}"),
@@ -243,8 +282,8 @@ pub fn start_forge() {
                         text: name.clone(),
                     });
                 }
-                let projects = listing.projects.iter().map(|p| (p.name.clone(), p.public)).collect::<Vec<_>>();
-                for project in &listing.projects {
+                let projects = shown.iter().map(|p| (p.name.clone(), p.public)).collect::<Vec<_>>();
+                for project in &shown {
                     rows.push(MenuRow {
                         icon: Some(if project.public {
                             "\u{e80b}"
@@ -274,7 +313,7 @@ pub fn start_forge() {
                         (Action::LogOut, "\u{e9ba}", "Log out"),
                     ]
                 };
-                let folders = listing.folders.len();
+                let projects_first = 1 + listing.folders.len();
                 return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
                     act: Rc::new({
                         let forge = forge.clone();
@@ -303,6 +342,7 @@ pub fn start_forge() {
                                             &forge,
                                             "New project name",
                                             false,
+                                            vec![],
                                             "forge:/projects".to_string(),
                                             move |name| {
                                                 let folder = folder.clone();
@@ -324,6 +364,7 @@ pub fn start_forge() {
                                             &forge,
                                             "New folder name",
                                             false,
+                                            vec![],
                                             "forge:/projects".to_string(),
                                             move |name| {
                                                 let path = if folder.is_empty() {
@@ -342,7 +383,7 @@ pub fn start_forge() {
                                 Action::VisibilityToggle if forge.logged_in && !pick => {
                                     let Some((name, public)) =
                                         selected
-                                            .and_then(|i| i.checked_sub(folders))
+                                            .and_then(|i| i.checked_sub(projects_first))
                                             .and_then(|i| projects.get(i).cloned()) else {
                                             return PanelResult::Used;
                                         };
@@ -445,12 +486,13 @@ pub fn start_forge() {
                 forge: &Rc<Forge>,
                 title: &str,
                 secret: bool,
+                suggestions: Vec<String>,
                 changed: String,
                 run: impl Fn(String) -> F + 'static,
             ) -> Rc<dyn Panel> {
                 let forge = forge.clone();
                 let run = Rc::new(run);
-                return PromptPanel::prompt_new(title, "", secret, Rc::new(move |panel, text| {
+                return PromptPanel::prompt_new(title, "", secret, suggestions, Rc::new(move |panel, text| {
                     let host = forge.host.borrow().clone();
                     let run = run.clone();
                     let changed = changed.clone();
@@ -627,6 +669,7 @@ pub fn start_forge() {
                                             &forge,
                                             "Checkpoint: a note for the turn (optional)",
                                             false,
+                                            vec![],
                                             path.clone(),
                                             move |note| {
                                                 let id = id.clone();
@@ -650,6 +693,7 @@ pub fn start_forge() {
                                             "Rename the thread",
                                             &title,
                                             false,
+                                            vec![],
                                             Rc::new(move |panel, title| {
                                                 let host = forge2.host.borrow().clone();
                                                 let id = id.clone();
@@ -1091,6 +1135,7 @@ pub fn start_forge() {
                                             &forge,
                                             "GitHub token",
                                             true,
+                                            vec![],
                                             "forge:/configuration/github".to_string(),
                                             |token| async move {
                                                 forge_send(ReqGithubTokenSet { token: Some(token) }).await?;
@@ -1116,6 +1161,7 @@ pub fn start_forge() {
                                             &forge,
                                             "Repository to import (owner/name)",
                                             false,
+                                            vec![],
                                             "forge:/projects".to_string(),
                                             |repo| async move {
                                                 forge_send(ReqGithubImport { repo: repo }).await?;
@@ -1206,6 +1252,191 @@ pub fn start_forge() {
                         watch: vec!["forge:".to_string(), "forge:/configuration/projects".to_string()],
                     });
                 },
+                ["tags"] => {
+                    let listing = match forge_send(ReqTagList {}).await {
+                        Ok(listing) => listing,
+                        Err(e) => return forge_error(path, &e),
+                    };
+
+                    fn forge_tags_rows(tags: &[String], off: &ForgeTagsOff) -> Vec<MenuRow> {
+                        fn forge_tags_check(on: bool) -> Option<&'static str> {
+                            return Some(if on {
+                                "\u{e834}"
+                            } else {
+                                "\u{e835}"
+                            });
+                        }
+
+                        let mut rows = vec![MenuRow {
+                            icon: Some("\u{e877}"),
+                            target: None,
+                            text: "All on".to_string(),
+                        }, MenuRow {
+                            icon: Some("\u{e9d3}"),
+                            target: None,
+                            text: "All off".to_string(),
+                        }, MenuRow {
+                            icon: forge_tags_check(!off.untagged),
+                            target: None,
+                            text: "Untagged".to_string(),
+                        }];
+                        rows.extend(tags.iter().map(|tag| MenuRow {
+                            icon: forge_tags_check(!off.tags.contains(tag)),
+                            target: None,
+                            text: tag.clone(),
+                        }));
+                        return rows;
+                    }
+
+                    let tags = listing.tags;
+                    let rows = forge_tags_rows(&tags, &forge_tags_off());
+                    let menu_slot = Rc::new(RefCell::new(Weak::<MenuPanel>::new()));
+                    let menu = MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
+                        act: Rc::new({
+                            let forge = forge.clone();
+                            let menu_slot = menu_slot.clone();
+                            move |_, action, selected| {
+                                if action != Action::Enter && action != Action::Choose {
+                                    return PanelResult::Unused(action);
+                                }
+                                let Some(index) = selected else {
+                                    return PanelResult::Unused(action);
+                                };
+                                let mut off = forge_tags_off();
+                                match index {
+                                    0 => off = ForgeTagsOff::default(),
+                                    1 => off = ForgeTagsOff {
+                                        tags: tags.iter().cloned().collect(),
+                                        untagged: true,
+                                    },
+                                    2 => off.untagged = !off.untagged,
+                                    index => {
+                                        let tag = &tags[index - 3];
+                                        if !off.tags.remove(tag) {
+                                            off.tags.insert(tag.clone());
+                                        }
+                                    },
+                                }
+                                window()
+                                    .local_storage()
+                                    .unwrap()
+                                    .unwrap()
+                                    .set_item(FORGE_TAGS_OFF_KEY, &serde_json::to_string(&off).unwrap())
+                                    .unwrap();
+                                menu_slot.borrow().upgrade().unwrap().menu_rows_set(forge_tags_rows(&tags, &off));
+                                let host = forge.host.borrow().upgrade();
+                                if let Some(host) = host {
+                                    host_changed(&host, "forge:/projects".to_string());
+                                }
+                                return PanelResult::Used;
+                            }
+                        }),
+                        detail: vec![
+                            "The project list shows projects with a tag that's on. This browser remembers the choice.".to_string(),
+                        ],
+                        empty: "",
+                        path: path,
+                        rows: rows,
+                        select: select,
+                        toolbar: vec![],
+                        watch: vec!["forge:".to_string(), "forge:/tags".to_string()],
+                    });
+                    *menu_slot.borrow_mut() = Rc::downgrade(&menu);
+                    return menu;
+                },
+                ["tags", "project", project] => {
+                    let project = project.to_string();
+                    let listing = match forge_send(ReqBranchList { project: project.clone() }).await {
+                        Ok(listing) => listing,
+                        Err(e) => return forge_error(path, &e),
+                    };
+                    let tags = listing.tags;
+                    let suggestions = if forge.logged_in {
+                        match forge_send(ReqTagList {}).await {
+                            Ok(all) => all.tags.into_iter().filter(|t| !tags.contains(t)).collect::<Vec<_>>(),
+                            Err(e) => return forge_error(path, &e),
+                        }
+                    } else {
+                        vec![]
+                    };
+                    let rows = tags.iter().map(|tag| MenuRow {
+                        icon: Some("\u{e892}"),
+                        target: None,
+                        text: tag.clone(),
+                    }).collect();
+                    let toolbar = if forge.logged_in {
+                        vec![
+                            (Action::ProjectTagAdd, "\u{e609}", "Add a tag to the project"),
+                            (Action::ProjectTagRemove, "\u{e872}", "Remove the selected tag from the project"),
+                        ]
+                    } else {
+                        vec![]
+                    };
+                    let changed = format!("forge:/tags/project/{}", project);
+                    return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
+                        act: Rc::new({
+                            let forge = forge.clone();
+                            let changed = changed.clone();
+                            move |panel, action, selected| {
+                                match action {
+                                    Action::ProjectTagAdd if forge.logged_in => {
+                                        let project = project.clone();
+                                        return PanelResult::Open(
+                                            forge_prompt(
+                                                &forge,
+                                                "Tag to add",
+                                                false,
+                                                suggestions.clone(),
+                                                changed.clone(),
+                                                move |tag| {
+                                                    let project = project.clone();
+                                                    return async move {
+                                                        forge_send(ReqProjectTagAdd {
+                                                            project: project,
+                                                            tag: tag.trim().to_string(),
+                                                        }).await?;
+                                                        return Ok(());
+                                                    };
+                                                },
+                                            ),
+                                        );
+                                    },
+                                    Action::ProjectTagRemove if forge.logged_in => {
+                                        let Some(tag) = selected.and_then(|i| tags.get(i)).cloned() else {
+                                            return PanelResult::Open(
+                                                forge_error(String::new(), "Select a tag to remove"),
+                                            );
+                                        };
+                                        let host = forge.host.borrow().clone();
+                                        let project = project.clone();
+                                        wasm_bindgen_futures::spawn_local(async move {
+                                            let result = forge_send(ReqProjectTagRemove {
+                                                project: project,
+                                                tag: tag,
+                                            }).await;
+                                            if let Err(e) = result {
+                                                forge_post(
+                                                    &host,
+                                                    &panel,
+                                                    PanelResult::Open(forge_error(String::new(), &e)),
+                                                );
+                                            }
+                                        });
+                                        return PanelResult::Used;
+                                    },
+                                    action => return PanelResult::Unused(action),
+                                }
+                            }
+                        }),
+                        detail: vec![],
+                        empty: "No tags",
+                        path: path,
+                        rows: rows,
+                        select: select,
+                        toolbar: toolbar,
+                        watch: vec!["forge:".to_string(), changed],
+                    });
+                },
                 ["project", project] | ["pick", _, "project", project] => return {
                     let forge: &Rc<Forge> = &forge;
                     let path: String = path.clone();
@@ -1222,7 +1453,18 @@ pub fn start_forge() {
                                 .and_then(|rest| rest.split('/').next())
                                 .map(|t| t.to_string());
                         let branches = listing.branches.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
-                        let mut rows = listing.branches.iter().map(|branch| MenuRow {
+                        let mut rows = vec![];
+                        if pick.is_none() {
+                            rows.push(MenuRow {
+                                icon: Some("\u{e892}"),
+                                target: Some((true, format!("forge:/tags/project/{}", project))),
+                                text: match listing.tags.is_empty() {
+                                    true => "Tags".to_string(),
+                                    false => format!("Tags  {}", listing.tags.join(", ")),
+                                },
+                            });
+                        }
+                        rows.extend(listing.branches.iter().map(|branch| MenuRow {
                             icon: Some("\u{e0b6}"),
                             target: match pick {
                                 Some(_) => None,
@@ -1231,7 +1473,7 @@ pub fn start_forge() {
                                 ),
                             },
                             text: format!("{}  {}", branch.name, forge_age(branch.time_ms)),
-                        }).collect::<Vec<_>>();
+                        }));
                         let mut merged = 0;
                         let mut watch = vec!["forge:".to_string(), "forge:/projects".to_string()];
                         if forge.logged_in && pick.is_none() {
@@ -1309,14 +1551,17 @@ pub fn start_forge() {
                                             return PanelResult::Used;
                                         },
                                         (None, Action::ThreadNew) => {
-                                            let Some(branch) = selected.and_then(|i| branches.get(i)) else {
-                                                return PanelResult::Open(
-                                                    forge_error(
-                                                        String::new(),
-                                                        "Select a branch to start the thread from",
-                                                    ),
-                                                );
-                                            };
+                                            let Some(branch) =
+                                                selected
+                                                    .and_then(|i| i.checked_sub(1))
+                                                    .and_then(|i| branches.get(i)) else {
+                                                    return PanelResult::Open(
+                                                        forge_error(
+                                                            String::new(),
+                                                            "Select a branch to start the thread from",
+                                                        ),
+                                                    );
+                                                };
                                             return forge_thread_create(&forge, panel, ThreadBase::Main(ThreadBaseMain {
                                                 branch: branch.clone(),
                                                 project: project.clone(),
@@ -1327,7 +1572,10 @@ pub fn start_forge() {
                                                 return PanelResult::Unused(action);
                                             };
                                             let Some(branch) =
-                                                selected.and_then(|i| branches.get(i)).cloned() else {
+                                                selected
+                                                    .and_then(|i| i.checked_sub(1))
+                                                    .and_then(|i| branches.get(i))
+                                                    .cloned() else {
                                                     return PanelResult::Open(
                                                         forge_error(String::new(), "Select a branch to push"),
                                                     );

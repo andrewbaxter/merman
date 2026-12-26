@@ -149,3 +149,4 @@ body {
 .merman_panel_prompt { padding: var(--merman-spacing-panel); }
 .merman_prompt_title { margin-bottom: var(--merman-spacing-panel); }
 .merman_prompt_input { width: 100%; box-sizing: border-box; font: inherit; color: var(--merman-text-color); background: var(--merman-details-background); border: 1px solid var(--merman-cursor-color); padding: var(--merman-spacing-row_transverse) var(--merman-spacing-row_converse); }
+.merman_prompt_suggestions { margin-top: var(--merman-spacing-panel); }

@@ -34,41 +34,23 @@ use {
     },
 };
 
-pub struct MenuRow {
-    pub icon: Option<&'static str>,
-    pub target: Option<(bool, String)>,
-    pub text: String,
-}
-
 pub type MenuAct = Rc<dyn Fn(Rc<dyn Panel>, Action, Option<usize>) -> PanelResult>;
-
-pub struct MenuSpec {
-    pub act: MenuAct,
-    pub detail: Vec<String>,
-    pub empty: &'static str,
-    pub path: String,
-    pub rows: Vec<MenuRow>,
-    pub select: Option<String>,
-    pub toolbar: Vec<(Action, &'static str, &'static str)>,
-    pub watch: Vec<String>,
-}
 
 pub struct MenuPanel {
     state: RefCell<State>,
     this: Weak<MenuPanel>,
 }
 
-struct State {
-    act: MenuAct,
-    detail: Vec<String>,
-    list: List,
-    path: String,
-    targets: Vec<Option<(bool, String)>>,
-    toolbar: Vec<(Action, &'static str, &'static str)>,
-    watch: Vec<String>,
-}
-
 impl MenuPanel {
+    fn menu_act(&self, action: Action) -> PanelResult {
+        let (act, selected) = {
+            let s = self.state.borrow();
+            (s.act.clone(), s.list.selected)
+        };
+        let this: Rc<dyn Panel> = self.this.upgrade().unwrap();
+        return act(this, action, selected);
+    }
+
     pub fn menu_new(keys: Keymap, spec: MenuSpec) -> Rc<MenuPanel> {
         let targets = spec.rows.iter().map(|r| r.target.clone()).collect::<Vec<_>>();
         let selected =
@@ -97,13 +79,17 @@ impl MenuPanel {
         });
     }
 
-    fn menu_act(&self, action: Action) -> PanelResult {
-        let (act, selected) = {
-            let s = self.state.borrow();
-            (s.act.clone(), s.list.selected)
-        };
-        let this: Rc<dyn Panel> = self.this.upgrade().unwrap();
-        return act(this, action, selected);
+    pub fn menu_rows_set(&self, rows: Vec<MenuRow>) {
+        let mut s = self.state.borrow_mut();
+        s.targets = rows.iter().map(|r| r.target.clone()).collect();
+        s.list.rows = rows.into_iter().map(|row| ListRow {
+            marks: vec![],
+            icon: Some(row.icon.unwrap_or("")),
+            spans: vec![],
+            text: row.text,
+        }).collect();
+        s.list.list_draw();
+        return;
     }
 }
 
@@ -214,4 +200,31 @@ impl Panel for MenuPanel {
     fn panel_size(&self) -> f64 {
         return 10.;
     }
+}
+
+pub struct MenuRow {
+    pub icon: Option<&'static str>,
+    pub target: Option<(bool, String)>,
+    pub text: String,
+}
+
+pub struct MenuSpec {
+    pub act: MenuAct,
+    pub detail: Vec<String>,
+    pub empty: &'static str,
+    pub path: String,
+    pub rows: Vec<MenuRow>,
+    pub select: Option<String>,
+    pub toolbar: Vec<(Action, &'static str, &'static str)>,
+    pub watch: Vec<String>,
+}
+
+struct State {
+    act: MenuAct,
+    detail: Vec<String>,
+    list: List,
+    path: String,
+    targets: Vec<Option<(bool, String)>>,
+    toolbar: Vec<(Action, &'static str, &'static str)>,
+    watch: Vec<String>,
 }

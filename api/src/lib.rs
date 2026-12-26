@@ -62,6 +62,9 @@ glove::reqresp!(pub forge {
     ProjectHidden(ReqProjectHidden) => RespProjectHidden,
     ProjectAll(ReqProjectAll) => RespProjectAll,
     ProjectPush(ReqProjectPush) => RespProjectPush,
+    ProjectTagAdd(ReqProjectTagAdd) => RespProjectTagAdd,
+    ProjectTagRemove(ReqProjectTagRemove) => RespProjectTagRemove,
+    TagList(ReqTagList) => RespTagList,
     EditorList(ReqEditorList) => RespEditorList,
     EditorSet(ReqEditorSet) => RespEditorSet,
     EditorRemove(ReqEditorRemove) => RespEditorRemove,
@@ -292,6 +295,7 @@ pub struct ProjectConfig {
 pub struct ProjectInfo {
     pub name: String,
     pub public: bool,
+    pub tags: Vec<String>,
     pub updated_ms: i64,
 }
 
@@ -590,6 +594,20 @@ pub struct ReqProjectPush {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ReqProjectTagAdd {
+    pub project: String,
+    pub tag: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqProjectTagRemove {
+    pub project: String,
+    pub tag: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReqProjectVisibility {
     pub name: String,
     pub public: bool,
@@ -613,6 +631,10 @@ pub struct ReqSync {
     pub path: String,
     pub revision: u64,
 }
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqTagList {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -734,6 +756,7 @@ pub struct RespBlobRead {
 pub struct RespBranchList {
     pub branches: Vec<BranchInfo>,
     pub remote: Option<String>,
+    pub tags: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -959,6 +982,14 @@ pub struct RespProjectPush {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RespProjectTagAdd {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespProjectTagRemove {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RespProjectVisibility {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -988,6 +1019,12 @@ pub struct RespSync {
     pub revision: u64,
     pub source: Option<String>,
     pub unwritten: bool,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespTagList {
+    pub tags: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]

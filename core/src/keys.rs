@@ -21,7 +21,7 @@ use {
     std::collections::HashMap,
 };
 
-pub const ACTIONS: [(Action, &str); 101] =
+pub const ACTIONS: [(Action, &str); 103] =
     [
         (Action::Undo, "undo"),
         (Action::Redo, "redo"),
@@ -124,6 +124,8 @@ pub const ACTIONS: [(Action, &str); 101] =
         (Action::GithubImport, "github_import"),
         (Action::ProjectHiddenToggle, "project_hidden_toggle"),
         (Action::ProjectPush, "project_push"),
+        (Action::ProjectTagAdd, "project_tag_add"),
+        (Action::ProjectTagRemove, "project_tag_remove"),
     ];
 const NAMED_KEYS: [(&str, KeyName); 164] =
     [
@@ -358,6 +360,8 @@ pub enum Action {
     ProjectHiddenToggle,
     ProjectNew,
     ProjectPush,
+    ProjectTagAdd,
+    ProjectTagRemove,
     Redo,
     ReleaseAll,
     ReleaseNext,
@@ -592,6 +596,8 @@ impl Keymap {
                     (Action::GithubImport, &[&[alt(KeyName::Char('g'))]]),
                     (Action::ProjectHiddenToggle, &[&[alt(KeyName::Char('v'))]]),
                     (Action::ProjectPush, &[&[alt(KeyName::Char('u'))]]),
+                    (Action::ProjectTagAdd, &[&[alt(KeyName::Char('a'))]]),
+                    (Action::ProjectTagRemove, &[&[alt(KeyName::Char('z'))]]),
                     (Action::HistoryBack, &[&[alt(KeyName::Surface)]]),
                     (Action::HistoryForward, &[&[alt(KeyName::Dive)]]),
                     (Action::Undo, &[&[ctrl(KeyName::Char('z'))]]),
