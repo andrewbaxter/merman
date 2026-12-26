@@ -29,11 +29,13 @@ impl ConflictPanel {
     pub fn conflict_new(keys: Keymap, resolve: Box<dyn Fn(bool)>) -> ConflictPanel {
         return ConflictPanel {
             list: RefCell::new(List::list_new(keys, "merman_panel_conflict", "", vec![ListRow {
+                faded: false,
                 marks: vec![],
                 spans: vec![],
                 icon: Some("\u{e161}"),
                 text: "Keep my changes (overwrite the file)".to_string(),
             }, ListRow {
+                faded: false,
                 marks: vec![],
                 spans: vec![],
                 icon: Some("\u{e5d5}"),
@@ -64,8 +66,6 @@ impl Panel for ConflictPanel {
 
     fn panel_editable(&self, _editable: bool) { }
 
-    fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
-
     fn panel_focusable(&self) -> bool {
         return true;
     }
@@ -88,6 +88,8 @@ impl Panel for ConflictPanel {
             result => return result,
         }
     }
+
+    fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
 
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult {
         return self.list.borrow_mut().list_mouse(e);

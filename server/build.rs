@@ -77,8 +77,21 @@ fn main() {
     let editor_path = editor.field("path", field_str().build());
     editor.field("disabled", field_i64().migrate_fill(SerialExpr::LitI64(0)).build());
     editor.unique_index("editor_path", &[&editor_path]);
+    let v4 = Version::new();
+    history(&v4);
+    docs(&v4);
+    let plugin_enabled = v4.table("plugin_enabled");
+    plugin_enabled.rowid_field(None);
+    let plugin_enabled_id = plugin_enabled.field("id", field_str().build());
+    plugin_enabled.unique_index("plugin_enabled_id", &[&plugin_enabled_id]);
     generate(GenerateArgs {
-        versions: vec![(0usize, v0.build()), (1usize, v1.build()), (2usize, v2.build()), (3usize, v3.build())],
+        versions: vec![
+            (0usize, v0.build()),
+            (1usize, v1.build()),
+            (2usize, v2.build()),
+            (3usize, v3.build()),
+            (4usize, v4.build()),
+        ],
         ..Default::default()
     }).unwrap();
 }

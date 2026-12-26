@@ -31,6 +31,7 @@ use {
 pub enum Announce {
     Compiled(Compiled),
     Dirty(AnnounceDirtyData),
+    Project(Project),
     Removed(AnnounceRemovedData),
     Settled(AnnounceSettledData),
 }
@@ -129,6 +130,14 @@ pub struct Log {
 }
 
 //# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    pub roots: Vec<String>,
+    pub modules: Vec<String>,
+}
+
+//# genemichaels-norm-skip
 #[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Related {
@@ -145,7 +154,6 @@ pub enum Request {
     FileState(RequestFileStateData),
     Flush,
     Pause(RequestPauseData),
-    Roots(RequestRootsData),
     SourceRead(RequestSourceReadData),
     Tool(RequestToolData),
     Tools,
@@ -196,13 +204,6 @@ pub struct RequestPauseData {
 //# genemichaels-norm-skip
 #[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
 #[serde(deny_unknown_fields)]
-pub struct RequestRootsData {
-    pub roots: Vec<String>,
-}
-
-//# genemichaels-norm-skip
-#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
-#[serde(deny_unknown_fields)]
 pub struct RequestSourceReadData {
     pub source: Source,
 }
@@ -234,7 +235,6 @@ pub enum Response {
     FileState(FileState),
     Flush(ResponseFlushData),
     Pause,
-    Roots,
     SourceRead(ResponseSourceReadData),
     Tool(ResponseToolData),
     Tools(ResponseToolsData),

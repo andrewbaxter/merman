@@ -37,6 +37,30 @@ use {
     },
 };
 
+fn sessions_resume(s: &State) -> PanelResult {
+    let Some(selected) = s.list.selected else {
+        return PanelResult::Unused(Action::Enter);
+    };
+    let id = s.ids[selected].clone();
+    let ai = s.ai.clone();
+    let client = s.client.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let result = client.client_send(ReqAiResume { id: id }).await;
+        let Some(ai) = ai.upgrade() else {
+            return;
+        };
+        match result {
+            Ok(_) => ai.ai_load(),
+            Err(e) => ai.ai_message(AiMessage {
+                role: AiRole::System,
+                text: e,
+                time: js_sys::Date::now() as u64,
+            }),
+        }
+    });
+    return PanelResult::Unused(Action::Exit);
+}
+
 pub struct SessionsPanel(Rc<RefCell<State>>);
 
 impl SessionsPanel {
@@ -82,6 +106,7 @@ impl SessionsPanel {
                             .as_string()
                             .unwrap_or_default();
                     return ListRow {
+                        faded: false,
                         marks: vec![],
                         spans: vec![],
                         icon: None,
@@ -119,8 +144,6 @@ impl Panel for SessionsPanel {
 
     fn panel_editable(&self, _editable: bool) { }
 
-    fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
-
     fn panel_focusable(&self) -> bool {
         return true;
     }
@@ -139,6 +162,8 @@ impl Panel for SessionsPanel {
             result => return result,
         }
     }
+
+    fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
 
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult {
         let result = self.0.borrow_mut().list.list_mouse(e);
@@ -169,30 +194,6 @@ impl Panel for SessionsPanel {
     fn panel_size(&self) -> f64 {
         return 15.;
     }
-}
-
-fn sessions_resume(s: &State) -> PanelResult {
-    let Some(selected) = s.list.selected else {
-        return PanelResult::Unused(Action::Enter);
-    };
-    let id = s.ids[selected].clone();
-    let ai = s.ai.clone();
-    let client = s.client.clone();
-    wasm_bindgen_futures::spawn_local(async move {
-        let result = client.client_send(ReqAiResume { id: id }).await;
-        let Some(ai) = ai.upgrade() else {
-            return;
-        };
-        match result {
-            Ok(_) => ai.ai_load(),
-            Err(e) => ai.ai_message(AiMessage {
-                role: AiRole::System,
-                text: e,
-                time: js_sys::Date::now() as u64,
-            }),
-        }
-    });
-    return PanelResult::Unused(Action::Exit);
 }
 
 struct State {

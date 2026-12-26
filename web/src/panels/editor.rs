@@ -11,6 +11,9 @@ use {
     },
     merman_api::{
         EXPORT_PATH,
+        ExportOpen,
+        ExportOpenLocal,
+        ExportOpenPlugin,
         ReqDocEdit,
         ReqDocOpen,
         ReqDocStep,
@@ -239,11 +242,29 @@ fn editor_refresh(state: &Rc<State>) {
         return;
     }
 
-    let Some(program) = state.lang.lang_export(&state.program) else {
-        if state.loaded.get().is_none() {
-            editor_status(state, "Waiting for the editor's build");
-        }
-        return;
+    let (program_version, export) = match &state.program {
+        EditorProgram::Module(path) => {
+            let Some(program) = state.lang.lang_export(path) else {
+                if state.loaded.get().is_none() {
+                    editor_status(state, "Waiting for the editor's build");
+                }
+                return;
+            };
+            (program.ended_ms, ExportOpen::Local(ExportOpenLocal {
+                import_state: program.import_state,
+                server: program.server,
+                source: program.source,
+            }))
+        },
+        EditorProgram::Plugin(id) => {
+            let Some(editor) = state.lang.lang_editor(id) else {
+                if state.loaded.get().is_none() {
+                    editor_status(state, "The editor plugin isn't registered or isn't enabled");
+                }
+                return;
+            };
+            (editor.version, ExportOpen::Plugin(ExportOpenPlugin { id: id.clone() }))
+        },
     };
     let target_ended_ms = match state.target {
         EditorTarget::Export => match state.lang.lang_export(&state.path) {
@@ -257,18 +278,14 @@ fn editor_refresh(state: &Rc<State>) {
         },
         EditorTarget::File | EditorTarget::Module => 0,
     };
-    let loaded = (program.ended_ms, target_ended_ms);
+    let loaded = (program_version, target_ended_ms);
     if state.loaded.get() == Some(loaded) {
         return;
     }
     state.loaded.set(Some(loaded));
     editor_stop(state);
     editor_status(state, "Loading");
-    let open = ReqLangExportOpen {
-        server: program.server,
-        import_state: program.import_state,
-        source: program.source,
-    };
+    let open = ReqLangExportOpen { export: export };
     let imports = js_sys::Object::new();
     let mut closures: Vec<Box<dyn Any>> = vec![];
     let define = |name: &str, function: &JsValue| {
@@ -387,7 +404,7 @@ fn editor_refresh(state: &Rc<State>) {
                     return;
                 };
             let request = ReqDocOpen {
-                editor: format!("{}#{}", state.program, key),
+                editor: format!("{}#{}", state.program.editor_program_key(), key),
                 path: path,
             };
             wasm_bindgen_futures::spawn_local({
@@ -609,7 +626,7 @@ impl EditorPanel {
         keys: Keymap,
         lang: Rc<Lang>,
         path: String,
-        program: String,
+        program: EditorProgram,
         target: EditorTarget,
     ) -> EditorPanel {
         let root = el("div").classes(&["merman_editor_root"]);
@@ -632,6 +649,13 @@ impl EditorPanel {
         });
         editor_refresh(&state);
         return EditorPanel(state);
+    }
+
+    pub fn editor_plugins_changed(&self) {
+        if let EditorProgram::Plugin(_) = &self.0.program {
+            editor_refresh(&self.0);
+        }
+        return;
     }
 }
 
@@ -768,7 +792,11 @@ impl Panel for EditorPanel {
 
     fn panel_lang_errors(&self, path: &str, _errors: &[CompileError]) {
         let state = &self.0;
-        if path == state.program || (state.target == EditorTarget::Export && path == state.path) {
+        let program = match &state.program {
+            EditorProgram::Module(program) => program == path,
+            EditorProgram::Plugin(_) => false,
+        };
+        if program || (state.target == EditorTarget::Export && path == state.path) {
             editor_refresh(state);
         }
         return;
@@ -801,6 +829,21 @@ impl Panel for EditorPanel {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub enum EditorProgram {
+    Module(String),
+    Plugin(String),
+}
+
+impl EditorProgram {
+    pub fn editor_program_key(&self) -> &str {
+        match self {
+            EditorProgram::Module(path) => return path,
+            EditorProgram::Plugin(id) => return id,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum EditorTarget {
     Export,
@@ -823,7 +866,7 @@ struct State {
     loaded: Cell<Option<(i64, i64)>>,
     path: String,
     pending: RefCell<Vec<KeyStroke>>,
-    program: String,
+    program: EditorProgram,
     root: El,
     status: El,
     target: EditorTarget,

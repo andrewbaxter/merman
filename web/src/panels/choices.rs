@@ -11,8 +11,8 @@ use {
     merman_core::{
         gap::GapChoices,
         keys::Keymap,
+        syntax::Syntax,
     },
-    merman_core::syntax::Syntax,
     rooting::El,
     std::{
         cell::RefCell,
@@ -37,6 +37,7 @@ impl ChoicesPanel {
     pub fn choices_set(&self, choices: &GapChoices) {
         let mut list = self.0.borrow_mut();
         list.rows = choices.choices.iter().map(|c| ListRow {
+            faded: false,
             marks: vec![],
             icon: None,
             spans: c.preview.iter().map(|(text, style)| {
@@ -75,8 +76,6 @@ impl Panel for ChoicesPanel {
 
     fn panel_editable(&self, _editable: bool) { }
 
-    fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
-
     fn panel_focusable(&self) -> bool {
         return false;
     }
@@ -86,6 +85,8 @@ impl Panel for ChoicesPanel {
     fn panel_key(&self, _e: &KeyboardEvent) -> PanelResult {
         return PanelResult::Ignored;
     }
+
+    fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
 
     fn panel_mouse(&self, _e: &MouseEvent) -> PanelResult {
         return PanelResult::Ignored;

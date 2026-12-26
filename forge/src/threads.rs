@@ -45,6 +45,7 @@ use {
         workspace::{
             Workspace,
             WorkspaceArgs,
+            WorkspacePlugins,
             workspace_new,
         },
     },
@@ -530,6 +531,7 @@ pub async fn threads_workspace(forge: &Arc<Forge>, id: &str) -> Result<Arc<Works
         langserver_logs: forge.store.dir.join("logs").join(id),
         locations: forge.locations.clone(),
         log: forge.log.clone(),
+        plugins: WorkspacePlugins::Shared(forge.registry.clone()),
     })?;
     workspaces.insert(id.to_string(), workspace.clone());
     return Ok(workspace);

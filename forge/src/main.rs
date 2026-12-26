@@ -2,6 +2,7 @@ mod auth;
 mod config;
 mod git;
 mod handler;
+mod registry;
 mod store;
 mod threads;
 
@@ -67,8 +68,17 @@ use {
     merman_core::keys::Keymap,
     merman_files::config::config_load_file,
     merman_server::{
+        events::events_new,
         history::history_open,
+        langserver::{
+            langservers_new,
+            langservers_start,
+        },
         locations_open,
+        plugins::{
+            Plugins,
+            plugins_new,
+        },
         workspace::Workspace,
     },
     serde::Deserialize,
@@ -108,6 +118,8 @@ pub struct Forge {
     pub locations: foyer::HybridCache<String, String>,
     pub log: loga::Log,
     pub public_url: String,
+    pub registry: Arc<Plugins>,
+    pub registry_lock: tokio::sync::Mutex<()>,
     pub store: store::Store,
     pub threads: Mutex<HashMap<String, ThreadIndex>>,
     pub threads_lock: tokio::sync::Mutex<()>,
@@ -418,6 +430,19 @@ fn main() {
                 });
             })()
         }?;
+        let registry = rt.block_on(async {
+            let dir = store.store_registry();
+            return plugins_new(
+                dir.clone(),
+                history.clone(),
+                langservers_new(
+                    dir,
+                    events_new(),
+                    store.dir.join("logs").join("registry"),
+                    &editor.language_servers,
+                ),
+            );
+        });
         let forge = Arc::new(Forge {
             ai_turns: Mutex::new(HashMap::new()),
             auth: auth,
@@ -436,6 +461,8 @@ fn main() {
             locations: locations,
             log: log.clone(),
             public_url: spec.public_url.trim_end_matches('/').to_string(),
+            registry: registry,
+            registry_lock: tokio::sync::Mutex::new(()),
             store: store,
             threads: Mutex::new(HashMap::new()),
             threads_lock: tokio::sync::Mutex::new(()),
@@ -479,6 +506,7 @@ fn main() {
             return inlined;
         })?;
         rt.block_on(async {
+            let forge_arc: &Arc<Forge> = &forge;
             let forge: &Forge = &forge;
             let old_builds: Vec<OldBuild> = old_builds;
             let inlined: Result<(), loga::Error> = async {
@@ -550,6 +578,33 @@ fn main() {
                     log.log(loga::INFO, format!("Imported build {} as a thread", build.id));
                 }
                 _ = std::fs::remove_dir(forge.store.dir.join("builds"));
+                registry::registry_sync(forge).await?;
+                langservers_start(&forge.registry.langservers);
+                tokio::spawn({
+                    let mut rx = forge.registry.tx.subscribe();
+                    let forge = Arc::downgrade(forge_arc);
+                    async move {
+                        loop {
+                            match rx.recv().await {
+                                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => { },
+                                Err(broadcast::error::RecvError::Closed) => return,
+                            }
+                            let Some(forge) = forge.upgrade() else {
+                                return;
+                            };
+                            _ =
+                                forge
+                                    .events
+                                    .send(
+                                        ForgeEvent::Changed(
+                                            merman_api::ForgeEventChanged {
+                                                path: "forge:/configuration/plugins".to_string(),
+                                            },
+                                        ),
+                                    );
+                        }
+                    }
+                });
                 return Ok(());
             }.await;
             return inlined;

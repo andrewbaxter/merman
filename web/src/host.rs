@@ -6,6 +6,7 @@ use {
             Lang,
             LangEditor,
             LangEditorOutput,
+            lang_plugin_row,
             lang_source_key,
         },
         panels::{
@@ -19,6 +20,7 @@ use {
             },
             editor::{
                 EditorPanel,
+                EditorProgram,
                 EditorTarget,
             },
             error::ErrorPanel,
@@ -56,9 +58,9 @@ use {
         AiStatus,
         EditorDefaults,
         Event,
+        LangServerProject,
         Lock,
-        Mark,
-        Marks,
+        Plugin,
         ReqLangSourceRead,
         ReqLangTool,
         ReqLangTools,
@@ -66,8 +68,8 @@ use {
         ReqLocationSet,
         ReqLockAcquire,
         ReqLockRelease,
-        ReqMarkSet,
         ReqOpen,
+        ReqPluginSet,
         WS_PATH,
         WsClient,
         WsServer,
@@ -133,7 +135,7 @@ pub struct Host {
     changed: RefCell<Vec<String>>,
     changed_timer: RefCell<Option<Timeout>>,
     child_request: RefCell<Option<Receiver<()>>>,
-    editor_panels: RefCell<Vec<(String, String, Rc<dyn Panel>)>>,
+    editor_panels: RefCell<Vec<(String, EditorProgram, Rc<EditorPanel>)>>,
     element: El,
     focus: Cell<usize>,
     focus_next: Cell<bool>,
@@ -281,26 +283,29 @@ fn host_editors_open(host: &Rc<Host>, index: usize) {
                     host: &Rc<Host>,
                     index: usize,
                     path: String,
-                    program: String,
+                    program: EditorProgram,
                     target: EditorTarget,
                     child: bool,
                 ) {
                     let Some(workspace) = host_workspace(host) else {
                         return;
                     };
-                    host.editor_panels.borrow_mut().retain(|(_, _, panel)| host_index(host, panel).is_some());
+                    host
+                        .editor_panels
+                        .borrow_mut()
+                        .retain(|(_, _, panel)| host_index(host, &(panel.clone() as Rc<dyn Panel>)).is_some());
                     let existing =
                         host
                             .editor_panels
                             .borrow()
                             .iter()
                             .find(|(p, g, _)| *p == path && *g == program)
-                            .and_then(|(_, _, panel)| host_index(host, panel));
+                            .and_then(|(_, _, panel)| host_index(host, &(panel.clone() as Rc<dyn Panel>)));
                     if let Some(existing) = existing {
                         host_focus(host, existing);
                         return;
                     }
-                    let panel: Rc<dyn Panel> =
+                    let editor =
                         Rc::new(
                             EditorPanel::editor_new(
                                 host.keys.clone(),
@@ -310,7 +315,8 @@ fn host_editors_open(host: &Rc<Host>, index: usize) {
                                 target,
                             ),
                         );
-                    host.editor_panels.borrow_mut().push((path, program, panel.clone()));
+                    host.editor_panels.borrow_mut().push((path, program, editor.clone()));
+                    let panel: Rc<dyn Panel> = editor;
                     if child {
                         host_open_child(host, index, panel);
                     } else {
@@ -355,12 +361,22 @@ fn host_editors_open(host: &Rc<Host>, index: usize) {
                 };
                 match &choices[choice] {
                     EditorChoice::Input(editor) => {
-                        host_editor_show(&host, index, path.clone(), editor.root.clone(), EditorTarget::File, false);
+                        host_editor_show(
+                            &host,
+                            index,
+                            path.clone(),
+                            EditorProgram::Plugin(editor.id.clone()),
+                            EditorTarget::File,
+                            false,
+                        );
                     },
                     EditorChoice::Output(editor) => {
                         let (program, target) = match editor {
-                            LangEditorOutput::Unique => (path.clone(), EditorTarget::Module),
-                            LangEditorOutput::Shared(editor) => (editor.root.clone(), EditorTarget::Export),
+                            LangEditorOutput::Unique => (EditorProgram::Module(path.clone()), EditorTarget::Module),
+                            LangEditorOutput::Shared(editor) => (
+                                EditorProgram::Plugin(editor.id.clone()),
+                                EditorTarget::Export,
+                            ),
                         };
                         host_editor_show(&host, index, path.clone(), program, target, true);
                     },
@@ -585,35 +601,6 @@ fn host_locks_reconcile(host: &Rc<Host>) {
     return;
 }
 
-fn host_mark_set(host: &Rc<Host>, index: usize, path: String, mark: Mark) {
-    let Some(workspace) = host_workspace(host) else {
-        return;
-    };
-    let on = match mark {
-        Mark::Root => !workspace.lang.lang_is_root(&path),
-        Mark::Editor => !workspace.lang.lang_is_marked(&path),
-    };
-    wasm_bindgen_futures::spawn_local({
-        let host: Weak<Host> = Rc::downgrade(host);
-        async move {
-            let result = workspace.client.client_send(ReqMarkSet {
-                mark: mark,
-                on: on,
-                path: path.clone(),
-            }).await;
-            let Some(host) = host.upgrade() else {
-                return;
-            };
-            if let Err(e) = result {
-                if index < host.panels.borrow().len() {
-                    host_open_child(&host, index, Rc::new(ErrorPanel::error_new(path, false, &e)));
-                }
-            }
-        }
-    });
-    return;
-}
-
 pub fn host_new(keys: Keymap, theme: SpecTheme, open: HostOpen) -> Rc<Host> {
     let back =
         el("span").classes(&["merman_status_icon", "merman_status_back"]).attr("title", "Back").text("\u{e5c4}");
@@ -760,17 +747,18 @@ pub async fn host_open(
 ) -> Rc<dyn Panel> {
     if select.is_none() {
         if let Some(editor) = workspace.lang.lang_editor_input_default(&path) {
-            let panel: Rc<dyn Panel> =
+            let program = EditorProgram::Plugin(editor.id);
+            let panel =
                 Rc::new(
                     EditorPanel::editor_new(
                         host.keys.clone(),
                         workspace.lang.clone(),
                         path.clone(),
-                        editor.root.clone(),
+                        program.clone(),
                         EditorTarget::File,
                     ),
                 );
-            host.editor_panels.borrow_mut().push((path, editor.root, panel.clone()));
+            host.editor_panels.borrow_mut().push((path, program, panel.clone()));
             return panel;
         }
     }
@@ -818,6 +806,69 @@ pub fn host_panel_host(host: &Rc<Host>) -> PanelHost {
 }
 
 pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
+    fn host_plugins_open(host: &Rc<Host>, index: usize) {
+        let Some(workspace) = host_workspace(host) else {
+            return;
+        };
+        let plugins = workspace.lang.lang_plugins();
+        let rows = plugins.iter().map(lang_plugin_row).collect();
+        let menu = MenuPanel::menu_new(host.keys.clone(), MenuSpec {
+            act: Rc::new({
+                let host: Weak<Host> = Rc::downgrade(host);
+                let plugins: Vec<Plugin> = plugins;
+                move |panel, action, selected| {
+                    let Some(plugin) = selected.and_then(|i| plugins.get(i).cloned()) else {
+                        return PanelResult::Unused(action);
+                    };
+                    match action {
+                        Action::Enter | Action::Choose | Action::PluginToggle => {
+                            let Some(workspace) = host.upgrade().and_then(|host| host_workspace(&host)) else {
+                                return PanelResult::Used;
+                            };
+                            wasm_bindgen_futures::spawn_local({
+                                let host = host.clone();
+                                async move {
+                                    let result = workspace.client.client_send(ReqPluginSet {
+                                        enabled: !plugin.enabled,
+                                        id: plugin.id.clone(),
+                                    }).await;
+                                    let Some(host) = host.upgrade() else {
+                                        return;
+                                    };
+                                    let Some(index) = host_index(&host, &panel) else {
+                                        return;
+                                    };
+                                    match result {
+                                        Ok(_) => {
+                                            host_splice(&host, index, 1, vec![]);
+                                            host_plugins_open(&host, index - 1);
+                                        },
+                                        Err(e) => host_open_child(
+                                            &host,
+                                            index,
+                                            Rc::new(ErrorPanel::error_new(plugin.id, false, &e)),
+                                        ),
+                                    }
+                                }
+                            });
+                            return PanelResult::Used;
+                        },
+                        action => return PanelResult::Unused(action),
+                    }
+                }
+            }),
+            detail: vec!["Plugins: roots whose exports merman can use. New plugins start disabled.".to_string()],
+            empty: "No plugins",
+            path: host.panels.borrow()[index].panel_path(),
+            rows: rows,
+            select: None,
+            toolbar: vec![(Action::PluginToggle, "\u{e8f5}", "Enable or disable the selected plugin")],
+            watch: vec![],
+        });
+        host_open_child(host, index, menu);
+        return;
+    }
+
     let action = match result {
         PanelResult::Ignored => return false,
         PanelResult::Used => return true,
@@ -1215,18 +1266,7 @@ pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
             *host.child_request.borrow_mut() = Some(request);
         },
         Action::EditorOpen => host_editors_open(host, index),
-        Action::RootToggle | Action::EditorToggle => {
-            let panel = host.panels.borrow()[index].clone();
-            let path = match panel.panel_selection() {
-                Some((false, selected)) => selected,
-                Some((true, _)) | None => panel.panel_path(),
-            };
-            host_mark_set(host, index, path, if action == Action::RootToggle {
-                Mark::Root
-            } else {
-                Mark::Editor
-            });
-        },
+        Action::PluginsOpen => host_plugins_open(host, index),
         Action::AiOpenReference => {
             let reference = host.panels.borrow()[index].panel_reference();
             let Some(workspace) = host_workspace(host) else {
@@ -1521,48 +1561,25 @@ fn host_status_refresh(host: &Rc<Host>) {
             );
     }
     if host_workspace_contains(&workspace, &path) && Lang::lang_path_relevant(&path) {
-        let root = workspace.lang.lang_is_root(&path);
-        let button = el("span").classes(&["merman_status_icon"]).attr("title", if root {
-            "A root: the language server builds this file (click to unmark)"
-        } else {
-            "Mark as a root the language server builds"
-        }).text(if root {
-            "\u{e838}"
-        } else {
-            "\u{e83a}"
-        });
-        button.ref_on("click", {
-            let host: Weak<Host> = Rc::downgrade(host);
-            let path = path.clone();
-            move |_| {
-                let Some(host) = host.upgrade() else {
-                    return;
-                };
-                host_mark_set(&host, host.focus.get(), path.clone(), Mark::Root);
-            }
-        });
-        host.status_panel.ref_push(button);
-        let marked = workspace.lang.lang_is_marked(&path);
-        let button = el("span").classes(&["merman_status_icon"]).attr("title", if marked {
-            "An editor: built and offered for the files and exports its export declares (click to unmark)"
-        } else {
-            "Mark as an editor (built, and offered for what its export declares)"
-        }).text(if marked {
-            "\u{e3c9}"
-        } else {
-            "\u{e3c8}"
-        });
-        button.ref_on("click", {
-            let host: Weak<Host> = Rc::downgrade(host);
-            let path = path.clone();
-            move |_| {
-                let Some(host) = host.upgrade() else {
-                    return;
-                };
-                host_mark_set(&host, host.focus.get(), path.clone(), Mark::Editor);
-            }
-        });
-        host.status_panel.ref_push(button);
+        if workspace.lang.lang_is_root(&path) {
+            host
+                .status_panel
+                .ref_push(
+                    el("span")
+                        .classes(&["merman_status_icon"])
+                        .attr("title", "A root: the language server builds this file")
+                        .text("\u{e838}"),
+                );
+        } else if !workspace.lang.lang_reachable(&path) {
+            host
+                .status_panel
+                .ref_push(
+                    el("span")
+                        .classes(&["merman_status_icon"])
+                        .attr("title", "Not built: no root imports this file")
+                        .text("\u{e83a}"),
+                );
+        }
     }
     let Some(file) = workspace.lang.lang_file(&path) else {
         return;
@@ -1703,13 +1720,14 @@ pub fn host_workspace_new(
     client: Client,
     dir: String,
     locks: Vec<Lock>,
-    marks: Marks,
+    lang_projects: Vec<LangServerProject>,
+    plugins: Vec<Plugin>,
     editor_defaults: EditorDefaults,
     single_session: bool,
 ) -> Rc<HostWorkspace> {
     return Rc::new(HostWorkspace {
         ai: Ai::ai_new(keys, client.clone(), single_session),
-        lang: Lang::lang_new(client.clone(), marks, editor_defaults),
+        lang: Lang::lang_new(client.clone(), lang_projects, plugins, editor_defaults),
         held: RefCell::new(HashSet::new()),
         locks: RefCell::new(
             locks.into_iter().filter(|l| *l.holder != *client.id).map(|l| (l.path, l.holder)).collect(),
@@ -1807,10 +1825,7 @@ pub fn host_workspace_set(host: &Rc<Host>, workspace: Option<Rc<HostWorkspace>>)
                         workspace.lang.lang_status(&status.server, status.running);
                         host_status_refresh(&host);
                     },
-                    Event::Marks(marks) => {
-                        workspace.lang.lang_marks_set(marks.marks);
-                        host_status_refresh(&host);
-                    },
+                    Event::Plugins(plugins) => workspace.lang.lang_plugins_set(plugins.plugins),
                     Event::Lock(lock) => {
                         if *lock.holder == *workspace.client.id {
                             return;
@@ -1870,6 +1885,7 @@ pub fn host_workspace_set(host: &Rc<Host>, workspace: Option<Rc<HostWorkspace>>)
         *old.reconnect.borrow_mut() = None;
         *old.ai.changed.borrow_mut() = None;
         *old.lang.changed.borrow_mut() = None;
+        *old.lang.plugins_changed.borrow_mut() = None;
     }
     host.status_ai.ref_clear();
     let Some(workspace) = workspace else {
@@ -1899,6 +1915,19 @@ pub fn host_workspace_set(host: &Rc<Host>, workspace: Option<Rc<HostWorkspace>>)
                 panel.panel_lang_errors(path, &errors);
             }
             host_status_refresh(&host);
+        }
+    }));
+    *workspace.lang.plugins_changed.borrow_mut() = Some(Rc::new({
+        let host: Weak<Host> = Rc::downgrade(host);
+        move || {
+            let Some(host) = host.upgrade() else {
+                return;
+            };
+            let editors =
+                host.editor_panels.borrow().iter().map(|(_, _, panel)| panel.clone()).collect::<Vec<_>>();
+            for editor in editors {
+                editor.editor_plugins_changed();
+            }
         }
     }));
     workspace.ai.icon.ref_on("click", {

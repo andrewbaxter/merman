@@ -81,7 +81,10 @@ use {
     },
     serde_json::Value,
     std::{
-        collections::HashMap,
+        collections::{
+            BTreeSet,
+            HashMap,
+        },
         path::{
             Path,
             PathBuf,
@@ -120,11 +123,6 @@ pub struct DocState {
     pub position: i64,
     pub revision: u64,
     pub write: Option<JoinHandle<()>>,
-}
-
-pub struct EditorMark {
-    pub disabled: bool,
-    pub path: String,
 }
 
 pub struct FileState {
@@ -255,43 +253,35 @@ impl History {
         return Ok(());
     }
 
-    pub fn history_editor_disable(&self, path: &str, disabled: bool) -> Result<(), loga::Error> {
+    pub fn history_plugin_set(&self, id: &str, enabled: bool) -> Result<(), loga::Error> {
         let mut db = self.db.lock().unwrap();
-        let exists = good_query_opt!(
-            dbm,
-            "select rowid from editor where path = ${string = path}";
-            &mut *db
-        ).map_err(|e| loga::err(e.to_string()))?;
-        if exists.is_none() {
-            return Err(loga::err_with("There's no such editor", ea!(path = path)));
+        if enabled {
+            good_query!(
+                dbm,
+                "insert into plugin_enabled (id) values (${string = id}) on conflict do nothing";
+                &mut *db
+            ).map_err(|e| loga::err(e.to_string()))?;
+        } else {
+            good_query!(
+                dbm,
+                "delete from plugin_enabled where id = ${string = id}";
+                &mut *db
+            ).map_err(|e| loga::err(e.to_string()))?;
         }
-        good_query!(
-            dbm,
-            "update editor set disabled = ${i64 = disabled as i64} where path = ${string = path}";
-            &mut *db
-        ).map_err(|e| loga::err(e.to_string()))?;
         return Ok(());
     }
 
-    pub fn history_editor_remove(&self, path: &str) -> Result<(), loga::Error> {
-        good_query!(
-            dbm,
-            "delete from editor where path = ${string = path}";
-            &mut *self.db.lock().unwrap()
-        ).map_err(|e| loga::err(e.to_string()))?;
-        return Ok(());
-    }
-
-    pub fn history_editors(&self) -> Result<Vec<EditorMark>, loga::Error> {
-        let rows = good_query_many!(
-            dbm,
-            "select path, disabled from editor order by path";
-            &mut *self.db.lock().unwrap()
-        ).map_err(|e| loga::err_with("Error reading the marked editors", ea!(err = e.to_string())))?;
-        return Ok(rows.into_iter().map(|r| EditorMark {
-            disabled: r.disabled != 0,
-            path: r.path,
-        }).collect());
+    pub fn history_plugins_enabled(&self) -> Result<BTreeSet<String>, loga::Error> {
+        return Ok(
+            good_query_many!(
+                dbm,
+                "select id from plugin_enabled";
+                &mut *self.db.lock().unwrap()
+            )
+                .map_err(|e| loga::err_with("Error reading the enabled plugins", ea!(err = e.to_string())))?
+                .into_iter()
+                .collect(),
+        );
     }
 
     pub fn history_schedule_write(self: &Arc<Self>, path: &Path) {

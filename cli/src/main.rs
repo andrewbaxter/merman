@@ -36,6 +36,7 @@ use {
         static_response,
         workspace::{
             WorkspaceArgs,
+            WorkspacePlugins,
             workspace_new,
             workspace_ws,
         },
@@ -173,6 +174,7 @@ fn main() {
                 langserver_logs: base_dirs.data_local_dir().join("merman").join("langserver").join(&dir_escaped),
                 locations: locations,
                 log: log.clone(),
+                plugins: WorkspacePlugins::Own,
             });
         })?;
         let html = Arc::new(html.into_bytes());

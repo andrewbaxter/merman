@@ -32,23 +32,18 @@ use {
     },
 };
 
-pub struct FilesystemPanel(RefCell<State>);
-
 fn filesystem_rows(entries: &[ListEntry], lang: Option<&Lang>) -> Vec<ListRow> {
     return entries.iter().map(|entry| {
         let mut marks = vec![];
+        let mut faded = false;
         if let Some(lang) = lang {
             if lang.lang_is_root(&entry.path) {
                 marks.push(("\u{e838}", "A root: the language server builds this file".to_string()));
             }
-            if lang.lang_is_marked(&entry.path) {
-                marks.push(("\u{e3c9}", match lang.lang_editor(&entry.path) {
-                    Some(editor) => format!("Editor: {}", editor.meta.name),
-                    None => "An editor: built, its export declares no editor yet".to_string(),
-                }));
-            }
+            faded = !entry.dir && !lang.lang_reachable(&entry.path);
         }
         return ListRow {
+            faded: faded,
             spans: vec![],
             icon: Some(if entry.dir {
                 "\u{e2c7}"
@@ -60,6 +55,8 @@ fn filesystem_rows(entries: &[ListEntry], lang: Option<&Lang>) -> Vec<ListRow> {
         };
     }).collect();
 }
+
+pub struct FilesystemPanel(RefCell<State>);
 
 impl FilesystemPanel {
     pub fn filesystem_new(
@@ -105,16 +102,6 @@ impl Panel for FilesystemPanel {
 
     fn panel_editable(&self, _editable: bool) { }
 
-    fn panel_lang_errors(&self, path: &str, _errors: &[merman_langserver::CompileError]) {
-        let mut s = self.0.borrow_mut();
-        if s.lang.is_none() || panel_path_parent(path) != Some(s.dir.as_str()) {
-            return;
-        }
-        s.list.rows = filesystem_rows(&s.entries, s.lang.as_deref());
-        s.list.list_draw();
-        return;
-    }
-
     fn panel_focusable(&self) -> bool {
         return true;
     }
@@ -136,6 +123,16 @@ impl Panel for FilesystemPanel {
             },
             result => return result,
         }
+    }
+
+    fn panel_lang_errors(&self, path: &str, _errors: &[merman_langserver::CompileError]) {
+        let mut s = self.0.borrow_mut();
+        if s.lang.is_none() || panel_path_parent(path) != Some(s.dir.as_str()) {
+            return;
+        }
+        s.list.rows = filesystem_rows(&s.entries, s.lang.as_deref());
+        s.list.list_draw();
+        return;
     }
 
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult {

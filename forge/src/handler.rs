@@ -30,6 +30,7 @@ use {
             git_worktree_configure,
             git_worktree_remove,
         },
+        registry::registry_sync,
         store::{
             dbm,
             now_ms,
@@ -93,7 +94,6 @@ use {
         AiStatus,
         BranchInfo,
         EXPORT_PATH,
-        EditorInfo,
         FORGE_API_PATH,
         FORGE_WS_PATH,
         ForgeEvent,
@@ -103,14 +103,13 @@ use {
         ProjectInfo,
         RespBlobRead,
         RespBranchList,
-        RespEditorList,
-        RespEditorRemove,
-        RespEditorSet,
         RespFolderCreate,
         RespForgeStart,
         RespGithubImport,
         RespGithubInfo,
         RespGithubTokenSet,
+        RespPluginList,
+        RespPluginSet,
         RespProjectAll,
         RespProjectCreate,
         RespProjectHidden,
@@ -353,6 +352,18 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
             let who: &Who = &who;
             let body: &[u8] = &body;
             let inlined: Result<ServerResp, loga::Error> = async {
+                fn registry_resync(forge: &Arc<Forge>) {
+                    tokio::spawn({
+                        let forge = forge.clone();
+                        async move {
+                            if let Err(e) = registry_sync(&forge).await {
+                                forge.log.log_err(loga::WARN, e);
+                            }
+                        }
+                    });
+                    return;
+                }
+
                 fn threads_branch(id: &str) -> String {
                     return format!("merman/{}", id);
                 }
@@ -455,14 +466,6 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         return Err(loga::err_with("There's no such turn", ea!(thread = id, turn = turn)));
                     };
                     return Ok(turn.commits.get(project).unwrap_or(&base.base_commit).clone());
-                }
-
-                async fn handler_marks_reload(forge: &Forge) -> Result<(), loga::Error> {
-                    let workspaces = forge.workspaces.lock().await.values().cloned().collect::<Vec<_>>();
-                    for workspace in workspaces {
-                        workspace.workspace_marks_reload()?;
-                    }
-                    return Ok(());
                 }
 
                 fn handler_path_valid(path: &str) -> bool {
@@ -682,6 +685,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                         merman_api::ForgeEventChanged { path: "forge:/projects".to_string() },
                                     ),
                                 );
+                        registry_resync(forge);
                         return Ok(respond(RespProjectCreate {}));
                     },
                     ServerReq::FolderCreate(respond, req) => {
@@ -747,6 +751,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                         ),
                                     );
                         }
+                        registry_resync(forge);
                         return Ok(respond(RespProjectHidden {}));
                     },
                     ServerReq::ProjectAll(respond, _) => {
@@ -869,60 +874,24 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                 .collect::<std::collections::BTreeSet<_>>();
                         return Ok(respond(RespTagList { tags: tags.into_iter().collect() }));
                     },
-                    ServerReq::EditorList(respond, _) => {
+                    ServerReq::PluginList(respond, _) => {
                         operator()?;
-                        let editors = forge.history.history_editors()?;
-                        let threads_dir = forge.store.dir.join("threads");
-                        let threads = forge.threads.lock().unwrap();
-                        return Ok(respond(RespEditorList { editors: editors.into_iter().map(|e| EditorInfo {
-                            disabled: e.disabled,
-                            display: match Path::new(&e.path).strip_prefix(&threads_dir) {
-                                Ok(rest) => {
-                                    let rest = rest.to_string_lossy();
-                                    match rest.split_once('/') {
-                                        Some((id, file)) => format!("{}: {}", match threads.get(id) {
-                                            Some(t) => t.thread.title.clone(),
-                                            None => format!("gone thread {}", id),
-                                        }, file),
-                                        None => rest.into_owned(),
-                                    }
-                                },
-                                Err(_) => e.path.clone(),
-                            },
-                            path: e.path,
-                        }).collect() }));
+                        return Ok(respond(RespPluginList { plugins: forge.registry.plugins_list()? }));
                     },
-                    ServerReq::EditorSet(respond, req) => {
+                    ServerReq::PluginSet(respond, req) => {
                         operator()?;
-                        forge.history.history_editor_disable(&req.path, req.disabled)?;
-                        handler_marks_reload(forge).await?;
+                        forge.registry.plugins_set(&req.id, req.enabled)?;
                         _ =
                             forge
                                 .events
                                 .send(
                                     merman_api::ForgeEvent::Changed(
                                         merman_api::ForgeEventChanged {
-                                            path: "forge:/configuration/editors".to_string(),
+                                            path: "forge:/configuration/plugins".to_string(),
                                         },
                                     ),
                                 );
-                        return Ok(respond(RespEditorSet {}));
-                    },
-                    ServerReq::EditorRemove(respond, req) => {
-                        operator()?;
-                        forge.history.history_editor_remove(&req.path)?;
-                        handler_marks_reload(forge).await?;
-                        _ =
-                            forge
-                                .events
-                                .send(
-                                    merman_api::ForgeEvent::Changed(
-                                        merman_api::ForgeEventChanged {
-                                            path: "forge:/configuration/editors".to_string(),
-                                        },
-                                    ),
-                                );
-                        return Ok(respond(RespEditorRemove {}));
+                        return Ok(respond(RespPluginSet {}));
                     },
                     ServerReq::GithubInfo(respond, _) => {
                         operator()?;
@@ -1069,6 +1038,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                         ),
                                     );
                         }
+                        registry_resync(forge);
                         return Ok(respond(RespGithubImport { name: name.to_string() }));
                     },
                     ServerReq::ThreadList(respond, req) => {
@@ -1497,6 +1467,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                     )
                                         .await
                                         .is_err() {
+                                        registry_resync(forge);
                                         return Ok(respond(RespThreadMerge::Raced(RespThreadMergeRaced {
                                             merged: merged,
                                             project: name.clone(),
@@ -1531,6 +1502,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                 .send(
                                     ForgeEvent::Changed(ForgeEventChanged { path: "forge:/projects".to_string() }),
                                 );
+                        registry_resync(forge);
                         return Ok(respond(RespThreadMerge::Merged(RespThreadMergeMerged {
                             merged: merged,
                             target: target,
@@ -1709,6 +1681,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
             };
             if let Ok(parsed) = serde_json::from_slice::<api::Req>(&body) {
                 match parsed {
+                    api::Req::PluginSet(_) if matches!(who, Who::Token(_)) => return response_401(),
                     api::Req::Edit(_) |
                     api::Req::Undo(_) |
                     api::Req::Redo(_) |

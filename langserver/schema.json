@@ -18,6 +18,13 @@
                 }
               }
             },
+            "project": {
+              "maskoid": {
+                "ref": {
+                  "name": "Project"
+                }
+              }
+            },
             "removed": {
               "maskoid": {
                 "ref": {
@@ -290,6 +297,30 @@
           }
         }
       },
+      "Project": {
+        "record": {
+          "fields": {
+            "modules": {
+              "maskoid": {
+                "list": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            },
+            "roots": {
+              "maskoid": {
+                "list": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "Related": {
         "record": {
           "fields": {
@@ -348,13 +379,6 @@
               "maskoid": {
                 "ref": {
                   "name": "RequestPauseData"
-                }
-              }
-            },
-            "roots": {
-              "maskoid": {
-                "ref": {
-                  "name": "RequestRootsData"
                 }
               }
             },
@@ -486,21 +510,6 @@
           }
         }
       },
-      "RequestRootsData": {
-        "record": {
-          "fields": {
-            "roots": {
-              "maskoid": {
-                "list": {
-                  "element": {
-                    "string": {}
-                  }
-                }
-              }
-            }
-          }
-        }
-      },
       "RequestSourceReadData": {
         "record": {
           "fields": {
@@ -599,11 +608,6 @@
               }
             },
             "pause": {
-              "maskoid": {
-                "null": {}
-              }
-            },
-            "roots": {
               "maskoid": {
                 "null": {}
               }

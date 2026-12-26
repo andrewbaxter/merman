@@ -20,6 +20,7 @@ use {
             host_workspace_new,
             host_workspace_set,
         },
+        lang::lang_plugin_row,
         panels::{
             Panel,
             PanelResult,
@@ -45,14 +46,13 @@ use {
         ListEntry,
         ReqBlobRead,
         ReqBranchList,
-        ReqEditorList,
-        ReqEditorRemove,
-        ReqEditorSet,
         ReqFolderCreate,
         ReqForgeStart,
         ReqGithubImport,
         ReqGithubInfo,
         ReqGithubTokenSet,
+        ReqPluginList,
+        ReqPluginSet,
         ReqProjectAll,
         ReqProjectCreate,
         ReqProjectHidden,
@@ -528,7 +528,8 @@ pub fn start_forge() {
                         client,
                         start.dir,
                         start.locks,
-                        start.marks,
+                        start.lang_projects,
+                        start.plugins,
                         start.editor_defaults,
                         start.single_session,
                     );
@@ -989,9 +990,9 @@ pub fn start_forge() {
                     empty: "",
                     path: path,
                     rows: vec![MenuRow {
-                        icon: Some("\u{e3c9}"),
-                        target: Some((true, "forge:/configuration/editors".to_string())),
-                        text: "Editors".to_string(),
+                        icon: Some("\u{e87b}"),
+                        target: Some((true, "forge:/configuration/plugins".to_string())),
+                        text: "Plugins".to_string(),
                     }, MenuRow {
                         icon: Some("\u{e86f}"),
                         target: Some((true, "forge:/configuration/github".to_string())),
@@ -1005,55 +1006,29 @@ pub fn start_forge() {
                     toolbar: vec![],
                     watch: vec![],
                 }),
-                ["configuration", "editors"] => {
-                    let listing = match forge_send(ReqEditorList {}).await {
+                ["configuration", "plugins"] => {
+                    let listing = match forge_send(ReqPluginList {}).await {
                         Ok(listing) => listing,
                         Err(e) => return forge_error(path, &e),
                     };
-                    let editors =
-                        listing.editors.iter().map(|e| (e.path.clone(), e.disabled)).collect::<Vec<_>>();
-                    let rows = listing.editors.iter().map(|e| MenuRow {
-                        icon: Some(if e.disabled {
-                            "\u{e8f5}"
-                        } else {
-                            "\u{e3c9}"
-                        }),
-                        target: None,
-                        text: if e.disabled {
-                            format!("{}  (disabled)", e.display)
-                        } else {
-                            e.display.clone()
-                        },
-                    }).collect();
+                    let rows = listing.plugins.iter().map(lang_plugin_row).collect();
+                    let plugins = listing.plugins;
                     return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
                         act: Rc::new({
                             let forge = forge.clone();
                             move |panel, action, selected| {
-                                let Some((editor, disabled)) =
-                                    selected.and_then(|i| editors.get(i).cloned()) else {
-                                        return PanelResult::Unused(action);
-                                    };
+                                let Some(plugin) = selected.and_then(|i| plugins.get(i).cloned()) else {
+                                    return PanelResult::Unused(action);
+                                };
                                 let host = forge.host.borrow().clone();
                                 match action {
-                                    Action::Enter | Action::Choose | Action::EditorDisable => {
+                                    Action::Enter | Action::Choose | Action::PluginToggle => {
                                         wasm_bindgen_futures::spawn_local(async move {
-                                            let result = forge_send(ReqEditorSet {
-                                                disabled: !disabled,
-                                                path: editor,
+                                            let result = forge_send(ReqPluginSet {
+                                                enabled: !plugin.enabled,
+                                                id: plugin.id,
                                             }).await;
                                             if let Err(e) = result {
-                                                forge_post(
-                                                    &host,
-                                                    &panel,
-                                                    PanelResult::Open(forge_error(String::new(), &e)),
-                                                );
-                                            }
-                                        });
-                                        return PanelResult::Used;
-                                    },
-                                    Action::EditorRemove => {
-                                        wasm_bindgen_futures::spawn_local(async move {
-                                            if let Err(e) = forge_send(ReqEditorRemove { path: editor }).await {
                                                 forge_post(
                                                     &host,
                                                     &panel,
@@ -1068,17 +1043,14 @@ pub fn start_forge() {
                             }
                         }),
                         detail: vec![
-                            "Files marked as editors in threads. A disabled editor keeps its mark but isn't built or offered.".to_string(),
+                            "Roots on the default branches of visible projects whose exports merman can use. New plugins start disabled.".to_string(),
                         ],
-                        empty: "No editors",
+                        empty: "No plugins",
                         path: path,
                         rows: rows,
                         select: select,
-                        toolbar: vec![
-                            (Action::EditorDisable, "\u{e8f5}", "Disable or enable the selected editor"),
-                            (Action::EditorRemove, "\u{e872}", "Remove the selected editor"),
-                        ],
-                        watch: vec!["forge:".to_string(), "forge:/configuration/editors".to_string()],
+                        toolbar: vec![(Action::PluginToggle, "\u{e8f5}", "Enable or disable the selected plugin")],
+                        watch: vec!["forge:".to_string(), "forge:/configuration/plugins".to_string()],
                     });
                 },
                 ["configuration", "github"] => {

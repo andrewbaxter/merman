@@ -60,6 +60,7 @@ impl MenuPanel {
                     |select| targets.iter().position(|t| t.as_ref().is_some_and(|(_, path)| *path == select)),
                 );
         let rows = spec.rows.into_iter().map(|row| ListRow {
+            faded: false,
             marks: vec![],
             icon: Some(row.icon.unwrap_or("")),
             spans: vec![],
@@ -83,6 +84,7 @@ impl MenuPanel {
         let mut s = self.state.borrow_mut();
         s.targets = rows.iter().map(|r| r.target.clone()).collect();
         s.list.rows = rows.into_iter().map(|row| ListRow {
+            faded: false,
             marks: vec![],
             icon: Some(row.icon.unwrap_or("")),
             spans: vec![],

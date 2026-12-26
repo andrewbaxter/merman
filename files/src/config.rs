@@ -1,15 +1,15 @@
 pub use merman_core::keys::SpecKeys;
 use {
+    loga::{
+        ResultContext,
+        ea,
+    },
     merman_core::spec::{
         SpecMark,
         SpecObbox,
         SpecSpacing,
         SpecTextStyle,
         SpecTheme,
-    },
-    loga::{
-        ResultContext,
-        ea,
     },
     serde::Deserialize,
     std::{
@@ -31,17 +31,6 @@ pub struct Config {
     pub language_servers: BTreeMap<String, LanguageServer>,
     pub sources: Vec<PathBuf>,
     pub theme: SpecTheme,
-}
-
-pub struct LanguageServer {
-    pub command: Vec<String>,
-    pub extensions: Vec<String>,
-}
-
-#[derive(Default)]
-pub struct EditorDefaults {
-    pub input: BTreeMap<String, PathBuf>,
-    pub output: BTreeMap<String, PathBuf>,
 }
 
 impl Config {
@@ -200,6 +189,17 @@ fn config_load_files(files: Vec<PathBuf>) -> Result<Config, loga::Error> {
     });
 }
 
+#[derive(Default)]
+pub struct EditorDefaults {
+    pub input: BTreeMap<String, String>,
+    pub output: BTreeMap<String, String>,
+}
+
+pub struct LanguageServer {
+    pub command: Vec<String>,
+    pub extensions: Vec<String>,
+}
+
 pub struct Mapping {
     pub config: PathBuf,
     pub syntax: PathBuf,
@@ -235,18 +235,18 @@ pub struct SpecConfig {
     pub text_styles: BTreeMap<String, SpecTextStyle>,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct SpecEditorDefaults {
+    #[serde(default)]
+    pub input: BTreeMap<String, String>,
+    #[serde(default)]
+    pub output: BTreeMap<String, String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpecLanguageServer {
     pub command: Vec<String>,
     pub extensions: Vec<String>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct SpecEditorDefaults {
-    #[serde(default)]
-    pub input: BTreeMap<String, PathBuf>,
-    #[serde(default)]
-    pub output: BTreeMap<String, PathBuf>,
 }

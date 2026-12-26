@@ -8,8 +8,15 @@ use {
             dbm,
             self,
         },
-        langserver,
+        langserver::{
+            LangServers,
+            self,
+        },
         locks,
+        plugins::{
+            Plugins,
+            self,
+        },
     },
     futures::{
         SinkExt,
@@ -17,7 +24,6 @@ use {
     },
     good_ormning::sqlite::{
         good_query,
-        good_query_many,
         good_query_opt,
     },
     http::{
@@ -46,12 +52,12 @@ use {
         AiSessionInfo,
         AiStatus,
         EditorDefaults,
-        EditorOutput,
+        ExportOpen,
         LangServerFileState,
         LangServerFlush,
+        LangServerProject,
         LangServerTools,
         ListEntry,
-        Mark,
         RespAiClear,
         RespAiHistory,
         RespAiResume,
@@ -67,7 +73,6 @@ use {
         RespFileWrite,
         RespFlush,
         RespHistoryStep,
-        RespLangEditorMeta,
         RespLangExportOpen,
         RespLangExportRead,
         RespLangFileState,
@@ -79,8 +84,9 @@ use {
         RespLocationSet,
         RespLockAcquire,
         RespLockRelease,
-        RespMarkSet,
         RespOpen,
+        RespPluginList,
+        RespPluginSet,
         RespRedo,
         RespStart,
         RespSync,
@@ -134,6 +140,7 @@ use {
 
 struct ExportKey {
     import_state: i64,
+    langservers: Arc<LangServers>,
     server: String,
     source: merman_langserver::Source,
 }
@@ -158,6 +165,7 @@ pub struct Workspace {
     pub langservers: Arc<langserver::LangServers>,
     locations: foyer::HybridCache<String, String>,
     pub locks: Arc<locks::Locks>,
+    pub plugins: Arc<Plugins>,
     theme: String,
 }
 
@@ -247,67 +255,6 @@ impl Workspace {
         return Ok(Some(revision));
     }
 
-    async fn export_list(
-        &self,
-        server: &str,
-        source: &merman_langserver::Source,
-        import_state: i64,
-        path: Vec<String>,
-    ) -> Result<Vec<String>, loga::Error> {
-        match langserver::langserver_request(
-            &self.langservers,
-            server,
-            merman_langserver::Request::ExportList(merman_langserver::RequestExportListData {
-                source: source.clone(),
-                import_state: import_state,
-                path: path,
-            }),
-        ).await? {
-            merman_langserver::Response::ExportList(list) => return Ok(list.entries),
-            merman_langserver::Response::Failed(failed) => return Err(loga::err(failed.message)),
-            _ => return Err(loga::err("The language server answered with the wrong response")),
-        }
-    }
-
-    async fn export_read(
-        &self,
-        server: &str,
-        source: merman_langserver::Source,
-        import_state: i64,
-        path: Vec<String>,
-    ) -> Result<Vec<u8>, loga::Error> {
-        let bytes_base64 =
-            match langserver::langserver_request(
-                &self.langservers,
-                server,
-                merman_langserver::Request::ExportRead(merman_langserver::RequestExportReadData {
-                    source: source,
-                    import_state: import_state,
-                    path: path,
-                }),
-            ).await? {
-                merman_langserver::Response::ExportRead(read) => read.bytes_base64,
-                merman_langserver::Response::Failed(failed) => return Err(loga::err(failed.message)),
-                _ => return Err(loga::err("The language server answered with the wrong response")),
-            };
-        return Ok(
-            base64::engine::general_purpose::STANDARD
-                .decode(bytes_base64)
-                .context("Error decoding the export file's base64")?,
-        );
-    }
-
-    async fn export_text(
-        &self,
-        server: &str,
-        source: &merman_langserver::Source,
-        import_state: i64,
-        path: Vec<String>,
-    ) -> Result<String, loga::Error> {
-        let bytes = self.export_read(server, source.clone(), import_state, path).await?;
-        return Ok(String::from_utf8(bytes).context("The export's text is not utf-8")?);
-    }
-
     fn history_step(
         &self,
         path: &str,
@@ -380,17 +327,28 @@ impl Workspace {
             },
         };
         let resp = match req.to_server_req() {
-            ServerReq::Start(respond, _) => respond(RespStart {
-                dir: display(&self.dir),
-                editable: self.ai.state.lock().await.status == AiStatus::Off,
-                single_session: self.ai.sandbox.turns.is_some(),
-                editor_defaults: self.editor_defaults.clone(),
-                file: self.file.as_deref().map(display),
-                keys: self.keys.clone(),
-                locks: self.locks.locks_list(),
-                marks: langserver::marks_api(&self.langservers.marks.lock().unwrap()),
-                theme: self.theme.clone(),
-            }),
+            ServerReq::Start(respond, _) => match self.plugins.plugins_list() {
+                Ok(plugins) => respond(RespStart {
+                    dir: display(&self.dir),
+                    editable: self.ai.state.lock().await.status == AiStatus::Off,
+                    single_session: self.ai.sandbox.turns.is_some(),
+                    editor_defaults: self.editor_defaults.clone(),
+                    file: self.file.as_deref().map(display),
+                    keys: self.keys.clone(),
+                    lang_projects: {
+                        let projects = self.langservers.projects.lock().unwrap();
+                        self.langservers.servers.iter().map(|(name, server)| LangServerProject {
+                            extensions: server.extensions.clone(),
+                            project: projects.get(name).cloned(),
+                            server: name.clone(),
+                        }).collect()
+                    },
+                    locks: self.locks.locks_list(),
+                    plugins: plugins,
+                    theme: self.theme.clone(),
+                }),
+                Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
+            },
             ServerReq::List(respond, req) => match (|| -> Result<RespList, loga::Error> {
                 let dir = self.dir_contains(Path::new(&req.dir))?;
                 self.events.events_stamp(&dir);
@@ -557,160 +515,25 @@ impl Workspace {
                 respond(RespLangFileState { servers: servers })
             },
             ServerReq::LangExportRead(respond, req) => {
-                match self.export_read(&req.server, req.source, req.import_state, req.path).await {
+                match langserver::langserver_export_read(
+                    &self.langservers,
+                    &req.server,
+                    &req.source,
+                    req.import_state,
+                    req.path,
+                ).await {
                     Ok(bytes) => respond(
                         RespLangExportRead { bytes_base64: base64::engine::general_purpose::STANDARD.encode(bytes) },
                     ),
                     Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
                 }
             },
-            ServerReq::LangEditorMeta(respond, req) => {
-                let server: &str = &req.server;
-                let source = req.source;
-                let import_state = req.import_state;
-                let result: Result<RespLangEditorMeta, loga::Error> = async {
-                    let name = self.export_text(server, &source, import_state, vec!["name".to_string()]).await?;
-                    let mut input = vec![];
-                    for index in self.export_list(server, &source, import_state, vec!["input".to_string()]).await? {
-                        input.push(
-                            self
-                                .export_text(server, &source, import_state, vec!["input".to_string(), index])
-                                .await?
-                                .to_lowercase(),
-                        );
-                    }
-                    let mut output = vec![];
-                    for index in self.export_list(server, &source, import_state, vec!["output".to_string()]).await? {
-                        let name =
-                            self
-                                .export_text(
-                                    server,
-                                    &source,
-                                    import_state,
-                                    vec!["output".to_string(), index.clone(), "name".to_string()],
-                                )
-                                .await?;
-                        let source_parts =
-                            self
-                                .export_list(
-                                    server,
-                                    &source,
-                                    import_state,
-                                    vec!["output".to_string(), index.clone(), "source".to_string()],
-                                )
-                                .await?;
-                        let type_source = if source_parts.is_empty() {
-                            None
-                        } else {
-                            Some(
-                                self
-                                    .export_text(
-                                        server,
-                                        &source,
-                                        import_state,
-                                        vec!["output".to_string(), index, "source".to_string(), "some".to_string()],
-                                    )
-                                    .await?,
-                            )
-                        };
-                        output.push(EditorOutput {
-                            name: name,
-                            source: type_source,
-                        });
-                    }
-                    return Ok(RespLangEditorMeta {
-                        input: input,
-                        name: name,
-                        output: output,
-                    });
-                }.await;
-                match result {
-                    Ok(meta) => respond(meta),
-                    Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
-                }
+            ServerReq::PluginList(respond, _) => match self.plugins.plugins_list() {
+                Ok(plugins) => respond(RespPluginList { plugins: plugins }),
+                Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
             },
-            ServerReq::MarkSet(respond, req) => match (|| -> Result<RespMarkSet, loga::Error> {
-                let path = self.dir_contains(Path::new(&req.path))?;
-                let path = display(&path);
-                let servers =
-                    self
-                        .langservers
-                        .servers
-                        .iter()
-                        .filter(|(_, server)| langserver::langserver_claims(server, &path))
-                        .map(|(name, _)| name.clone())
-                        .collect::<Vec<_>>();
-                if servers.is_empty() {
-                    return Err(
-                        loga::err_with("No language server builds files with this extension", ea!(path = path)),
-                    );
-                }
-                let marks = {
-                    let mut db = self.history.db.lock().unwrap();
-                    let mut marks = self.langservers.marks.lock().unwrap();
-                    match (req.mark, req.on) {
-                        (Mark::Root, true) => {
-                            good_query!(
-                                dbm,
-                                "insert into root (path) values (${string = &path}) on conflict do nothing";
-                                &mut *db
-                            ).map_err(|e| loga::err(e.to_string()))?;
-                            marks.roots.insert(path);
-                        },
-                        (Mark::Root, false) => {
-                            good_query!(
-                                dbm,
-                                "delete from root where path = ${string = &path}";
-                                &mut *db
-                            ).map_err(|e| loga::err(e.to_string()))?;
-                            marks.roots.remove(&path);
-                        },
-                        (Mark::Editor, true) => {
-                            good_query!(
-                                dbm,
-                                "insert into editor (path, disabled) values (${string = &path}, 0) on conflict do nothing";
-                                &mut *db
-                            ).map_err(|e| loga::err(e.to_string()))?;
-                            good_query!(
-                                dbm,
-                                "update editor set disabled = 0 where path = ${string = &path}";
-                                &mut *db
-                            ).map_err(|e| loga::err(e.to_string()))?;
-                            marks.editors.insert(path);
-                        },
-                        (Mark::Editor, false) => {
-                            good_query!(
-                                dbm,
-                                "delete from editor where path = ${string = &path}";
-                                &mut *db
-                            ).map_err(|e| loga::err(e.to_string()))?;
-                            marks.editors.remove(&path);
-                        },
-                    }
-                    langserver::marks_api(&marks)
-                };
-                for name in servers {
-                    tokio::spawn({
-                        let ls = self.langservers.clone();
-                        async move {
-                            let roots = langserver::langserver_roots(&ls, &name);
-                            if let Err(e) =
-                                langserver::langserver_request(
-                                    &ls,
-                                    &name,
-                                    merman_langserver::Request::Roots(
-                                        merman_langserver::RequestRootsData { roots: roots },
-                                    ),
-                                ).await {
-                                langserver::langserver_log(&ls, &name, &format!("merman: {}", e));
-                            }
-                        }
-                    });
-                }
-                self.events.events_publish(merman_api::Event::Marks(merman_api::EventMarks { marks: marks }));
-                return Ok(RespMarkSet {});
-            })() {
-                Ok(v) => respond(v),
+            ServerReq::PluginSet(respond, req) => match self.plugins.plugins_set(&req.id, req.enabled) {
+                Ok(()) => respond(RespPluginSet {}),
                 Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
             },
             ServerReq::LangSourceRead(respond, req) => {
@@ -760,17 +583,35 @@ impl Workspace {
             },
             ServerReq::LangExportOpen(respond, req) => {
                 let result: Result<RespLangExportOpen, loga::Error> = async {
+                    let key = match req.export {
+                        ExportOpen::Local(local) => ExportKey {
+                            import_state: local.import_state,
+                            langservers: self.langservers.clone(),
+                            server: local.server,
+                            source: local.source,
+                        },
+                        ExportOpen::Plugin(plugin) => {
+                            let found =
+                                self
+                                    .plugins
+                                    .plugins_found(&plugin.id)
+                                    .context_with("There's no such plugin", ea!(plugin = plugin.id))?;
+                            ExportKey {
+                                import_state: 0,
+                                langservers: self.plugins.langservers.clone(),
+                                server: found.server,
+                                source: found.source,
+                            }
+                        },
+                    };
                     let mut exports = self.exports.lock().unwrap();
                     exports.by_id.retain(|_, k| {
-                        return !(k.server == req.server && k.source == req.source);
+                        return !(Arc::ptr_eq(&k.langservers, &key.langservers) && k.server == key.server &&
+                            k.source == key.source);
                     });
                     exports.next += 1;
                     let id = exports.next;
-                    exports.by_id.insert(id, ExportKey {
-                        server: req.server,
-                        import_state: req.import_state,
-                        source: req.source,
-                    });
+                    exports.by_id.insert(id, key);
                     return Ok(RespLangExportOpen { id: id });
                 }.await;
                 match result {
@@ -1394,10 +1235,10 @@ impl Workspace {
             let (id, path) =
                 rest.split_once('/').ok_or_else(|| loga::err("The export url has no path after its id"))?;
             let id = id.parse::<u64>().context("The export url's id is not a number")?;
-            let (server, source, import_state) = {
+            let (langservers, server, source, import_state) = {
                 let exports = self.exports.lock().unwrap();
                 let key = exports.by_id.get(&id).ok_or_else(|| loga::err("The export url's id is not open"))?;
-                (key.server.clone(), key.source.clone(), key.import_state)
+                (key.langservers.clone(), key.server.clone(), key.source.clone(), key.import_state)
             };
             let path = path.split('/').map(|s| s.to_string()).collect::<Vec<_>>();
             let content_type = match path.last().and_then(|n| n.rsplit_once('.')).map(|(_, ext)| ext) {
@@ -1408,7 +1249,7 @@ impl Workspace {
                 Some("css") => "text/css",
                 _ => "application/octet-stream",
             };
-            let bytes = self.export_read(&server, source, import_state, path).await?;
+            let bytes = langserver::langserver_export_read(&langservers, &server, &source, import_state, path).await?;
             return Ok(
                 Response::builder().status(200).header(CONTENT_TYPE, content_type).body(body_full(bytes)).unwrap(),
             );
@@ -1443,31 +1284,6 @@ impl Workspace {
         return Ok(path);
     }
 
-    pub fn workspace_marks_reload(&self) -> Result<(), loga::Error> {
-        let marks = workspace_marks_read(&self.history)?;
-        let api = langserver::marks_api(&marks);
-        *self.langservers.marks.lock().unwrap() = marks;
-        for name in self.langservers.servers.keys() {
-            tokio::spawn({
-                let ls = self.langservers.clone();
-                let name = name.clone();
-                async move {
-                    let roots = langserver::langserver_roots(&ls, &name);
-                    if let Err(e) =
-                        langserver::langserver_request(
-                            &ls,
-                            &name,
-                            merman_langserver::Request::Roots(merman_langserver::RequestRootsData { roots: roots }),
-                        ).await {
-                        langserver::langserver_log(&ls, &name, &format!("merman: {}", e));
-                    }
-                }
-            });
-        }
-        self.events.events_publish(merman_api::Event::Marks(merman_api::EventMarks { marks: api }));
-        return Ok(());
-    }
-
     pub async fn workspace_shutdown(&self) {
         self.workspace_flush();
         let mut state = self.ai.state.lock().await;
@@ -1482,37 +1298,11 @@ impl Workspace {
     }
 }
 
-pub fn workspace_marks_read(history: &history::History) -> Result<langserver::Marks, loga::Error> {
-    let mut db = history.db.lock().unwrap();
-    return Ok(langserver::Marks {
-        roots: good_query_many!(
-            dbm,
-            "select path from root";
-            &mut *db
-        )
-            .map_err(|e| loga::err_with("Error reading the build roots", ea!(err = e.to_string())))?
-            .into_iter()
-            .collect(),
-        editors: good_query_many!(
-            dbm,
-            "select path from editor where disabled = 0";
-            &mut *db
-        )
-            .map_err(|e| loga::err_with("Error reading the marked editors", ea!(err = e.to_string())))?
-            .into_iter()
-            .collect(),
-    });
-}
-
 pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error> {
     let config = args.config;
     let dir = args.dir;
     let log = args.log;
-    let events = Arc::new(events::Events {
-        buffer: std::sync::Mutex::new((ai::now_ms(), std::collections::VecDeque::new())),
-        tx: broadcast::channel(1024).0,
-        stamps: std::sync::Mutex::new(std::collections::HashMap::new()),
-    });
+    let events = events::events_new();
     let mut watcher = notify::RecommendedWatcher::new({
         let events = events.clone();
         let log = log.clone();
@@ -1568,35 +1358,32 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
             }
         }
     });
-    let marks = workspace_marks_read(&args.history)?;
-    let langservers = Arc::new(langserver::LangServers {
-        dir: dir.clone(),
-        events: events.clone(),
-        logs: args.langserver_logs,
-        paused: std::sync::atomic::AtomicBool::new(false),
-        marks: std::sync::Mutex::new(marks),
-        servers: config.language_servers.iter().map(|(name, server)| (name.clone(), langserver::LangServer {
-            command: server.command.clone(),
-            extensions: server.extensions.clone(),
-            state: tokio::sync::Mutex::new(langserver::LangServerState::default()),
-        })).collect(),
-    });
-    let root_path = |relative: &Path| -> String {
-        let mut out = PathBuf::new();
-        for part in dir.join(relative).components() {
-            match part {
-                std::path::Component::CurDir => { },
-                std::path::Component::ParentDir => {
-                    out.pop();
-                },
-                part => out.push(part),
+    let langservers =
+        langserver::langservers_new(dir.clone(), events.clone(), args.langserver_logs, &config.language_servers);
+    let plugins = match args.plugins {
+        WorkspacePlugins::Own => plugins::plugins_new(dir.clone(), args.history.clone(), langservers.clone()),
+        WorkspacePlugins::Shared(plugins) => plugins,
+    };
+    tokio::spawn({
+        let mut rx = plugins.tx.subscribe();
+        let events = Arc::downgrade(&events);
+        async move {
+            loop {
+                let plugins = match rx.recv().await {
+                    Ok(plugins) => plugins,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => return,
+                };
+                let Some(events) = events.upgrade() else {
+                    return;
+                };
+                events.events_publish(merman_api::Event::Plugins(merman_api::EventPlugins { plugins: plugins }));
             }
         }
-        return display(&out);
-    };
+    });
     let editor_defaults = EditorDefaults {
-        input: config.editor_defaults.input.iter().map(|(k, v)| (k.clone(), root_path(v))).collect(),
-        output: config.editor_defaults.output.iter().map(|(k, v)| (k.clone(), root_path(v))).collect(),
+        input: config.editor_defaults.input.clone(),
+        output: config.editor_defaults.output.clone(),
     };
     let ai = Arc::new(ai::Ai {
         api_url: args.api_url,
@@ -1617,145 +1404,7 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
             notification: None,
         }),
     });
-    for name in langservers.servers.keys() {
-        tokio::spawn({
-            let ls = langservers.clone();
-            let name = name.clone();
-            async move {
-                use tokio::io::AsyncBufReadExt;
-
-                let server = &ls.servers[&name];
-                let mut backoff = std::time::Duration::from_secs(1);
-                loop {
-                    let started = std::time::Instant::now();
-                    let ran: Result<(), loga::Error> = async {
-                        let (program, args) =
-                            server.command.split_first().context("The language server command is empty")?;
-                        let mut child =
-                            tokio::process::Command::new(program)
-                                .args(args)
-                                .current_dir(&ls.dir)
-                                .stdin(std::process::Stdio::piped())
-                                .stdout(std::process::Stdio::piped())
-                                .stderr(std::process::Stdio::piped())
-                                .kill_on_drop(true)
-                                .spawn()
-                                .context_with(
-                                    "Error starting the language server",
-                                    ea!(command = server.command.join(" ")),
-                                )?;
-                        let stdin = child.stdin.take().unwrap();
-                        let stdout = child.stdout.take().unwrap();
-                        let stderr = child.stderr.take().unwrap();
-                        tokio::spawn({
-                            let ls = ls.clone();
-                            let name = name.clone();
-                            async move {
-                                let mut lines = tokio::io::BufReader::new(stderr).lines();
-                                while let Ok(Some(line)) = lines.next_line().await {
-                                    langserver::langserver_log(&ls, &name, &line);
-                                }
-                            }
-                        });
-                        {
-                            let mut state = server.state.lock().await;
-                            state.child = Some(child);
-                            state.stdin = Some(stdin);
-                        }
-                        ls
-                            .events
-                            .events_publish(merman_api::Event::LangServerStatus(merman_api::EventLangServerStatus {
-                                server: name.clone(),
-                                running: true,
-                            }));
-                        tokio::spawn({
-                            let ls = ls.clone();
-                            let name = name.clone();
-                            async move {
-                                if ls.paused.load(std::sync::atomic::Ordering::SeqCst) {
-                                    _ =
-                                        langserver::langserver_request(
-                                            &ls,
-                                            &name,
-                                            merman_langserver::Request::Pause(
-                                                merman_langserver::RequestPauseData { paused: true },
-                                            ),
-                                        ).await;
-                                }
-                                let roots = langserver::langserver_roots(&ls, &name);
-                                if let Err(e) =
-                                    langserver::langserver_request(
-                                        &ls,
-                                        &name,
-                                        merman_langserver::Request::Roots(
-                                            merman_langserver::RequestRootsData { roots: roots },
-                                        ),
-                                    ).await {
-                                    langserver::langserver_log(&ls, &name, &format!("merman: {}", e));
-                                }
-                            }
-                        });
-                        let mut lines = tokio::io::BufReader::new(stdout).lines();
-                        while let Ok(Some(line)) = lines.next_line().await {
-                            let message = match serde_json::from_str::<merman_langserver::ServerMessage>(&line) {
-                                Ok(m) => m,
-                                Err(e) => {
-                                    langserver::langserver_log(
-                                        &ls,
-                                        &name,
-                                        &format!("merman: unreadable message ({}): {}", e, line),
-                                    );
-                                    continue;
-                                },
-                            };
-                            match message {
-                                merman_langserver::ServerMessage::Ev(ev) => {
-                                    ls
-                                        .events
-                                        .events_publish(merman_api::Event::LangServer(merman_api::EventLangServer {
-                                            server: name.clone(),
-                                            announce: ev.ev,
-                                        }));
-                                },
-                                merman_langserver::ServerMessage::Res(res) => {
-                                    let sender = server.state.lock().await.pending.remove(&res.id);
-                                    match sender {
-                                        Some(sender) => _ = sender.send(res.res),
-                                        None => langserver::langserver_log(
-                                            &ls,
-                                            &name,
-                                            &format!("merman: reply to unknown request {}", res.id),
-                                        ),
-                                    }
-                                },
-                            }
-                        }
-                        let mut state = server.state.lock().await;
-                        state.stdin = None;
-                        state.pending.clear();
-                        if let Some(mut child) = state.child.take() {
-                            if tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await.is_err() {
-                                _ = child.kill().await;
-                            }
-                        }
-                        return Ok(());
-                    }.await;
-                    if let Err(e) = ran {
-                        langserver::langserver_log(&ls, &name, &format!("merman: {}", e));
-                    }
-                    ls.events.events_publish(merman_api::Event::LangServerStatus(merman_api::EventLangServerStatus {
-                        server: name.clone(),
-                        running: false,
-                    }));
-                    if started.elapsed() > std::time::Duration::from_secs(60) {
-                        backoff = std::time::Duration::from_secs(1);
-                    }
-                    tokio::time::sleep(backoff).await;
-                    backoff = (backoff * 2).min(std::time::Duration::from_secs(30));
-                }
-            }
-        });
-    }
+    langserver::langservers_start(&langservers);
     return Ok(Arc::new(Workspace {
         exports: std::sync::Mutex::new(Exports::default()),
         keys: serde_json::to_string(&config.keys).unwrap(),
@@ -1770,6 +1419,7 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
         langservers: langservers,
         locks: locks,
         locations: args.locations,
+        plugins: plugins,
         _watcher: watcher,
     }));
 }
@@ -1872,4 +1522,10 @@ pub struct WorkspaceArgs {
     pub langserver_logs: PathBuf,
     pub locations: foyer::HybridCache<String, String>,
     pub log: loga::Log,
+    pub plugins: WorkspacePlugins,
+}
+
+pub enum WorkspacePlugins {
+    Own,
+    Shared(Arc<Plugins>),
 }

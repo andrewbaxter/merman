@@ -22,6 +22,10 @@ pub struct Store {
 }
 
 impl Store {
+    pub fn store_registry(&self) -> PathBuf {
+        return self.dir.join("registry");
+    }
+
     pub fn store_repo(&self, project: &str) -> PathBuf {
         return self.dir.join("repos").join(format!("{}.git", project));
     }

@@ -12,7 +12,10 @@ use {
             Path,
             PathBuf,
         },
-        sync::Mutex,
+        sync::{
+            Arc,
+            Mutex,
+        },
         time::SystemTime,
     },
     tokio::sync::broadcast,
@@ -56,6 +59,14 @@ impl Events {
         self.stamps.lock().unwrap().insert(path.to_path_buf(), stamp(path));
         return;
     }
+}
+
+pub fn events_new() -> Arc<Events> {
+    return Arc::new(Events {
+        buffer: Mutex::new((crate::ai::now_ms(), VecDeque::new())),
+        tx: broadcast::channel(1024).0,
+        stamps: Mutex::new(HashMap::new()),
+    });
 }
 
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {

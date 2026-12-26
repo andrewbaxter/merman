@@ -34,8 +34,19 @@ pub struct ModelsPanel {
 }
 
 impl ModelsPanel {
+    fn models_choose(&self) -> PanelResult {
+        let Some(selected) = self.list.borrow().selected else {
+            return PanelResult::Unused(Action::Enter);
+        };
+        if let Some(ai) = self.ai.upgrade() {
+            ai.ai_send(format!("/model {}", MODELS[selected].0).trim_end().to_string());
+        }
+        return PanelResult::Unused(Action::Exit);
+    }
+
     pub fn models_new(keys: Keymap, ai: Weak<Ai>) -> ModelsPanel {
         let rows = MODELS.iter().map(|(_, name)| ListRow {
+            faded: false,
             marks: vec![],
             icon: None,
             spans: vec![],
@@ -45,16 +56,6 @@ impl ModelsPanel {
             ai: ai,
             list: RefCell::new(List::list_new(keys, "merman_panel_models", "", rows, Some(0))),
         };
-    }
-
-    fn models_choose(&self) -> PanelResult {
-        let Some(selected) = self.list.borrow().selected else {
-            return PanelResult::Unused(Action::Enter);
-        };
-        if let Some(ai) = self.ai.upgrade() {
-            ai.ai_send(format!("/model {}", MODELS[selected].0).trim_end().to_string());
-        }
-        return PanelResult::Unused(Action::Exit);
     }
 }
 
@@ -78,8 +79,6 @@ impl Panel for ModelsPanel {
 
     fn panel_editable(&self, _editable: bool) { }
 
-    fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
-
     fn panel_focusable(&self) -> bool {
         return true;
     }
@@ -96,6 +95,8 @@ impl Panel for ModelsPanel {
             result => return result,
         }
     }
+
+    fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
 
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult {
         let result = self.list.borrow_mut().list_mouse(e);

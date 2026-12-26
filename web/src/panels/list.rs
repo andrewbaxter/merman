@@ -27,13 +27,6 @@ use {
     },
 };
 
-pub struct ListRow {
-    pub icon: Option<&'static str>,
-    pub marks: Vec<(&'static str, String)>,
-    pub spans: Vec<(String, String, String)>,
-    pub text: String,
-}
-
 pub struct List {
     attached: Option<(El, El)>,
     class: &'static str,
@@ -46,25 +39,6 @@ pub struct List {
 }
 
 impl List {
-    pub fn list_new(
-        keys: Keymap,
-        class: &'static str,
-        empty: &'static str,
-        rows: Vec<ListRow>,
-        selected: Option<usize>,
-    ) -> List {
-        return List {
-            attached: None,
-            class: class,
-            empty: empty,
-            keys: keys,
-            pending: vec![],
-            remembered: selected,
-            rows: rows,
-            selected: selected,
-        };
-    }
-
     pub fn list_attach(&mut self) -> El {
         let rows = el("div").classes(&["merman_rows"]);
         let panel = el("div").classes(&["merman_panel", self.class]).push(rows.clone());
@@ -91,6 +65,9 @@ impl List {
             let row = el("div").classes(&["merman_row"]);
             if self.selected == Some(i) {
                 row.ref_classes(&["merman_row_select"]);
+            }
+            if entry.faded {
+                row.ref_classes(&["merman_row_faded"]);
             }
             if let Some(icon) = entry.icon {
                 let icon_el = el("span").classes(&["merman_icon"]).text(icon);
@@ -211,6 +188,25 @@ impl List {
         return self.list_select(index as usize);
     }
 
+    pub fn list_new(
+        keys: Keymap,
+        class: &'static str,
+        empty: &'static str,
+        rows: Vec<ListRow>,
+        selected: Option<usize>,
+    ) -> List {
+        return List {
+            attached: None,
+            class: class,
+            empty: empty,
+            keys: keys,
+            pending: vec![],
+            remembered: selected,
+            rows: rows,
+            selected: selected,
+        };
+    }
+
     pub fn list_select(&mut self, index: usize) -> PanelResult {
         if self.selected == Some(index) {
             return PanelResult::Used;
@@ -220,4 +216,12 @@ impl List {
         self.list_draw();
         return PanelResult::Selected;
     }
+}
+
+pub struct ListRow {
+    pub faded: bool,
+    pub icon: Option<&'static str>,
+    pub marks: Vec<(&'static str, String)>,
+    pub spans: Vec<(String, String, String)>,
+    pub text: String,
 }

@@ -65,6 +65,7 @@ fn lang_fill(s: &mut State) {
     };
     if !file.dirty.is_empty() {
         rows.push(ListRow {
+            faded: false,
             marks: vec![],
             icon: Some("\u{e863}"),
             spans: vec![],
@@ -79,6 +80,7 @@ fn lang_fill(s: &mut State) {
                 .as_string()
                 .unwrap_or_default();
         rows.push(ListRow {
+            faded: false,
             marks: vec![],
             icon: None,
             spans: vec![],
@@ -93,6 +95,7 @@ fn lang_fill(s: &mut State) {
         targets.push(Target::None);
         for log in &compiled.logs {
             rows.push(ListRow {
+                faded: false,
                 marks: vec![],
                 icon: Some("\u{e0ee}"),
                 spans: vec![],
@@ -130,6 +133,7 @@ fn lang_fill(s: &mut State) {
             }
 
             rows.push(ListRow {
+                faded: false,
                 marks: vec![],
                 icon: Some("\u{e000}"),
                 spans: vec![],
@@ -138,6 +142,7 @@ fn lang_fill(s: &mut State) {
             targets.push(lang_target(server, &error.location));
             for related in &error.related {
                 rows.push(ListRow {
+                    faded: false,
                     marks: vec![],
                     icon: None,
                     spans: vec![],

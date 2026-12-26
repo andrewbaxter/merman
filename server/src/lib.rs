@@ -3,42 +3,27 @@ pub mod events;
 pub mod history;
 pub mod langserver;
 pub mod locks;
+pub mod plugins;
 pub mod workspace;
 
 use {
-    loga::{
-        ResultContext,
-        ea,
+    http::{
+        Response,
+        header::CONTENT_TYPE,
     },
     htwrap::htserve::responses::{
         Body,
         body_full,
     },
-    http::{
-        Response,
-        header::CONTENT_TYPE,
+    loga::{
+        ResultContext,
+        ea,
     },
     std::path::Path,
 };
 
 pub fn display(path: &Path) -> String {
     return path.to_string_lossy().into_owned();
-}
-
-pub fn static_response(subpath: &str) -> Option<Response<Body>> {
-    let (data, content_type): (&'static [u8], &str) = match subpath {
-        "/merman.css" => (include_bytes!("../static/merman.css"), "text/css"),
-        "/merman_web.js" => (include_bytes!("../static/merman_web.js"), "text/javascript"),
-        "/merman_web_bg.wasm" => (include_bytes!("../static/merman_web_bg.wasm"), "application/wasm"),
-        "/MaterialSymbolsOutlined-Light.woff2" => (
-            include_bytes!("../static/MaterialSymbolsOutlined-Light.woff2"),
-            "font/woff2",
-        ),
-        _ => return None,
-    };
-    return Some(
-        Response::builder().status(200).header(CONTENT_TYPE, content_type).body(body_full(data.to_vec())).unwrap(),
-    );
 }
 
 pub async fn locations_open(dir: &Path) -> Result<foyer::HybridCache<String, String>, loga::Error> {
@@ -58,4 +43,20 @@ pub async fn locations_open(dir: &Path) -> Result<foyer::HybridCache<String, Str
             .await;
     };
     return open.await.context_with("Error opening the location cache", ea!(path = dir.display()));
+}
+
+pub fn static_response(subpath: &str) -> Option<Response<Body>> {
+    let (data, content_type): (&'static [u8], &str) = match subpath {
+        "/merman.css" => (include_bytes!("../static/merman.css"), "text/css"),
+        "/merman_web.js" => (include_bytes!("../static/merman_web.js"), "text/javascript"),
+        "/merman_web_bg.wasm" => (include_bytes!("../static/merman_web_bg.wasm"), "application/wasm"),
+        "/MaterialSymbolsOutlined-Light.woff2" => (
+            include_bytes!("../static/MaterialSymbolsOutlined-Light.woff2"),
+            "font/woff2",
+        ),
+        _ => return None,
+    };
+    return Some(
+        Response::builder().status(200).header(CONTENT_TYPE, content_type).body(body_full(data.to_vec())).unwrap(),
+    );
 }

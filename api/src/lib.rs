@@ -4,6 +4,7 @@ use {
         Compiled,
         Edit,
         FileState,
+        Project,
         Source,
         Tool,
     },
@@ -34,8 +35,8 @@ glove::reqresp!(pub api {
     LangSourceRead(ReqLangSourceRead) => RespLangSourceRead,
     LangExportOpen(ReqLangExportOpen) => RespLangExportOpen,
     LangExportRead(ReqLangExportRead) => RespLangExportRead,
-    LangEditorMeta(ReqLangEditorMeta) => RespLangEditorMeta,
-    MarkSet(ReqMarkSet) => RespMarkSet,
+    PluginList(ReqPluginList) => RespPluginList,
+    PluginSet(ReqPluginSet) => RespPluginSet,
     FileRead(ReqFileRead) => RespFileRead,
     FileWrite(ReqFileWrite) => RespFileWrite,
     DocOpen(ReqDocOpen) => RespDocOpen,
@@ -65,9 +66,8 @@ glove::reqresp!(pub forge {
     ProjectTagAdd(ReqProjectTagAdd) => RespProjectTagAdd,
     ProjectTagRemove(ReqProjectTagRemove) => RespProjectTagRemove,
     TagList(ReqTagList) => RespTagList,
-    EditorList(ReqEditorList) => RespEditorList,
-    EditorSet(ReqEditorSet) => RespEditorSet,
-    EditorRemove(ReqEditorRemove) => RespEditorRemove,
+    PluginList(ReqPluginList) => RespPluginList,
+    PluginSet(ReqPluginSet) => RespPluginSet,
     GithubInfo(ReqGithubInfo) => RespGithubInfo,
     GithubTokenSet(ReqGithubTokenSet) => RespGithubTokenSet,
     GithubImport(ReqGithubImport) => RespGithubImport,
@@ -141,14 +141,6 @@ pub struct EditorDefaults {
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
-pub struct EditorInfo {
-    pub disabled: bool,
-    pub display: String,
-    pub path: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
-#[serde(deny_unknown_fields)]
 pub struct EditorOutput {
     pub name: String,
     pub source: Option<String>,
@@ -163,7 +155,7 @@ pub enum Event {
     LangServer(EventLangServer),
     LangServerStatus(EventLangServerStatus),
     Lock(EventLock),
-    Marks(EventMarks),
+    Plugins(EventPlugins),
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
@@ -208,8 +200,29 @@ pub struct EventLock {
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
-pub struct EventMarks {
-    pub marks: Marks,
+pub struct EventPlugins {
+    pub plugins: Vec<Plugin>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ExportOpen {
+    Local(ExportOpenLocal),
+    Plugin(ExportOpenPlugin),
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ExportOpenLocal {
+    pub import_state: i64,
+    pub server: String,
+    pub source: Source,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ExportOpenPlugin {
+    pub id: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
@@ -246,6 +259,14 @@ pub struct LangServerFlush {
     pub server: String,
 }
 
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct LangServerProject {
+    pub extensions: Vec<String>,
+    pub project: Option<Project>,
+    pub server: String,
+}
+
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LangServerTools {
@@ -268,18 +289,27 @@ pub struct Lock {
     pub path: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Mark {
-    Editor,
-    Root,
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Plugin {
+    pub enabled: bool,
+    pub id: String,
+    pub kind: PluginKind,
+    pub version: i64,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
-pub struct Marks {
-    pub editors: Vec<String>,
-    pub roots: Vec<String>,
+pub struct PluginEditor {
+    pub input: Vec<String>,
+    pub name: String,
+    pub output: Vec<EditorOutput>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum PluginKind {
+    Editor(PluginEditor),
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
@@ -396,23 +426,6 @@ pub struct ReqEdit {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReqEditorList {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqEditorRemove {
-    pub path: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqEditorSet {
-    pub disabled: bool,
-    pub path: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct ReqFileRead {
     pub path: String,
 }
@@ -458,14 +471,6 @@ pub struct ReqGithubTokenSet {
     pub token: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqLangEditorMeta {
-    pub import_state: i64,
-    pub server: String,
-    pub source: Source,
-}
-
 /// Opens a module's export for the page: the files the export holds are then
 /// served under `EXPORT_PATH/<id>/`, the id fresh per open (so a rebuilt editor's
 /// files are never the browser's cached ones; the previous id of the same module
@@ -473,9 +478,7 @@ pub struct ReqLangEditorMeta {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReqLangExportOpen {
-    pub import_state: i64,
-    pub server: String,
-    pub source: Source,
+    pub export: ExportOpen,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -549,16 +552,19 @@ pub struct ReqLockRelease {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReqMarkSet {
-    pub mark: Mark,
-    pub on: bool,
+pub struct ReqOpen {
     pub path: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReqOpen {
-    pub path: String,
+pub struct ReqPluginList {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqPluginSet {
+    pub enabled: bool,
+    pub id: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -803,20 +809,6 @@ pub struct RespEdit {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RespEditorList {
-    pub editors: Vec<EditorInfo>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespEditorRemove {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespEditorSet {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct RespFileRead {
     pub bytes_base64: String,
 }
@@ -863,14 +855,6 @@ pub struct RespGithubTokenSet {}
 pub struct RespHistoryStep {
     pub patches: String,
     pub select: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct RespLangEditorMeta {
-    pub input: Vec<String>,
-    pub name: String,
-    pub output: Vec<EditorOutput>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -944,16 +928,22 @@ pub struct RespLockRelease {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RespMarkSet {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct RespOpen {
     pub location: Option<String>,
     pub revision: u64,
     pub source: String,
     pub syntax: String,
 }
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespPluginList {
+    pub plugins: Vec<Plugin>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespPluginSet {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1007,8 +997,9 @@ pub struct RespStart {
     pub editor_defaults: EditorDefaults,
     pub file: Option<String>,
     pub keys: String,
+    pub lang_projects: Vec<LangServerProject>,
     pub locks: Vec<Lock>,
-    pub marks: Marks,
+    pub plugins: Vec<Plugin>,
     pub single_session: bool,
     pub theme: String,
 }
