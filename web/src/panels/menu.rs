@@ -1,26 +1,22 @@
 use {
-    crate::panels::{
-        Panel,
-        PanelChange,
-        PanelResult,
-        list::{
-            List,
-            ListRow,
+    crate::{
+        panels::{
+            Panel,
+            PanelChange,
+            PanelResult,
+            list::{
+                List,
+                ListRow,
+            },
+            toolbar::Toolbar,
         },
-        toolbar::{
-            toolbar_action,
-            toolbar_new,
-        },
+        presentation::Icon,
     },
     merman_core::keys::{
-        ACTIONS,
         Action,
         Keymap,
     },
-    rooting::{
-        El,
-        el,
-    },
+    rooting::El,
     std::{
         cell::RefCell,
         rc::{
@@ -62,7 +58,7 @@ impl MenuPanel {
         let rows = spec.rows.into_iter().map(|row| ListRow {
             faded: false,
             marks: vec![],
-            icon: Some(row.icon.unwrap_or("")),
+            icon: Some(row.icon.unwrap_or(Icon::Blank)),
             spans: vec![],
             text: row.text,
         }).collect();
@@ -70,10 +66,11 @@ impl MenuPanel {
             state: RefCell::new(State {
                 act: spec.act,
                 detail: spec.detail,
-                list: List::list_new(keys, "merman_panel_menu", spec.empty, rows, selected),
+                list: List::list_new(keys, spec.empty, rows, selected),
                 path: spec.path,
                 targets: targets,
                 toolbar: spec.toolbar,
+                toolbar_el: None,
                 watch: spec.watch,
             }),
             this: this.clone(),
@@ -86,7 +83,7 @@ impl MenuPanel {
         s.list.rows = rows.into_iter().map(|row| ListRow {
             faded: false,
             marks: vec![],
-            icon: Some(row.icon.unwrap_or("")),
+            icon: Some(row.icon.unwrap_or(Icon::Blank)),
             spans: vec![],
             text: row.text,
         }).collect();
@@ -98,24 +95,18 @@ impl MenuPanel {
 impl Panel for MenuPanel {
     fn panel_attach(&self) -> El {
         let mut s = self.state.borrow_mut();
-        let panel = s.list.list_attach();
-        let mut top = vec![];
-        if !s.toolbar.is_empty() {
-            top.push(
-                toolbar_new(
-                    &s
-                        .toolbar
-                        .iter()
-                        .map(|(action, glyph, title)| (action.action_id(), *glyph, *title))
-                        .collect::<Vec<_>>(),
+        let toolbar =
+            (!s
+                .toolbar
+                .is_empty()).then(
+                || Toolbar::toolbar_new(
+                    s.toolbar.iter().map(|(action, icon, title)| (*action, *icon, *title)).collect(),
                 ),
             );
-        }
-        for line in &s.detail {
-            top.push(el("div").classes(&["merman_menu_detail"]).text(line));
-        }
-        panel.ref_splice(0, 0, top);
-        return panel;
+        let toolbar_root = toolbar.as_ref().map(|t| t.root.clone());
+        s.toolbar_el = toolbar;
+        let details = s.detail.clone();
+        return s.list.list_attach(toolbar_root, details);
     }
 
     fn panel_changed(&self, path: &str) -> Option<PanelChange> {
@@ -130,7 +121,9 @@ impl Panel for MenuPanel {
     }
 
     fn panel_detach(&self) {
-        self.state.borrow_mut().list.list_detach();
+        let mut s = self.state.borrow_mut();
+        s.list.list_detach();
+        s.toolbar_el = None;
         return;
     }
 
@@ -156,11 +149,9 @@ impl Panel for MenuPanel {
     fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
 
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult {
-        if let Some(name) = toolbar_action(e) {
-            let Some((action, _)) = ACTIONS.iter().find(|(_, id)| *id == name) else {
-                return PanelResult::Ignored;
-            };
-            return self.menu_act(*action);
+        let clicked = self.state.borrow().toolbar_el.as_ref().and_then(|t| t.toolbar_action(e));
+        if let Some(action) = clicked {
+            return self.menu_act(action);
         }
         let before = self.state.borrow().list.selected;
         let result = self.state.borrow_mut().list.list_mouse(e);
@@ -205,7 +196,7 @@ impl Panel for MenuPanel {
 }
 
 pub struct MenuRow {
-    pub icon: Option<&'static str>,
+    pub icon: Option<Icon>,
     pub target: Option<(bool, String)>,
     pub text: String,
 }
@@ -217,7 +208,7 @@ pub struct MenuSpec {
     pub path: String,
     pub rows: Vec<MenuRow>,
     pub select: Option<String>,
-    pub toolbar: Vec<(Action, &'static str, &'static str)>,
+    pub toolbar: Vec<(Action, Icon, &'static str)>,
     pub watch: Vec<String>,
 }
 
@@ -227,6 +218,7 @@ struct State {
     list: List,
     path: String,
     targets: Vec<Option<(bool, String)>>,
-    toolbar: Vec<(Action, &'static str, &'static str)>,
+    toolbar: Vec<(Action, Icon, &'static str)>,
+    toolbar_el: Option<Toolbar<Action>>,
     watch: Vec<String>,
 }

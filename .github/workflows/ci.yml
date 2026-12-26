@@ -38,8 +38,8 @@ jobs:
           nix-build https://github.com/andrewbaxter/rust-ai-lint/archive/master.tar.gz --out-link "$RUNNER_TEMP/rust-ai-lint"
           echo "$RUNNER_TEMP/rust-ai-lint/bin" >> "$GITHUB_PATH"
           nix-build default.nix -A web --out-link "$RUNNER_TEMP/web"
-          # The cli embeds the viewer, which isn't checked in.
-          install -m644 "$RUNNER_TEMP/web/merman_web.js" "$RUNNER_TEMP/web/merman_web_bg.wasm" cli/static/
+          # The server embeds the viewer, which isn't checked in.
+          install -m644 "$RUNNER_TEMP/web/merman_web.js" "$RUNNER_TEMP/web/merman_web_bg.wasm" server/static/
 
       # The shell is started from a temp dir because its setup hooks leave empty
       # directories in the working directory. The linter rewrites what it can fix
@@ -52,11 +52,10 @@ jobs:
           AGAINST: ${{ github.base_ref && format('origin/{0}', github.base_ref) || 'HEAD' }}
         run: |
           cd "$(mktemp -d)"
-          nix-shell "$GITHUB_WORKSPACE/default.nix" --run "cd '$GITHUB_WORKSPACE' && rust-ai-lint --against '$AGAINST'"
+          nix-shell "$GITHUB_WORKSPACE/default.nix" --run "cd '$GITHUB_WORKSPACE' && rust-ai-lint --against '$AGAINST' && tsc -p web/static"
           cd "$GITHUB_WORKSPACE"
           git diff --exit-code
 
-  # The engine has no native dependencies, so it skips the cli's gtk shell.
   test:
     runs-on: ubuntu-latest
     steps:

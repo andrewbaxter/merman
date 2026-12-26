@@ -1,7 +1,20 @@
 use {
-    crate::panels::{
-        PanelResult,
-        panel_key_stroke,
+    crate::{
+        panels::{
+            PanelResult,
+            panel_key_stroke,
+        },
+        presentation::{
+            Icon,
+            ListMark,
+            ListSpan,
+            PresentationListEmpty,
+            PresentationListRow,
+            PresentationPanelList,
+            presentation_list_empty,
+            presentation_list_row,
+            presentation_panel_list,
+        },
     },
     merman_core::{
         cursor::CursorKind,
@@ -14,22 +27,24 @@ use {
         },
         spec::SpecDirection,
     },
-    rooting::{
-        El,
-        el,
-    },
+    rooting::El,
     wasm_bindgen::JsCast,
     web_sys::{
-        Element,
         HtmlElement,
         KeyboardEvent,
         MouseEvent,
+        Node,
     },
 };
 
+struct Attached {
+    panel: El,
+    row_els: Vec<El>,
+    rows: El,
+}
+
 pub struct List {
-    attached: Option<(El, El)>,
-    class: &'static str,
+    attached: Option<Attached>,
     pub empty: &'static str,
     keys: Keymap,
     pending: Vec<KeyStroke>,
@@ -39,12 +54,18 @@ pub struct List {
 }
 
 impl List {
-    pub fn list_attach(&mut self) -> El {
-        let rows = el("div").classes(&["merman_rows"]);
-        let panel = el("div").classes(&["merman_panel", self.class]).push(rows.clone());
-        self.attached = Some((panel.clone(), rows));
+    pub fn list_attach(&mut self, toolbar: Option<El>, details: Vec<String>) -> El {
+        let ret = presentation_panel_list(PresentationPanelList {
+            toolbar: toolbar,
+            details: details,
+        });
+        self.attached = Some(Attached {
+            panel: ret.root.clone(),
+            row_els: vec![],
+            rows: ret.rows,
+        });
         self.list_draw();
-        return panel;
+        return ret.root;
     }
 
     pub fn list_detach(&mut self) {
@@ -52,54 +73,34 @@ impl List {
         return;
     }
 
-    pub fn list_draw(&self) {
-        let Some((panel, rows)) = self.attached.as_ref() else {
+    pub fn list_draw(&mut self) {
+        let Some(attached) = self.attached.as_mut() else {
             return;
         };
+        attached.rows.ref_clear();
         if self.rows.is_empty() {
-            rows.ref_clear();
-            rows.ref_push(el("div").classes(&["merman_row_empty"]).text(self.empty));
+            attached.row_els = vec![];
+            attached
+                .rows
+                .ref_push(presentation_list_empty(PresentationListEmpty { text: self.empty.to_string() }).root);
             return;
         }
-        let new_rows = self.rows.iter().enumerate().map(|(i, entry)| {
-            let row = el("div").classes(&["merman_row"]);
-            if self.selected == Some(i) {
-                row.ref_classes(&["merman_row_select"]);
-            }
-            if entry.faded {
-                row.ref_classes(&["merman_row_faded"]);
-            }
-            if let Some(icon) = entry.icon {
-                let icon_el = el("span").classes(&["merman_icon"]).text(icon);
-                if icon == "\u{e863}" {
-                    // The autorenew glyph turns, so a row with it reads as working on something.
-                    icon_el.ref_classes(&["merman_icon_spin"]);
-                }
-                row.ref_push(icon_el);
-            }
-            for (text, color, font) in &entry.spans {
-                row.ref_push(
-                    el("span")
-                        .classes(&["merman_span"])
-                        .attr("style", &format!("color: {}; font-family: {}; white-space: pre", color, font))
-                        .text(text),
-                );
-            }
-            row.ref_push(el("span").classes(&["merman_name"]).text(&entry.text));
-            for (glyph, title) in &entry.marks {
-                row.ref_push(
-                    el("span").classes(&["merman_icon", "merman_mark"]).attr("title", title).text(glyph),
-                );
-            }
-            return row;
-        }).collect::<Vec<_>>();
-        rows.ref_clear();
-        rows.ref_extend(new_rows);
-        let panel = panel.raw();
-        let Some(row) = panel.query_selector(".merman_row_select").ok().flatten() else {
+        attached.row_els = self.rows.iter().enumerate().map(|(i, row)| {
+            return presentation_list_row(PresentationListRow {
+                icon: row.icon,
+                spans: row.spans.clone(),
+                text: row.text.clone(),
+                marks: row.marks.clone(),
+                faded: row.faded,
+                selected: self.selected == Some(i),
+            }).root;
+        }).collect();
+        attached.rows.ref_extend(attached.row_els.clone());
+        let Some(row) = self.selected.and_then(|i| attached.row_els.get(i)) else {
             return;
         };
-        let row: HtmlElement = row.dyn_into().unwrap();
+        let panel = attached.panel.raw();
+        let row: HtmlElement = row.raw().dyn_into().unwrap();
         let top = row.offset_top() as f64;
         let bottom = top + row.offset_height() as f64;
         let view_top = panel.scroll_top() as f64;
@@ -170,34 +171,21 @@ impl List {
         if e.button() != 0 {
             return PanelResult::Ignored;
         }
-        let Some(target) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+        let Some(target) = e.target().and_then(|t| t.dyn_into::<Node>().ok()) else {
             return PanelResult::Ignored;
         };
-        let Some(row) = target.closest(".merman_row").ok().flatten() else {
+        let Some(attached) = self.attached.as_ref() else {
             return PanelResult::Ignored;
         };
-        let Some((_, rows)) = self.attached.as_ref() else {
+        let Some(index) = attached.row_els.iter().position(|row| row.raw().contains(Some(&target))) else {
             return PanelResult::Ignored;
         };
-        let children = rows.raw().children();
-        let index =
-            (0 .. children.length()).find(|i| children.item(*i).is_some_and(|c| c.is_same_node(Some(&row))));
-        let Some(index) = index else {
-            return PanelResult::Ignored;
-        };
-        return self.list_select(index as usize);
+        return self.list_select(index);
     }
 
-    pub fn list_new(
-        keys: Keymap,
-        class: &'static str,
-        empty: &'static str,
-        rows: Vec<ListRow>,
-        selected: Option<usize>,
-    ) -> List {
+    pub fn list_new(keys: Keymap, empty: &'static str, rows: Vec<ListRow>, selected: Option<usize>) -> List {
         return List {
             attached: None,
-            class: class,
             empty: empty,
             keys: keys,
             pending: vec![],
@@ -220,8 +208,8 @@ impl List {
 
 pub struct ListRow {
     pub faded: bool,
-    pub icon: Option<&'static str>,
-    pub marks: Vec<(&'static str, String)>,
-    pub spans: Vec<(String, String, String)>,
+    pub icon: Option<Icon>,
+    pub marks: Vec<ListMark>,
+    pub spans: Vec<ListSpan>,
     pub text: String,
 }

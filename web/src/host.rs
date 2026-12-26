@@ -33,6 +33,17 @@ use {
             },
             prompt::PromptPanel,
         },
+        presentation::{
+            Icon,
+            PresentationApp,
+            PresentationPanelFocusSet,
+            PresentationStatusButton,
+            presentation_app,
+            presentation_panel_focus_set,
+            presentation_panels,
+            presentation_status,
+            presentation_status_button,
+        },
     },
     futures::{
         channel::oneshot::Receiver,
@@ -92,7 +103,6 @@ use {
     },
     rooting::{
         El,
-        el,
         spawn_rooted,
     },
     std::{
@@ -202,7 +212,7 @@ pub fn host_code(
     })();
     match built {
         Ok((syntax, document)) => {
-            return CodePanel::code_new(host.keys.clone(), path, syntax, document, select, edit);
+            return CodePanel::code_new(host.keys.clone(), path, syntax, document, select, edit, true);
         },
         Err(e) => return Rc::new(ErrorPanel::error_new(path, false, &e)),
     }
@@ -244,24 +254,24 @@ fn host_editors_open(host: &Rc<Host>, index: usize) {
     let path = host.panels.borrow()[index].panel_path();
     let choices = host_editor_choices(&workspace.lang, &path);
     let mut rows = vec![MenuRow {
-        icon: Some("\u{e86f}"),
+        icon: Some(Icon::Code),
         target: None,
         text: "Code".to_string(),
     }];
     for choice in &choices {
         rows.push(match choice {
             EditorChoice::Input(editor) => MenuRow {
-                icon: Some("\u{e3c9}"),
+                icon: Some(Icon::Edit),
                 target: None,
                 text: editor.meta.name.clone(),
             },
             EditorChoice::Output(LangEditorOutput::Unique) => MenuRow {
-                icon: Some("\u{e87b}"),
+                icon: Some(Icon::Extension),
                 target: None,
                 text: "Export: its own editor".to_string(),
             },
             EditorChoice::Output(LangEditorOutput::Shared(editor)) => MenuRow {
-                icon: Some("\u{e87b}"),
+                icon: Some(Icon::Extension),
                 target: None,
                 text: format!("Export: {}", editor.meta.name),
             },
@@ -602,11 +612,9 @@ fn host_locks_reconcile(host: &Rc<Host>) {
 }
 
 pub fn host_new(keys: Keymap, theme: SpecTheme, open: HostOpen) -> Rc<Host> {
-    let back =
-        el("span").classes(&["merman_status_icon", "merman_status_back"]).attr("title", "Back").text("\u{e5c4}");
-    let status_ai = el("span");
-    let status_panel = el("div").classes(&["merman_status_panel"]);
-    let element = el("div").classes(&["merman_panels"]);
+    let status = presentation_status();
+    let back = status.back;
+    let element = presentation_panels().root;
     let host = Rc::new(Host {
         animation: RefCell::new(None),
         animation_start: Cell::new(0.),
@@ -627,21 +635,15 @@ pub fn host_new(keys: Keymap, theme: SpecTheme, open: HostOpen) -> Rc<Host> {
         panels: RefCell::new(vec![]),
         parent_request: RefCell::new(None),
         reloads: RefCell::new(HashMap::new()),
-        root: el("div")
-            .classes(&["merman_root"])
-            .push(
-                el("div")
-                    .classes(&["merman_status"])
-                    .push(back.clone())
-                    .push(status_ai.clone())
-                    .push(status_panel.clone()),
-            )
-            .push(element.clone()),
+        root: presentation_app(PresentationApp {
+            status: status.root,
+            panels: element.clone(),
+        }).root,
         selections: RefCell::new(HashMap::new()),
         shown: RefCell::new(vec![]),
         start_focus: RefCell::new(None),
-        status_ai: status_ai,
-        status_panel: status_panel,
+        status_ai: status.ai,
+        status_panel: status.panel,
         theme: Rc::new(theme),
         workspace: RefCell::new(None),
     });
@@ -699,34 +701,6 @@ pub fn host_new(keys: Keymap, theme: SpecTheme, open: HostOpen) -> Rc<Host> {
             host.history_navigating.set(false);
         }
     }));
-    if js_sys::Reflect::get(&window(), &JsValue::from_str("mermanWebview")).ok().and_then(|v| v.as_bool()) ==
-        Some(true) {
-        host
-            .element
-            .ref_own(
-                |_| EventListener::new_with_options(
-                    &document(),
-                    "mouseup",
-                    EventListenerOptions::enable_prevent_default(),
-                    {
-                        let host: Weak<Host> = Rc::downgrade(&host);
-                        move |e| {
-                            let Some(host) = host.upgrade() else {
-                                return;
-                            };
-                            let e: &MouseEvent = e.dyn_ref().unwrap();
-                            let action = match e.button() {
-                                3 => Action::HistoryBack,
-                                4 => Action::HistoryForward,
-                                _ => return,
-                            };
-                            e.prevent_default();
-                            host_result(&host, host.focus.get(), PanelResult::Unused(action));
-                        }
-                    },
-                ),
-            );
-    }
     host.element.ref_on_resize({
         let host: Weak<Host> = Rc::downgrade(&host);
         move |_, _, _| {
@@ -862,7 +836,7 @@ pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
             path: host.panels.borrow()[index].panel_path(),
             rows: rows,
             select: None,
-            toolbar: vec![(Action::PluginToggle, "\u{e8f5}", "Enable or disable the selected plugin")],
+            toolbar: vec![(Action::PluginToggle, Icon::VisibilityOff, "Enable or disable the selected plugin")],
             watch: vec![],
         });
         host_open_child(host, index, menu);
@@ -976,7 +950,7 @@ pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
                             for server in response.servers {
                                 for tool in server.tools {
                                     rows.push(MenuRow {
-                                        icon: Some("\u{e869}"),
+                                        icon: Some(Icon::Build),
                                         target: None,
                                         text: format!(
                                             "{}: {} \u{2014} {}",
@@ -1075,7 +1049,7 @@ pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
                                                         let mut rows = vec![];
                                                         for file in &response.applied {
                                                             rows.push(MenuRow {
-                                                                icon: Some("\u{e3c9}"),
+                                                                icon: Some(Icon::Edit),
                                                                 target: None,
                                                                 text: format!("Edited {}", file),
                                                             });
@@ -1501,7 +1475,10 @@ fn host_show(host: &Rc<Host>) {
         let style = entry.element.raw().dyn_into::<HtmlElement>().unwrap().style();
         _ = style.set_property("width", &format!("{}px", panel_width));
         _ = style.set_property("left", &format!("{}px", entry.from.round()));
-        entry.element.ref_modify_classes(&[("merman_panel_focus", i == focus)]);
+        presentation_panel_focus_set(PresentationPanelFocusSet {
+            root: entry.element.clone(),
+            focused: i == focus,
+        });
     }
     drop(shown);
     drop(panels);
@@ -1541,6 +1518,16 @@ pub fn host_start(host: &Rc<Host>, root: Rc<dyn Panel>) {
 }
 
 fn host_status_refresh(host: &Rc<Host>) {
+    fn host_status_button(icon: Icon, title: &str) -> El {
+        return presentation_status_button(PresentationStatusButton {
+            icon: icon,
+            title: title.to_string(),
+            spin: false,
+            off: false,
+            badge: None,
+        }).root;
+    }
+
     host.status_panel.ref_clear();
     let panel = host.panels.borrow().get(host.focus.get()).cloned();
     let Some(panel) = panel else {
@@ -1554,56 +1541,40 @@ fn host_status_refresh(host: &Rc<Host>) {
         host
             .status_panel
             .ref_push(
-                el("span")
-                    .classes(&["merman_status_icon"])
-                    .attr("title", &format!("Read only: another page ({}) is editing this file", holder))
-                    .text("\u{e897}"),
+                host_status_button(Icon::Lock, &format!("Read only: another page ({}) is editing this file", holder)),
             );
     }
     if host_workspace_contains(&workspace, &path) && Lang::lang_path_relevant(&path) {
         if workspace.lang.lang_is_root(&path) {
             host
                 .status_panel
-                .ref_push(
-                    el("span")
-                        .classes(&["merman_status_icon"])
-                        .attr("title", "A root: the language server builds this file")
-                        .text("\u{e838}"),
-                );
+                .ref_push(host_status_button(Icon::Star, "A root: the language server builds this file"));
         } else if !workspace.lang.lang_reachable(&path) {
             host
                 .status_panel
-                .ref_push(
-                    el("span")
-                        .classes(&["merman_status_icon"])
-                        .attr("title", "Not built: no root imports this file")
-                        .text("\u{e83a}"),
-                );
+                .ref_push(host_status_button(Icon::StarBorder, "Not built: no root imports this file"));
         }
     }
     let Some(file) = workspace.lang.lang_file(&path) else {
         return;
     };
     if !file.dirty.is_empty() {
-        host
-            .status_panel
-            .ref_push(
-                el("span")
-                    .classes(&["merman_status_icon", "merman_status_spin"])
-                    .attr("title", "Compiling")
-                    .text("\u{e863}"),
-            );
+        host.status_panel.ref_push(presentation_status_button(PresentationStatusButton {
+            icon: Icon::Autorenew,
+            title: "Compiling".to_string(),
+            spin: true,
+            off: false,
+            badge: None,
+        }).root);
     }
     let errors = workspace.lang.lang_errors(&path).len();
-    let logs =
-        el("span")
-            .classes(&["merman_status_icon", "merman_status_badge_holder"])
-            .attr("title", "Compile logs and errors")
-            .text("\u{e0ee}");
-    if errors > 0 {
-        logs.ref_push(el("span").classes(&["merman_status_badge"]).text(&errors.to_string()));
-    }
-    logs.ref_modify_classes(&[("merman_status_off", !workspace.lang.lang_running())]);
+    let logs = presentation_status_button(PresentationStatusButton {
+        icon: Icon::ListAlt,
+        title: "Compile logs and errors".to_string(),
+        spin: false,
+        off: !workspace.lang.lang_running(),
+        badge: (errors > 0).then(|| errors.to_string()),
+    }).root;
     logs.ref_on("click", {
         let host: Weak<Host> = Rc::downgrade(host);
         let path = path.clone();
@@ -1630,11 +1601,7 @@ fn host_status_refresh(host: &Rc<Host>) {
     });
     host.status_panel.ref_push(logs);
     if !host_editor_choices(&workspace.lang, &path).is_empty() {
-        let button =
-            el("span")
-                .classes(&["merman_status_icon"])
-                .attr("title", "Choose the file's editor")
-                .text("\u{e87b}");
+        let button = host_status_button(Icon::Extension, "Choose the file's editor");
         button.ref_on("click", {
             let host: Weak<Host> = Rc::downgrade(host);
             move |_| {
@@ -1723,10 +1690,9 @@ pub fn host_workspace_new(
     lang_projects: Vec<LangServerProject>,
     plugins: Vec<Plugin>,
     editor_defaults: EditorDefaults,
-    single_session: bool,
 ) -> Rc<HostWorkspace> {
     return Rc::new(HostWorkspace {
-        ai: Ai::ai_new(keys, client.clone(), single_session),
+        ai: Ai::ai_new(keys, client.clone()),
         lang: Lang::lang_new(client.clone(), lang_projects, plugins, editor_defaults),
         held: RefCell::new(HashSet::new()),
         locks: RefCell::new(
@@ -1742,6 +1708,43 @@ pub fn host_workspace_new(
 }
 
 pub fn host_workspace_set(host: &Rc<Host>, workspace: Option<Rc<HostWorkspace>>) {
+    fn host_status_ai_refresh(host: &Rc<Host>) {
+        host.status_ai.ref_clear();
+        let Some(workspace) = host_workspace(host) else {
+            return;
+        };
+        let status = workspace.ai.status.get();
+        let (icon, title) = match status {
+            AiStatus::Off => (Icon::ChatBubble, "No Claude session"),
+            AiStatus::Thinking => (
+                Icon::HourglassEmpty,
+                "Claude is thinking; editing is paused until the session is cleared",
+            ),
+            AiStatus::Waiting => (
+                Icon::Chat,
+                "Claude is waiting for you; editing is paused until the session is cleared",
+            ),
+        };
+        let button = presentation_status_button(PresentationStatusButton {
+            icon: icon,
+            title: title.to_string(),
+            spin: false,
+            off: status == AiStatus::Off,
+            badge: None,
+        }).root;
+        button.ref_on("click", {
+            let host: Weak<Host> = Rc::downgrade(host);
+            move |_| {
+                let Some(host) = host.upgrade() else {
+                    return;
+                };
+                host_ai_open(&host, host.focus.get());
+            }
+        });
+        host.status_ai.ref_push(button);
+        return;
+    }
+
     fn host_connect(host: &Rc<Host>, workspace: &Rc<HostWorkspace>) {
         let location = window().location();
         let scheme = if location.protocol().unwrap() == "https:" {
@@ -1898,6 +1901,7 @@ pub fn host_workspace_set(host: &Rc<Host>, workspace: Option<Rc<HostWorkspace>>)
                 return;
             };
             host_editable_refresh(&host);
+            host_status_ai_refresh(&host);
         }
     }));
     *workspace.lang.changed.borrow_mut() = Some(Rc::new({
@@ -1930,18 +1934,9 @@ pub fn host_workspace_set(host: &Rc<Host>, workspace: Option<Rc<HostWorkspace>>)
             }
         }
     }));
-    workspace.ai.icon.ref_on("click", {
-        let host: Weak<Host> = Rc::downgrade(host);
-        move |_| {
-            let Some(host) = host.upgrade() else {
-                return;
-            };
-            host_ai_open(&host, host.focus.get());
-        }
-    });
-    host.status_ai.ref_push(workspace.ai.icon.clone());
     workspace.ai.ai_load();
     *host.workspace.borrow_mut() = Some(workspace.clone());
+    host_status_ai_refresh(host);
     host_connect(host, &workspace);
     return;
 }

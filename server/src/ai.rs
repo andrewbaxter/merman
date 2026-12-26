@@ -20,12 +20,6 @@ use {
         EventAi,
         EventAiStatus,
     },
-    notify_rust::{
-        Notification,
-        NotificationHandle,
-        Timeout,
-        Urgency,
-    },
     std::{
         io::Write,
         path::{
@@ -119,36 +113,6 @@ pub fn ai_message(log: &Path, events: &Events, role: AiRole, text: String) -> Re
     return Ok(());
 }
 
-pub fn ai_notify(ai: &Arc<Ai>, status: AiStatus, summary: &str, body: String) {
-    if !ai.sandbox.notify {
-        return;
-    }
-    let mut notification = Notification::new();
-    notification
-        .appname("merman")
-        .summary(summary)
-        .body(&body.chars().take(300).collect::<String>())
-        .timeout(Timeout::Never)
-        .urgency(Urgency::Critical);
-    tokio::spawn({
-        let ai = ai.clone();
-        async move {
-            let Ok(handle) = notification.show_async().await else {
-                return;
-            };
-            let mut state = ai.state.lock().await;
-            if state.status != status {
-                handle.close_async().await;
-                return;
-            }
-            if let Some(old) = state.notification.replace(handle) {
-                old.close_async().await;
-            }
-        }
-    });
-    return;
-}
-
 pub fn ai_spawn(ai: &Arc<Ai>, id: String, from: AiFrom) -> Result<AiSession, loga::Error> {
     std::fs::create_dir_all(
         &ai.logs,
@@ -223,14 +187,8 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, from: AiFrom) -> Result<AiSession, log
     for (key, value) in &ai.sandbox.env {
         cmd.arg("--setenv").arg(key).arg(value);
     }
-    let credential = match &ai.sandbox.credential {
-        Some(mint) => {
-            let credential = mint()?;
-            cmd.arg("--setenv").arg("MERMAN_API_TOKEN").arg(&credential.token);
-            Some(credential.revoke)
-        },
-        None => None,
-    };
+    let credential = (ai.sandbox.credential)()?;
+    cmd.arg("--setenv").arg("MERMAN_API_TOKEN").arg(&credential.token);
     let mut prompt =
         "The user is editing this project's syntax tree files in the merman editor and refers to \
             places in them as FILE#REF. REF is an id, naming the JSON object whose `id` it is, then a jq path \
@@ -324,13 +282,11 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, from: AiFrom) -> Result<AiSession, log
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
-            if let Some(revoke) = credential {
-                revoke();
-            }
+            (credential.revoke)();
             return Err(e.context("Error starting claude in the sandbox"));
         },
     };
-    let revoke = credential;
+    let revoke = Some(credential.revoke);
     let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
@@ -426,33 +382,25 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, from: AiFrom) -> Result<AiSession, log
                                     value["result"].as_str().unwrap_or("Claude reported an error").to_string(),
                                 );
                         }
-                        if let Some(turns) = &ai.sandbox.turns {
-                            if let Some(prompt) = turns.after_result(&id, &log).await {
-                                let mut state = ai.state.lock().await;
-                                let Some(session) = state.session.as_mut() else {
-                                    return;
-                                };
-                                _ = ai_message(&log, &ai.events, AiRole::User, prompt.clone());
-                                let line = serde_json::json!({
-                                    "type": "user",
-                                    "message": {
-                                        "role": "user",
-                                        "content": prompt
-                                    }
-                                });
-                                if session.stdin.write_all(format!("{}\n", line).as_bytes()).await.is_ok() {
-                                    continue;
+                        if let Some(prompt) = ai.sandbox.turns.after_result(&id, &log).await {
+                            let mut state = ai.state.lock().await;
+                            let Some(session) = state.session.as_mut() else {
+                                return;
+                            };
+                            _ = ai_message(&log, &ai.events, AiRole::User, prompt.clone());
+                            let line = serde_json::json!({
+                                "type": "user",
+                                "message": {
+                                    "role": "user",
+                                    "content": prompt
                                 }
+                            });
+                            if session.stdin.write_all(format!("{}\n", line).as_bytes()).await.is_ok() {
+                                continue;
                             }
                         }
                         let mut state = ai.state.lock().await;
                         ai_status_set(&mut state, &ai.events, AiStatus::Waiting);
-                        ai_notify(
-                            &ai,
-                            AiStatus::Waiting,
-                            "Claude is waiting for you",
-                            value["result"].as_str().unwrap_or_default().to_string(),
-                        );
                     },
                     _ => { },
                 }
@@ -475,11 +423,10 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, from: AiFrom) -> Result<AiSession, log
             } else {
                 format!("Claude exited ({}):\n{}", status, stderr)
             };
-            _ = ai_message(&log, &ai.events, AiRole::System, text.clone());
+            _ = ai_message(&log, &ai.events, AiRole::System, text);
             ai_status_set(&mut state, &ai.events, AiStatus::Off);
             drop(state);
             langservers_pause(&ai.langservers, false).await;
-            ai_notify(&ai, AiStatus::Off, "Claude exited", text);
         }
     });
     return Ok(AiSession {
@@ -494,11 +441,6 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, from: AiFrom) -> Result<AiSession, log
 
 pub fn ai_status_set(state: &mut AiState, events: &Events, status: AiStatus) {
     state.status = status;
-    if let Some(notification) = state.notification.take() {
-        tokio::spawn(async move {
-            notification.close_async().await;
-        });
-    }
     events.events_publish(Event::AiStatus(EventAiStatus { status: status }));
     return;
 }
@@ -523,30 +465,12 @@ pub struct AiResume {
 }
 
 pub struct AiSandbox {
-    pub credential: Option<Box<dyn Fn() -> Result<AiCredential, loga::Error> + Send + Sync>>,
+    pub credential: Box<dyn Fn() -> Result<AiCredential, loga::Error> + Send + Sync>,
     pub env: Vec<(String, String)>,
-    pub notify: bool,
     pub prompt: String,
     pub roots: Vec<PathBuf>,
-    pub turns: Option<Arc<dyn AiTurns>>,
+    pub turns: Arc<dyn AiTurns>,
     pub writable: Vec<PathBuf>,
-}
-
-impl AiSandbox {
-    pub fn ai_sandbox_host() -> AiSandbox {
-        return AiSandbox {
-            credential: None,
-            env: vec![],
-            notify: true,
-            prompt: String::new(),
-            roots: ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt", "/run/current-system"]
-                .into_iter()
-                .map(PathBuf::from)
-                .collect(),
-            turns: None,
-            writable: vec![],
-        };
-    }
 }
 
 pub struct AiSession {
@@ -568,7 +492,6 @@ impl Drop for AiSession {
 }
 
 pub struct AiState {
-    pub notification: Option<NotificationHandle>,
     pub session: Option<AiSession>,
     pub status: AiStatus,
 }

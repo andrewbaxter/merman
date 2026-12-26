@@ -17,10 +17,12 @@ use {
             conflict::ConflictPanel,
             error::ErrorPanel,
             panel_key_stroke,
-            toolbar::{
-                toolbar_action,
-                toolbar_new,
-            },
+            toolbar::Toolbar,
+        },
+        presentation::{
+            Icon,
+            PresentationCodeDetails,
+            presentation_code_details,
         },
     },
     gloo_events::{
@@ -487,6 +489,7 @@ impl CodePanel {
         document: Document,
         select: Option<String>,
         edit: Option<CodeEdit>,
+        ask: bool,
     ) -> Rc<CodePanel> {
         return Rc::new_cyclic(|this: &Weak<CodePanel>| {
             fn code_in_details(e: &MouseEvent) -> bool {
@@ -506,8 +509,10 @@ impl CodePanel {
                 choices: edit
                     .as_ref()
                     .map(|_| (Rc::new(ChoicesPanel::choices_new(keys.clone(), syntax.clone())), false)),
+                ask: ask,
                 details_atom: None,
                 details_errors: Rc::new(RefCell::new(vec![])),
+                details_toolbar: Rc::new(RefCell::new(None)),
                 errors: vec![],
                 errors_by_atom: HashMap::new(),
                 marks: vec![],
@@ -863,7 +868,8 @@ impl Panel for CodePanel {
     }
 
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult {
-        if toolbar_action(e).as_deref() == Some("ai") {
+        let toolbar = self.0.borrow().details_toolbar.clone();
+        if toolbar.borrow().as_ref().and_then(|t| t.toolbar_action(e)).is_some() {
             return PanelResult::Unused(Action::AiOpenReference);
         }
         return PanelResult::Ignored;
@@ -935,10 +941,12 @@ fn select_initial(ctx: &mut Context, select: &mut Option<String>) {
 }
 
 struct State {
+    ask: bool,
     choices: Option<(Rc<ChoicesPanel>, bool)>,
     context: Option<Context>,
     details_atom: Option<AtomId>,
     details_errors: Rc<RefCell<Vec<String>>>,
+    details_toolbar: Rc<RefCell<Option<Toolbar<()>>>>,
     document: Option<Document>,
     edit: Option<EditState>,
     errors: Vec<CompileError>,
@@ -1008,28 +1016,30 @@ impl State {
         let (inset_x, inset_y) =
             convert.direction_unconvert(self.syntax.spec_root.pad.converse_start.round(), 0., 0., 0.);
         let details_errors = self.details_errors.clone();
+        let details_toolbar = self.details_toolbar.clone();
+        let ask = self.ask;
         let display = DisplayWeb {
             convert: convert,
             details: Rc::new(move || {
-                let details =
-                    el("div")
-                        .push(toolbar_new(&[("ai", "\u{e0ca}", "Ask Claude about the cursor's location")]))
-                        .attr(
-                            "style",
-                            &format!(
-                                "position: relative; left: max(0px, calc({}px - var(--merman-spacing-details))); top: {}px",
-                                inset_x,
-                                inset_y
-                            ),
-                        );
-                let errors = details_errors.borrow();
-                if !errors.is_empty() {
-                    let list = el("div").classes(&["merman_details_errors"]);
-                    for error in errors.iter() {
-                        list.ref_push(el("div").classes(&["merman_error"]).text(error));
-                    }
-                    details.ref_push(list);
-                }
+                let toolbar =
+                    ask.then(
+                        || Toolbar::toolbar_new(
+                            vec![((), Icon::ChatBubble, "Ask Claude about the cursor's location")],
+                        ),
+                    );
+                let details = presentation_code_details(PresentationCodeDetails {
+                    toolbar: toolbar.as_ref().map(|t| t.root.clone()),
+                    errors: details_errors.borrow().clone(),
+                }).root;
+                *details_toolbar.borrow_mut() = toolbar;
+                details.ref_attr(
+                    "style",
+                    &format!(
+                        "position: relative; left: max(0px, calc({}px - var(--merman-spacing-details))); top: {}px",
+                        inset_x,
+                        inset_y
+                    ),
+                );
                 return details;
             }),
             root: self.shift.clone(),

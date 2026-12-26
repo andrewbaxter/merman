@@ -1,12 +1,15 @@
 use {
-    crate::panels::{
-        Panel,
-        PanelChange,
-        PanelResult,
-        list::{
-            List,
-            ListRow,
+    crate::{
+        panels::{
+            Panel,
+            PanelChange,
+            PanelResult,
+            list::{
+                List,
+                ListRow,
+            },
         },
+        presentation::ListSpan,
     },
     merman_core::{
         gap::GapChoices,
@@ -28,10 +31,7 @@ pub struct ChoicesPanel(RefCell<List>, Rc<Syntax>);
 
 impl ChoicesPanel {
     pub fn choices_new(keys: Keymap, syntax: Rc<Syntax>) -> ChoicesPanel {
-        return ChoicesPanel(
-            RefCell::new(List::list_new(keys, "merman_panel_choices", "Nothing matches", vec![], None)),
-            syntax,
-        );
+        return ChoicesPanel(RefCell::new(List::list_new(keys, "Nothing matches", vec![], None)), syntax);
     }
 
     pub fn choices_set(&self, choices: &GapChoices) {
@@ -42,7 +42,11 @@ impl ChoicesPanel {
             icon: None,
             spans: c.preview.iter().map(|(text, style)| {
                 let style = self.1.syntax_style(style.unwrap_or(0));
-                return (text.clone(), style.color.clone(), style.font.family.clone());
+                return ListSpan {
+                    text: text.clone(),
+                    color: style.color.clone(),
+                    font: style.font.family.clone(),
+                };
             }).collect(),
             text: if c.preview.is_empty() {
                 c.name.clone()
@@ -58,7 +62,7 @@ impl ChoicesPanel {
 
 impl Panel for ChoicesPanel {
     fn panel_attach(&self) -> El {
-        return self.0.borrow_mut().list_attach();
+        return self.0.borrow_mut().list_attach(None, vec![]);
     }
 
     fn panel_changed(&self, _path: &str) -> Option<PanelChange> {

@@ -7,11 +7,21 @@ use {
             PanelResult,
             models::ModelsPanel,
             panel_key_stroke,
-            sessions::SessionsPanel,
-            toolbar::{
-                toolbar_action,
-                toolbar_new,
-            },
+            toolbar::Toolbar,
+        },
+        presentation::{
+            AiMessageKind,
+            AiSegment,
+            Icon,
+            MarkdownMark,
+            PresentationAiMessage,
+            PresentationAiOlder,
+            PresentationAiTool,
+            PresentationPanelAi,
+            presentation_ai_message,
+            presentation_ai_older,
+            presentation_ai_tool,
+            presentation_panel_ai,
         },
     },
     gloo_render::{
@@ -23,7 +33,6 @@ use {
         AiMessage,
         AiRole,
         AiStatus,
-        ReqAiClear,
         ReqAiHistory,
         ReqAiSend,
     },
@@ -43,10 +52,7 @@ use {
         Parser,
         Tag,
     },
-    rooting::{
-        El,
-        el,
-    },
+    rooting::El,
     std::{
         cell::{
             Cell,
@@ -76,7 +82,6 @@ pub struct Ai {
     element: El,
     focused: Cell<bool>,
     history: Cell<bool>,
-    pub icon: El,
     input: El,
     keys: Keymap,
     log: El,
@@ -84,11 +89,11 @@ pub struct Ai {
     messages_el: El,
     older: El,
     open: RefCell<HashSet<usize>>,
-    single_session: bool,
     start: Cell<usize>,
     pub status: Cell<AiStatus>,
     stick: Cell<bool>,
     this: Weak<Ai>,
+    toolbar: Toolbar<AiToolbarAction>,
 }
 
 impl Ai {
@@ -96,27 +101,6 @@ impl Ai {
         let input = html(&self.input);
         input.set_inner_text(&format!("{}{}", input.inner_text(), text));
         self.ai_focus();
-        return;
-    }
-
-    fn ai_clear(self: &Rc<Self>) {
-        wasm_bindgen_futures::spawn_local({
-            let ai = self.clone();
-            async move {
-                if let Err(e) = ai.client.client_send(ReqAiClear {}).await {
-                    ai.ai_message(AiMessage {
-                        role: AiRole::System,
-                        text: e,
-                        time: js_sys::Date::now() as u64,
-                    });
-                    return;
-                }
-                ai.messages.borrow_mut().clear();
-                ai.open.borrow_mut().clear();
-                ai.history.set(false);
-                ai.ai_render(false);
-            }
-        });
         return;
     }
 
@@ -158,43 +142,40 @@ impl Ai {
         return;
     }
 
-    pub fn ai_new(keys: Keymap, client: Client, single_session: bool) -> Rc<Ai> {
-        let icon = el("span").classes(&["merman_status_icon"]);
-        let mut buttons = vec![];
-        if !single_session {
-            buttons.push(("clear", "\u{e0b8}", "Clear: start a new session"));
-        }
-        buttons.push(("compact", "\u{e94d}", "Compact: summarize the session so far to free up context"));
-        if !single_session {
-            buttons.push(("sessions", "\u{e889}", "Session: resume an earlier session"));
-        }
-        buttons.push(("model", "\u{ea4a}", "Model: choose the model"));
-        let toolbar = toolbar_new(&buttons);
-        let older = el("div").classes(&["merman_ai_older"]).attr("hidden", "");
-        let messages_el = el("div").classes(&["merman_ai_messages"]);
-        let log = el("div").classes(&["merman_ai_log"]).push(older.clone()).push(messages_el.clone());
-        let input = el("div").classes(&["merman_ai_input"]).attr("contenteditable", "true");
-        let element = el("div").classes(&["merman_ai"]).push(toolbar).push(log.clone()).push(input.clone());
+    pub fn ai_new(keys: Keymap, client: Client) -> Rc<Ai> {
+        let toolbar =
+            Toolbar::toolbar_new(
+                vec![
+                    (
+                        AiToolbarAction::Compact,
+                        Icon::Compress,
+                        "Compact: summarize the session so far to free up context",
+                    ),
+                    (AiToolbarAction::Model, Icon::Psychology, "Model: choose the model"),
+                ],
+            );
+        let ret = presentation_panel_ai(PresentationPanelAi { toolbar: toolbar.root.clone() });
+        let older = ret.older;
+        let log = ret.log;
         let ai = Rc::new_cyclic(|this| Ai {
             attach_frame: RefCell::new(None),
             changed: RefCell::new(None),
             client: client,
-            element: element,
+            element: ret.root,
             focused: Cell::new(false),
             start: Cell::new(0),
             status: Cell::new(AiStatus::Off),
             stick: Cell::new(true),
-            icon: icon.clone(),
             log: log.clone(),
             older: older.clone(),
             open: RefCell::new(HashSet::new()),
-            messages_el: messages_el,
-            input: input.clone(),
+            messages_el: ret.messages,
+            input: ret.input,
             keys: keys,
             messages: RefCell::new(vec![]),
             history: Cell::new(false),
-            single_session: single_session,
             this: this.clone(),
+            toolbar: toolbar,
         });
         older.ref_on("click", {
             let ai: Weak<Ai> = Rc::downgrade(&ai);
@@ -228,7 +209,6 @@ impl Ai {
                 ai.ai_scroll();
             }
         });
-        ai.ai_status(AiStatus::Off);
         ai.ai_load();
         return ai;
     }
@@ -252,26 +232,34 @@ impl Ai {
             }
         }
         self.start.set(start);
+        self.older.ref_clear();
         if self.history.get() {
-            self.older.ref_remove_attr("hidden").ref_text("Show recent messages only");
+            self
+                .older
+                .ref_push(
+                    presentation_ai_older(PresentationAiOlder { text: "Show recent messages only".to_string() }).root,
+                );
         } else if start > 0 {
-            self.older.ref_remove_attr("hidden").ref_text(&format!("View {} older messages", start));
-        } else {
-            self.older.ref_attr("hidden", "");
+            self
+                .older
+                .ref_push(
+                    presentation_ai_older(
+                        PresentationAiOlder { text: format!("View {} older messages", start) },
+                    ).root,
+                );
         }
         let rows = messages[start..].iter().enumerate().map(|(i, m)| {
-            let role = match m.role {
-                AiRole::User => "merman_ai_user",
-                AiRole::Assistant => "merman_ai_assistant",
-                AiRole::Tool => "merman_ai_tool",
-                AiRole::System => "merman_ai_system",
-            };
             let time =
                 js_sys::Date::new(&JsValue::from_f64(m.time as f64))
                     .to_locale_time_string("default")
                     .as_string()
                     .unwrap_or_default();
-            let time = el("span").classes(&["merman_ai_time"]).text(&time);
+            let kind = match m.role {
+                AiRole::User => AiMessageKind::User,
+                AiRole::Assistant => AiMessageKind::Assistant,
+                AiRole::Tool => AiMessageKind::Tool,
+                AiRole::System => AiMessageKind::System,
+            };
             if m.role == AiRole::Tool {
                 let (name, input) = m.text.split_once(' ').unwrap_or((&m.text, ""));
                 let input_json = serde_json::from_str::<serde_json::Value>(input).unwrap_or_default();
@@ -285,18 +273,13 @@ impl Ai {
                         .next()
                         .unwrap_or_default();
                 let index = start + i;
-                let details =
-                    el("details")
-                        .classes(&["merman_ai_msg", role])
-                        .push(
-                            el("summary")
-                                .push(time)
-                                .push(el("span").classes(&["merman_ai_text"]).text(&format!("{} {}", name, gist))),
-                        )
-                        .push(el("div").classes(&["merman_ai_text"]).text(input));
-                if self.open.borrow().contains(&index) {
-                    details.ref_attr("open", "");
-                }
+                let details = presentation_ai_tool(PresentationAiTool {
+                    time: time,
+                    name: name.to_string(),
+                    gist: gist.to_string(),
+                    body: input.to_string(),
+                    open: self.open.borrow().contains(&index),
+                }).root;
                 details.ref_on("toggle", {
                     let ai = self.this.clone();
                     let details = details.weak();
@@ -313,22 +296,27 @@ impl Ai {
                 });
                 return details;
             }
-            let text = el("span").classes(&["merman_ai_text"]);
             if m.role == AiRole::System {
-                text.ref_text(&m.text);
-                return el("div").classes(&["merman_ai_msg", role]).push(time).push(text);
+                return presentation_ai_message(PresentationAiMessage {
+                    kind: kind,
+                    time: time,
+                    segments: vec![AiSegment {
+                        text: m.text.clone(),
+                        marks: vec![],
+                    }],
+                }).root;
             }
             let mut marks = vec![];
             for (event, range) in Parser::new_ext(&m.text, Options::ENABLE_STRIKETHROUGH).into_offset_iter() {
-                let class = match event {
-                    MdEvent::Start(Tag::Heading { .. }) => "merman_md_heading",
-                    MdEvent::Start(Tag::CodeBlock(_)) | MdEvent::Code(_) => "merman_md_code",
-                    MdEvent::Start(Tag::Link { .. }) => "merman_md_link",
-                    MdEvent::Start(Tag::Emphasis) => "merman_md_emphasis",
-                    MdEvent::Start(Tag::Strong) => "merman_md_strong",
+                let mark = match event {
+                    MdEvent::Start(Tag::Heading { .. }) => MarkdownMark::Heading,
+                    MdEvent::Start(Tag::CodeBlock(_)) | MdEvent::Code(_) => MarkdownMark::Code,
+                    MdEvent::Start(Tag::Link { .. }) => MarkdownMark::Link,
+                    MdEvent::Start(Tag::Emphasis) => MarkdownMark::Emphasis,
+                    MdEvent::Start(Tag::Strong) => MarkdownMark::Strong,
                     _ => continue,
                 };
-                marks.push((range, class));
+                marks.push((range, mark));
             }
             let mut cuts = vec![0, m.text.len()];
             for (range, _) in &marks {
@@ -337,16 +325,18 @@ impl Ai {
             }
             cuts.sort();
             cuts.dedup();
-            for cut in cuts.windows(2) {
-                let classes =
-                    marks
+            return presentation_ai_message(PresentationAiMessage {
+                kind: kind,
+                time: time,
+                segments: cuts.windows(2).map(|cut| AiSegment {
+                    text: m.text[cut[0] .. cut[1]].to_string(),
+                    marks: marks
                         .iter()
                         .filter(|(range, _)| range.start <= cut[0] && cut[1] <= range.end)
-                        .map(|(_, class)| *class)
-                        .collect::<Vec<_>>();
-                text.ref_push(el("span").classes(&classes).text(&m.text[cut[0] .. cut[1]]));
-            }
-            return el("div").classes(&["merman_ai_msg", role]).push(time).push(text);
+                        .map(|(_, mark)| *mark)
+                        .collect(),
+                }).collect(),
+            }).root;
         }).collect::<Vec<_>>();
         self.messages_el.ref_clear();
         self.messages_el.ref_extend(rows);
@@ -378,26 +368,7 @@ impl Ai {
         return;
     }
 
-    fn ai_sessions(&self) -> PanelResult {
-        return PanelResult::Open(
-            Rc::new(SessionsPanel::sessions_new(self.keys.clone(), self.client.clone(), self.this.clone())),
-        );
-    }
-
     pub fn ai_status(&self, status: AiStatus) {
-        let (glyph, title) = match status {
-            AiStatus::Off => ("\u{e0ca}", "No Claude session"),
-            AiStatus::Thinking => ("\u{e88b}", "Claude is thinking; editing is paused until the session is cleared"),
-            AiStatus::Waiting => (
-                "\u{e0b7}",
-                "Claude is waiting for you; editing is paused until the session is cleared",
-            ),
-        };
-        self
-            .icon
-            .ref_text(glyph)
-            .ref_attr("title", title)
-            .ref_modify_classes(&[("merman_status_off", status == AiStatus::Off)]);
         if self.status.replace(status) == status {
             return;
         }
@@ -423,7 +394,7 @@ impl Panel for Ai {
                 }
             }
         }));
-        return el("div").classes(&["merman_panel", "merman_panel_ai"]).push(self.element.clone());
+        return self.element.clone();
     }
 
     fn panel_changed(&self, _path: &str) -> Option<PanelChange> {
@@ -463,13 +434,6 @@ impl Panel for Ai {
             let Some(ai) = self.this.upgrade() else {
                 return PanelResult::Used;
             };
-            if text == "/clear" && !self.single_session {
-                ai.ai_clear();
-                return PanelResult::Used;
-            }
-            if text == "/resume" && !self.single_session {
-                return self.ai_sessions();
-            }
             ai.ai_send(text);
             return PanelResult::Used;
         }
@@ -490,14 +454,12 @@ impl Panel for Ai {
         let Some(ai) = self.this.upgrade() else {
             return PanelResult::Ignored;
         };
-        match toolbar_action(e).as_deref() {
-            Some("clear") => ai.ai_clear(),
-            Some("compact") => ai.ai_send("/compact".to_string()),
-            Some("sessions") => return self.ai_sessions(),
-            Some("model") => return PanelResult::Open(
+        match self.toolbar.toolbar_action(e) {
+            Some(AiToolbarAction::Compact) => ai.ai_send("/compact".to_string()),
+            Some(AiToolbarAction::Model) => return PanelResult::Open(
                 Rc::new(ModelsPanel::models_new(self.keys.clone(), self.this.clone())),
             ),
-            _ => return PanelResult::Ignored,
+            None => return PanelResult::Ignored,
         }
         return PanelResult::Used;
     }
@@ -523,6 +485,12 @@ impl Panel for Ai {
     fn panel_size(&self) -> f64 {
         return 30.;
     }
+}
+
+#[derive(Clone, Copy)]
+enum AiToolbarAction {
+    Compact,
+    Model,
 }
 
 fn html(e: &El) -> HtmlElement {

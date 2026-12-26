@@ -1,14 +1,17 @@
 use {
-    crate::panels::{
-        Panel,
-        PanelChange,
-        PanelResult,
-        panel_path_parent,
+    crate::{
+        panels::{
+            Panel,
+            PanelChange,
+            PanelResult,
+            panel_path_parent,
+        },
+        presentation::{
+            PresentationPanelError,
+            presentation_panel_error,
+        },
     },
-    rooting::{
-        El,
-        el,
-    },
+    rooting::El,
     web_sys::{
         KeyboardEvent,
         MouseEvent,
@@ -33,7 +36,7 @@ impl ErrorPanel {
 
 impl Panel for ErrorPanel {
     fn panel_attach(&self) -> El {
-        return el("pre").classes(&["merman_panel", "merman_error"]).text(&self.message);
+        return presentation_panel_error(PresentationPanelError { text: self.message.clone() }).root;
     }
 
     fn panel_changed(&self, path: &str) -> Option<PanelChange> {
@@ -51,8 +54,6 @@ impl Panel for ErrorPanel {
 
     fn panel_editable(&self, _editable: bool) { }
 
-    fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
-
     fn panel_focusable(&self) -> bool {
         return false;
     }
@@ -62,6 +63,8 @@ impl Panel for ErrorPanel {
     fn panel_key(&self, _e: &KeyboardEvent) -> PanelResult {
         return PanelResult::Ignored;
     }
+
+    fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
 
     fn panel_mouse(&self, _e: &MouseEvent) -> PanelResult {
         return PanelResult::Ignored;

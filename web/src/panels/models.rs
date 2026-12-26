@@ -54,14 +54,14 @@ impl ModelsPanel {
         }).collect();
         return ModelsPanel {
             ai: ai,
-            list: RefCell::new(List::list_new(keys, "merman_panel_models", "", rows, Some(0))),
+            list: RefCell::new(List::list_new(keys, "", rows, Some(0))),
         };
     }
 }
 
 impl Panel for ModelsPanel {
     fn panel_attach(&self) -> El {
-        return self.list.borrow_mut().list_attach();
+        return self.list.borrow_mut().list_attach(None, vec![]);
     }
 
     fn panel_changed(&self, _path: &str) -> Option<PanelChange> {

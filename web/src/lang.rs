@@ -2,6 +2,7 @@ use {
     crate::{
         client::Client,
         panels::menu::MenuRow,
+        presentation::Icon,
     },
     merman_api::{
         EditorDefaults,
@@ -354,13 +355,13 @@ fn lang_ext(path: &str) -> Option<String> {
 
 pub fn lang_plugin_row(plugin: &Plugin) -> MenuRow {
     let (icon, text) = match &plugin.kind {
-        PluginKind::Editor(editor) => ("\u{e3c9}", format!("Editor {} ({})", editor.name, plugin.id)),
+        PluginKind::Editor(editor) => (Icon::Edit, format!("Editor {} ({})", editor.name, plugin.id)),
     };
     return MenuRow {
         icon: Some(if plugin.enabled {
             icon
         } else {
-            "\u{e8f5}"
+            Icon::VisibilityOff
         }),
         target: None,
         text: if plugin.enabled {

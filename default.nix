@@ -1,6 +1,6 @@
-# Builds the merman cli (with the wasm viewer embedded) using crane.
+# Builds the merman forge (with the wasm viewer embedded) and merman-tool using crane.
 #
-#   nix-build          -> result/bin/merman
+#   nix-build          -> result/bin/merman-forge, result/bin/merman-tool
 #   nix-build -A web   -> just the wasm-bindgen output (merman_web.js, merman_web_bg.wasm)
 #
 # The crates are staged into a tree with only the files the build reads, so
@@ -20,7 +20,7 @@ let
   craneLib = import craneSrc { inherit pkgs; };
   version = "0.1.0";
 
-  # The claude cli the ai pane runs, at whatever version npm currently calls latest.
+  # The claude cli the ai panel runs, at whatever version npm currently calls latest.
   claudeCodePlatform =
     {
       x86_64-linux = "linux-x64";
@@ -52,7 +52,7 @@ let
 
   # The workspace with only what the build reads.
   stagedSources = pkgs.runCommand "merman-sources" { } ''
-    mkdir -p $out/cli/static
+    mkdir -p $out
     cp ${./Cargo.toml} $out/Cargo.toml
     cp ${./Cargo.lock} $out/Cargo.lock
     cp -r ${./core} $out/core
@@ -64,8 +64,6 @@ let
     cp -r ${./server/src} $out/server/src
     cp ${./server/Cargo.toml} $out/server/Cargo.toml
     cp ${./server/build.rs} $out/server/build.rs
-    cp ${./server/static/merman.css} $out/server/static/merman.css
-    cp ${./server/static/MaterialSymbolsOutlined-Light.woff2} $out/server/static/MaterialSymbolsOutlined-Light.woff2
     mkdir -p $out/forge/static
     cp -r ${./forge/src} $out/forge/src
     cp ${./forge/Cargo.toml} $out/forge/Cargo.toml
@@ -74,10 +72,6 @@ let
     mkdir -p $out/tool
     cp -r ${./tool/src} $out/tool/src
     cp ${./tool/Cargo.toml} $out/tool/Cargo.toml
-    cp -r ${./cli/src} $out/cli/src
-    cp ${./cli/Cargo.toml} $out/cli/Cargo.toml
-    cp ${./cli/static/demo.html} $out/cli/static/demo.html
-    cp ${./cli/static/ide.html} $out/cli/static/ide.html
     cp -r ${./syntaxes} $out/syntaxes
   '';
 
@@ -99,67 +93,24 @@ let
         pkgs.lld
         pkgs.wasm-bindgen-cli_0_2_121
       ];
+      # Everything a page needs to show merman, including an embedded code panel:
+      # the viewer, the components it builds its interface from, and their styles.
       installPhaseCommand = ''
         mkdir -p $out
         wasm-bindgen --target web --no-typescript --out-dir $out --out-name merman_web \
           target/wasm32-unknown-unknown/release/merman_web.wasm
+        cp web/static/merman.css web/static/style.js web/static/MaterialSymbolsOutlined-Light.woff2 $out/
       '';
     }
   );
 
-  # The staged tree plus the built viewer, which the cli embeds.
+  # The staged tree plus the built viewer, which the server embeds.
   stagedSourcesWithWeb = pkgs.runCommand "merman-sources-with-web" { } ''
     cp -r ${stagedSources} $out
     chmod -R u+w $out
     cp ${web}/merman_web.js ${web}/merman_web_bg.wasm $out/server/static/
   '';
 
-  # The webview window (wry/tao) needs gtk and webkitgtk.
-  cliNativeBuildInputs = [ pkgs.pkg-config ];
-  cliBuildInputs = [
-    pkgs.glib
-    pkgs.gtk3
-    pkgs.webkitgtk_4_1
-    pkgs.libsoup_3
-    pkgs.dbus
-    pkgs.cairo
-    pkgs.pango
-    pkgs.gdk-pixbuf
-    pkgs.atk
-    pkgs.xdotool
-  ];
-
-  cliArgs = {
-    pname = "merman";
-    inherit version;
-    src = stagedSources;
-    cargoLock = ./Cargo.lock;
-    cargoExtraArgs = "--locked -p merman";
-    cargoTestExtraArgs = "-p merman_core";
-    nativeBuildInputs = cliNativeBuildInputs;
-    buildInputs = cliBuildInputs;
-  };
-  cli = craneLib.buildPackage (
-    cliArgs
-    // {
-      src = stagedSourcesWithWeb;
-      cargoArtifacts = craneLib.buildDepsOnly cliArgs;
-      # The binary launches the webview at runtime, so it needs the gtk
-      # environment (gsettings schemas, gdk-pixbuf loaders) wrapped in. The ai
-      # pane needs bwrap, and its sandbox claude and merman-tool, on the PATH
-      # and, since every binary here lives in the store, the store bound
-      # read-only inside it.
-      nativeBuildInputs = cliNativeBuildInputs ++ [ pkgs.wrapGAppsHook3 ];
-      preFixup = ''
-        gappsWrapperArgs+=(--prefix PATH : "${pkgs.bubblewrap}/bin:${claudeCode}/bin:$out/bin" --set MERMAN_SANDBOX_RO /nix/store)
-      '';
-      passthru = {
-        inherit web claudeCode;
-      };
-    }
-  );
-
-  # The forge and merman-tool: no webview, so no gtk.
   forgeArgs = {
     pname = "merman-forge";
     inherit version;
@@ -250,15 +201,15 @@ let
       --set SSL_CERT_FILE ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
   '';
 in
-# `nix-shell default.nix` (the lint and dev shell) only needs the libraries the crates link, not a build of them.
+# `nix-shell default.nix` (the lint and dev shell) only needs the tools the build uses, not a build of the crates.
 if pkgs.lib.inNixShell then
   pkgs.mkShell {
-    nativeBuildInputs = cliNativeBuildInputs ++ [
+    nativeBuildInputs = [
       pkgs.lld
       pkgs.wasm-bindgen-cli_0_2_121
       pkgs.git
+      pkgs.typescript
     ];
-    buildInputs = cliBuildInputs;
   }
 else
-  cli // { inherit forge; }
+  forge // { inherit web claudeCode; }

@@ -23,7 +23,6 @@ hyper-tungstenite = "0.17"
 hyper = { version = "1", features = ["server", "http1"] }
 foyer = "0.22.6"
 uuid = { version = "1.26.1", features = ["v4"] }
-notify-rust = { version = "4.18.0", default-features = false, features = ["z-with-tokio"] }
 good-ormning = { version = "0.5.16", features = ["sqlite"] }
 rusqlite = "0.37"
 base64 = "0.22"

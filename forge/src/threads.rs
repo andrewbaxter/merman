@@ -464,7 +464,7 @@ pub async fn threads_workspace(forge: &Arc<Forge>, id: &str) -> Result<Arc<Works
             .collect::<Vec<_>>();
     let workspace = workspace_new(WorkspaceArgs {
         ai_sandbox: AiSandbox {
-            credential: Some(Box::new({
+            credential: Box::new({
                 let db = forge.store.db.clone();
                 let thread = id.to_string();
                 move || {
@@ -503,13 +503,12 @@ pub async fn threads_workspace(forge: &Arc<Forge>, id: &str) -> Result<Arc<Works
                         token: token,
                     });
                 }
-            })),
+            }),
             env: vec![("MERMAN_CONFIG".to_string(), forge.editor_path.to_string_lossy().into_owned())],
-            notify: false,
-            turns: Some(Arc::new(ThreadTurns {
+            turns: Arc::new(ThreadTurns {
                 forge: Arc::downgrade(forge),
                 id: id.to_string(),
-            })),
+            }),
             prompt: format!(" This directory is a thread of work: one git worktree per project, each named after its \
     project and on its own branch `merman/{}` made from a base branch: {}. Projects refer to each \
     other with relative paths (`../other/...`). Don't commit: the forge commits everything in the \

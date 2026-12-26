@@ -49,7 +49,6 @@ use {
     merman_api::{
         AiMessage,
         AiRole,
-        AiSessionInfo,
         AiStatus,
         EditorDefaults,
         ExportOpen,
@@ -58,11 +57,8 @@ use {
         LangServerProject,
         LangServerTools,
         ListEntry,
-        RespAiClear,
         RespAiHistory,
-        RespAiResume,
         RespAiSend,
-        RespAiSessions,
         RespDocEdit,
         RespDocOpen,
         RespDocStep,
@@ -331,7 +327,6 @@ impl Workspace {
                 Ok(plugins) => respond(RespStart {
                     dir: display(&self.dir),
                     editable: self.ai.state.lock().await.status == AiStatus::Off,
-                    single_session: self.ai.sandbox.turns.is_some(),
                     editor_defaults: self.editor_defaults.clone(),
                     file: self.file.as_deref().map(display),
                     keys: self.keys.clone(),
@@ -425,7 +420,7 @@ impl Workspace {
                         return Ok(());
                     }
                     if state.session.is_none() {
-                        let (id, from) = match ai.sandbox.turns.as_ref().and_then(|t| t.session()) {
+                        let (id, from) = match ai.sandbox.turns.session() {
                             Some(ai::AiResume { fork_from: Some(parent), id }) => (id, ai::AiFrom::Fork(parent)),
                             Some(ai::AiResume { fork_from: None, id }) => (id, ai::AiFrom::Resume),
                             None => (uuid::Uuid::new_v4().to_string(), ai::AiFrom::New),
@@ -453,9 +448,7 @@ impl Workspace {
                         })?;
                         return Ok(());
                     }
-                    if let Some(turns) = &ai.sandbox.turns {
-                        turns.before_send(&session.id, &session.log, &req.text).await?;
-                    }
+                    ai.sandbox.turns.before_send(&session.id, &session.log, &req.text).await?;
                     ai::ai_message(&session.log, &ai.events, AiRole::User, req.text.clone())?;
                     let line = serde_json::json!({
                         "type": "user",
@@ -475,20 +468,6 @@ impl Workspace {
                 match result {
                     Ok(()) => respond(RespAiSend {}),
                     Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
-                }
-            },
-            ServerReq::AiClear(respond, _) => {
-                if self.ai.sandbox.turns.is_some() {
-                    ServerResp::err("This workspace has one session for its whole life".to_string())
-                } else {
-                    let mut state = self.ai.state.lock().await;
-                    if let Some(mut session) = state.session.take() {
-                        session.reader.abort();
-                        _ = session.child.kill().await;
-                        langserver::langservers_pause(&self.langservers, false).await;
-                    }
-                    ai::ai_status_set(&mut state, &self.ai.events, AiStatus::Off);
-                    respond(RespAiClear {})
                 }
             },
             ServerReq::LangFileState(respond, req) => {
@@ -786,92 +765,6 @@ impl Workspace {
                 }.await;
                 match result {
                     Ok(v) => respond(v),
-                    Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
-                }
-            },
-            ServerReq::AiSessions(respond, _) => match (|| -> Result<RespAiSessions, loga::Error> {
-                let mut sessions = vec![];
-                let entries = match std::fs::read_dir(&self.ai.logs) {
-                    Ok(entries) => entries,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        return Ok(RespAiSessions { sessions: sessions });
-                    },
-                    Err(e) => {
-                        return Err(
-                            loga::err_with(
-                                format!("Error reading the transcript directory: {}", e),
-                                ea!(path = self.ai.logs.display()),
-                            ),
-                        );
-                    },
-                };
-                for entry in entries {
-                    let entry = entry.context("Error reading the transcript directory")?;
-                    let path = entry.path();
-                    let Some(id) =
-                        path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".jsonl")) else {
-                            continue;
-                        };
-                    let text =
-                        std::fs::read_to_string(
-                            &path,
-                        ).context_with("Error reading a transcript", ea!(path = path.display()))?;
-                    let mut first = None;
-                    let mut last_time = 0;
-                    let mut count = 0;
-                    for line in text.lines() {
-                        let message =
-                            serde_json::from_str::<AiMessage>(
-                                line,
-                            ).context_with("Error parsing a transcript", ea!(path = path.display()))?;
-                        count += 1;
-                        if message.role == AiRole::User {
-                            if first.is_none() {
-                                first = Some(message.text.clone());
-                            }
-                            last_time = message.time;
-                        }
-                    }
-                    let Some(first) = first else {
-                        continue;
-                    };
-                    sessions.push(AiSessionInfo {
-                        id: id.to_string(),
-                        first: first,
-                        last_time: last_time,
-                        messages: count,
-                    });
-                }
-                sessions.sort_by(|a, b| b.last_time.cmp(&a.last_time));
-                return Ok(RespAiSessions { sessions: sessions });
-            })() {
-                Ok(v) => respond(v),
-                Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
-            },
-            ServerReq::AiResume(respond, req) => {
-                let result: Result<(), loga::Error> = async {
-                    if self.ai.sandbox.turns.is_some() {
-                        return Err(loga::err("This workspace has one session for its whole life"));
-                    }
-                    let id =
-                        uuid::Uuid::parse_str(&req.id)
-                            .context_with("Session ids are uuids", ea!(id = req.id))?
-                            .to_string();
-                    if !self.ai.logs.join(format!("{}.jsonl", id)).is_file() {
-                        return Err(loga::err_with("There is no transcript for this session", ea!(id = id)));
-                    }
-                    let mut state = self.ai.state.lock().await;
-                    if let Some(mut session) = state.session.take() {
-                        session.reader.abort();
-                        _ = session.child.kill().await;
-                    }
-                    state.session = Some(ai::ai_spawn(&self.ai, id, ai::AiFrom::Resume)?);
-                    langserver::langservers_pause(&self.langservers, true).await;
-                    ai::ai_status_set(&mut state, &self.ai.events, AiStatus::Waiting);
-                    return Ok(());
-                }.await;
-                match result {
-                    Ok(()) => respond(RespAiResume {}),
                     Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
                 }
             },
@@ -1401,7 +1294,6 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
         state: tokio::sync::Mutex::new(ai::AiState {
             status: AiStatus::Off,
             session: None,
-            notification: None,
         }),
     });
     langserver::langservers_start(&langservers);

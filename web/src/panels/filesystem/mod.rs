@@ -11,6 +11,10 @@ use {
             },
             panel_path_parent,
         },
+        presentation::{
+            Icon,
+            ListMark,
+        },
     },
     gloo_utils::window,
     merman_api::{
@@ -38,7 +42,10 @@ fn filesystem_rows(entries: &[ListEntry], lang: Option<&Lang>) -> Vec<ListRow> {
         let mut faded = false;
         if let Some(lang) = lang {
             if lang.lang_is_root(&entry.path) {
-                marks.push(("\u{e838}", "A root: the language server builds this file".to_string()));
+                marks.push(ListMark {
+                    icon: Icon::Star,
+                    title: "A root: the language server builds this file".to_string(),
+                });
             }
             faded = !entry.dir && !lang.lang_reachable(&entry.path);
         }
@@ -46,9 +53,9 @@ fn filesystem_rows(entries: &[ListEntry], lang: Option<&Lang>) -> Vec<ListRow> {
             faded: faded,
             spans: vec![],
             icon: Some(if entry.dir {
-                "\u{e2c7}"
+                Icon::Folder
             } else {
-                ""
+                Icon::Blank
             }),
             marks: marks,
             text: entry.name.clone(),
@@ -68,7 +75,7 @@ impl FilesystemPanel {
         let selected = select.and_then(|path| listing.entries.iter().position(|e| e.path == path));
         let rows = filesystem_rows(&listing.entries, lang.as_deref());
         let state = State {
-            list: List::list_new(keys, "merman_panel_filesystem", "empty", rows, selected),
+            list: List::list_new(keys, "empty", rows, selected),
             dir: listing.dir,
             entries: listing.entries,
             lang: lang,
@@ -80,7 +87,7 @@ impl FilesystemPanel {
 
 impl Panel for FilesystemPanel {
     fn panel_attach(&self) -> El {
-        return self.0.borrow_mut().list.list_attach();
+        return self.0.borrow_mut().list.list_attach(None, vec![]);
     }
 
     fn panel_changed(&self, path: &str) -> Option<PanelChange> {

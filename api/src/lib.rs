@@ -21,10 +21,7 @@ glove::reqresp!(pub api {
     List(ReqList) => RespList,
     Open(ReqOpen) => RespOpen,
     AiSend(ReqAiSend) => RespAiSend,
-    AiClear(ReqAiClear) => RespAiClear,
     AiHistory(ReqAiHistory) => RespAiHistory,
-    AiSessions(ReqAiSessions) => RespAiSessions,
-    AiResume(ReqAiResume) => RespAiResume,
     LocationSet(ReqLocationSet) => RespLocationSet,
     Edit(ReqEdit) => RespEdit,
     Undo(ReqUndo) => RespUndo,
@@ -105,15 +102,6 @@ pub enum AiRole {
     System,
     Tool,
     User,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct AiSessionInfo {
-    pub first: String,
-    pub id: String,
-    pub last_time: u64,
-    pub messages: usize,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq, Eq, Debug)]
@@ -331,27 +319,13 @@ pub struct ProjectInfo {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReqAiClear {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct ReqAiHistory {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqAiResume {
-    pub id: String,
-}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReqAiSend {
     pub text: String,
 }
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqAiSessions {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -727,10 +701,6 @@ pub struct ReqUndo {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RespAiClear {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct RespAiHistory {
     pub messages: Vec<AiMessage>,
     pub status: AiStatus,
@@ -738,17 +708,7 @@ pub struct RespAiHistory {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RespAiResume {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct RespAiSend {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespAiSessions {
-    pub sessions: Vec<AiSessionInfo>,
-}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1000,7 +960,6 @@ pub struct RespStart {
     pub lang_projects: Vec<LangServerProject>,
     pub locks: Vec<Lock>,
     pub plugins: Vec<Plugin>,
-    pub single_session: bool,
     pub theme: String,
 }
 

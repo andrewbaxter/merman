@@ -1,30 +1,44 @@
 use {
-    rooting::{
-        El,
-        el,
+    crate::presentation::{
+        Icon,
+        PresentationToolbar,
+        ToolbarButton,
+        presentation_toolbar,
     },
+    rooting::El,
     wasm_bindgen::JsCast,
     web_sys::{
-        Element,
         MouseEvent,
+        Node,
     },
 };
 
-pub fn toolbar_action(e: &MouseEvent) -> Option<String> {
-    if e.button() != 0 {
-        return None;
-    }
-    let button =
-        e.target().and_then(|t| t.dyn_into::<Element>().ok())?.closest(".merman_toolbar_button").ok().flatten()?;
-    return button.get_attribute("data-action");
+pub struct Toolbar<T> {
+    buttons: Vec<(El, T)>,
+    pub root: El,
 }
 
-pub fn toolbar_new(buttons: &[(&str, &str, &str)]) -> El {
-    return el("div").classes(&["merman_toolbar"]).extend(buttons.iter().map(|(action, glyph, title)| {
-        return el("div")
-            .classes(&["merman_toolbar_button", "merman_icon"])
-            .attr("data-action", action)
-            .attr("title", title)
-            .text(glyph);
-    }).collect());
+impl<T: Clone> Toolbar<T> {
+    pub fn toolbar_action(&self, e: &MouseEvent) -> Option<T> {
+        if e.button() != 0 {
+            return None;
+        }
+        let target = e.target().and_then(|t| t.dyn_into::<Node>().ok())?;
+        let (_, action) = self.buttons.iter().find(|(button, _)| button.raw().contains(Some(&target)))?;
+        return Some(action.clone());
+    }
+
+    pub fn toolbar_new(buttons: Vec<(T, Icon, &str)>) -> Toolbar<T> {
+        let ret =
+            presentation_toolbar(
+                PresentationToolbar { buttons: buttons.iter().map(|(_, icon, title)| ToolbarButton {
+                    icon: *icon,
+                    title: title.to_string(),
+                }).collect() },
+            );
+        return Toolbar {
+            buttons: ret.buttons.into_iter().zip(buttons.into_iter().map(|(action, _, _)| action)).collect(),
+            root: ret.root,
+        };
+    }
 }

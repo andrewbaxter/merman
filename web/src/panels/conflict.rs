@@ -1,12 +1,15 @@
 use {
-    crate::panels::{
-        Panel,
-        PanelChange,
-        PanelResult,
-        list::{
-            List,
-            ListRow,
+    crate::{
+        panels::{
+            Panel,
+            PanelChange,
+            PanelResult,
+            list::{
+                List,
+                ListRow,
+            },
         },
+        presentation::Icon,
     },
     merman_core::keys::{
         Action,
@@ -28,17 +31,17 @@ pub struct ConflictPanel {
 impl ConflictPanel {
     pub fn conflict_new(keys: Keymap, resolve: Box<dyn Fn(bool)>) -> ConflictPanel {
         return ConflictPanel {
-            list: RefCell::new(List::list_new(keys, "merman_panel_conflict", "", vec![ListRow {
+            list: RefCell::new(List::list_new(keys, "", vec![ListRow {
                 faded: false,
                 marks: vec![],
                 spans: vec![],
-                icon: Some("\u{e161}"),
+                icon: Some(Icon::Save),
                 text: "Keep my changes (overwrite the file)".to_string(),
             }, ListRow {
                 faded: false,
                 marks: vec![],
                 spans: vec![],
-                icon: Some("\u{e5d5}"),
+                icon: Some(Icon::Refresh),
                 text: "Discard my changes (reload the file)".to_string(),
             }], Some(0))),
             resolve: resolve,
@@ -48,7 +51,7 @@ impl ConflictPanel {
 
 impl Panel for ConflictPanel {
     fn panel_attach(&self) -> El {
-        return self.list.borrow_mut().list_attach();
+        return self.list.borrow_mut().list_attach(None, vec![]);
     }
 
     fn panel_changed(&self, _path: &str) -> Option<PanelChange> {

@@ -9,11 +9,13 @@ pub mod list;
 pub mod menu;
 pub mod models;
 pub mod prompt;
-pub mod sessions;
 pub mod toolbar;
 
 use {
-    gloo_utils::document,
+    crate::presentation::{
+        PresentationThemeRoot,
+        presentation_theme_root,
+    },
     merman_core::{
         direction::DirectionConvert,
         keys::{
@@ -31,9 +33,11 @@ use {
         CompileError,
         Source,
     },
-    rooting::El,
+    rooting::{
+        El,
+        el_from_raw,
+    },
     std::rc::Rc,
-    wasm_bindgen::JsCast,
     web_sys::{
         HtmlElement,
         KeyboardEvent,
@@ -189,8 +193,12 @@ pub fn panel_path_parent(path: &str) -> Option<&str> {
     return Some(parent);
 }
 
-pub fn panel_theme_apply(theme: &SpecTheme) {
-    let style = document().document_element().unwrap().dyn_into::<HtmlElement>().unwrap().style();
+pub fn panel_theme_apply(target: &HtmlElement, theme: &SpecTheme, embed: bool) {
+    presentation_theme_root(PresentationThemeRoot {
+        root: el_from_raw(target.clone().into()),
+        embed: embed,
+    });
+    let style = target.style();
     for (
         name,
         value,

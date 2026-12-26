@@ -35,6 +35,11 @@ use {
             panel_theme_apply,
             prompt::PromptPanel,
         },
+        presentation::{
+            Icon,
+            PresentationPageError,
+            presentation_page_error,
+        },
     },
     gloo_events::EventListener,
     gloo_timers::callback::Timeout,
@@ -94,7 +99,6 @@ use {
         spec::SpecTheme,
     },
     rooting::{
-        el,
         set_root,
         set_root_non_dom,
     },
@@ -268,7 +272,7 @@ pub fn start_forge() {
                     false => p.tags.iter().any(|t| !off.tags.contains(t)),
                 }).collect::<Vec<_>>();
                 let mut rows = vec![MenuRow {
-                    icon: Some("\u{e892}"),
+                    icon: Some(Icon::Label),
                     target: Some((true, "forge:/tags".to_string())),
                     text: match listing.projects.len() - shown.len() {
                         0 => "Tags".to_string(),
@@ -277,7 +281,7 @@ pub fn start_forge() {
                 }];
                 for name in &listing.folders {
                     rows.push(MenuRow {
-                        icon: Some("\u{e2c7}"),
+                        icon: Some(Icon::Folder),
                         target: Some((true, format!("{}/{}", path, name))),
                         text: name.clone(),
                     });
@@ -286,9 +290,9 @@ pub fn start_forge() {
                 for project in &shown {
                     rows.push(MenuRow {
                         icon: Some(if project.public {
-                            "\u{e80b}"
+                            Icon::Public
                         } else {
-                            "\u{e897}"
+                            Icon::Lock
                         }),
                         target: Some((true, format!("{}/{}", project_base, project.name))),
                         text: format!("{}  {}", project.name, forge_age(project.updated_ms)),
@@ -296,21 +300,21 @@ pub fn start_forge() {
                 }
                 if forge.logged_in && !pick && folder.is_empty() {
                     rows.push(MenuRow {
-                        icon: Some("\u{e8b8}"),
+                        icon: Some(Icon::Settings),
                         target: Some((true, "forge:/configuration".to_string())),
                         text: "Configuration".to_string(),
                     });
                 }
                 let toolbar = if !forge.logged_in {
-                    vec![(Action::LogIn, "\u{ea77}", "Log in")]
+                    vec![(Action::LogIn, Icon::Login, "Log in")]
                 } else if pick {
                     vec![]
                 } else {
                     vec![
-                        (Action::ProjectNew, "\u{e145}", "New project"),
-                        (Action::FolderNew, "\u{e2cc}", "New folder"),
-                        (Action::VisibilityToggle, "\u{e8f4}", "Make the selected project public or private"),
-                        (Action::LogOut, "\u{e9ba}", "Log out"),
+                        (Action::ProjectNew, Icon::Add, "New project"),
+                        (Action::FolderNew, Icon::CreateNewFolder, "New folder"),
+                        (Action::VisibilityToggle, Icon::Visibility, "Make the selected project public or private"),
+                        (Action::LogOut, Icon::Logout, "Log out"),
                     ]
                 };
                 let projects_first = 1 + listing.folders.len();
@@ -455,7 +459,7 @@ pub fn start_forge() {
                                                     target: None,
                                                     text: "Keep it private".to_string(),
                                                 }, MenuRow {
-                                                    icon: Some("\u{e80b}"),
+                                                    icon: Some(Icon::Public),
                                                     target: None,
                                                     text: "Make it public".to_string(),
                                                 }],
@@ -531,7 +535,6 @@ pub fn start_forge() {
                         start.lang_projects,
                         start.plugins,
                         start.editor_defaults,
-                        start.single_session,
                     );
                 forge.threads.borrow_mut().insert(id.to_string(), workspace.clone());
                 return Ok(workspace);
@@ -596,34 +599,34 @@ pub fn start_forge() {
                 let mut rows = vec![];
                 if open {
                     rows.push(MenuRow {
-                        icon: Some("\u{e0b7}"),
+                        icon: Some(Icon::Chat),
                         target: Some((false, format!("{}/ai", path))),
                         text: "AI".to_string(),
                     });
                     rows.push(MenuRow {
-                        icon: Some("\u{e2c7}"),
+                        icon: Some(Icon::Folder),
                         target: Some((true, info.dir.clone())),
                         text: "Code".to_string(),
                     });
                 }
                 rows.push(MenuRow {
-                    icon: Some("\u{e86f}"),
+                    icon: Some(Icon::Code),
                     target: Some((true, format!("{}/diff", path))),
                     text: "Diff".to_string(),
                 });
                 rows.push(MenuRow {
-                    icon: Some("\u{e889}"),
+                    icon: Some(Icon::History),
                     target: Some((true, format!("{}/turns", path))),
                     text: format!("Turns ({})", info.thread.turns.len()),
                 });
                 rows.push(match &info.thread.parent {
                     Some(parent) => MenuRow {
-                        icon: Some("\u{e5c4}"),
+                        icon: Some(Icon::ArrowBack),
                         target: Some((true, format!("forge:/thread/{}/turns/{}", parent.thread, parent.turn))),
                         text: format!("Parent (from turn {})", parent.turn),
                     },
                     None => MenuRow {
-                        icon: Some("\u{e5c4}"),
+                        icon: Some(Icon::ArrowBack),
                         target: Some(
                             (
                                 true,
@@ -638,21 +641,25 @@ pub fn start_forge() {
                 });
                 let toolbar = match info.thread.state {
                     ThreadState::Open => vec![
-                        (Action::ThreadCheckpoint, "\u{e86c}", "Checkpoint: commit the changes so far as a turn"),
-                        (Action::ThreadRename, "\u{e3c9}", "Rename the thread"),
-                        (Action::ThreadAddProject, "\u{e145}", "Add a project to the thread"),
-                        (Action::Land, "\u{e2c6}", "Merge the thread into its parent thread, or into main"),
+                        (
+                            Action::ThreadCheckpoint,
+                            Icon::CheckCircle,
+                            "Checkpoint: commit the changes so far as a turn",
+                        ),
+                        (Action::ThreadRename, Icon::Edit, "Rename the thread"),
+                        (Action::ThreadAddProject, Icon::Add, "Add a project to the thread"),
+                        (Action::Land, Icon::Upload, "Merge the thread into its parent thread, or into main"),
                         (
                             Action::ThreadHalt,
-                            "\u{e034}",
+                            Icon::Pause,
                             "Halt: close the turn and put the thread away, keeping its branches",
                         ),
                     ],
                     ThreadState::Halted => vec![
-                        (Action::ThreadRename, "\u{e3c9}", "Rename the thread"),
-                        (Action::ThreadHalt, "\u{e037}", "Unhalt: check the thread's branches out again"),
+                        (Action::ThreadRename, Icon::Edit, "Rename the thread"),
+                        (Action::ThreadHalt, Icon::PlayArrow, "Unhalt: check the thread's branches out again"),
                     ],
-                    ThreadState::Merged => vec![(Action::ThreadRename, "\u{e3c9}", "Rename the thread")],
+                    ThreadState::Merged => vec![(Action::ThreadRename, Icon::Edit, "Rename the thread")],
                 };
                 let halted = info.thread.state == ThreadState::Halted;
                 let title = info.thread.title.clone();
@@ -939,12 +946,12 @@ pub fn start_forge() {
                 }
                 return MenuRow {
                     icon: Some(if thread.working.is_some() {
-                        "\u{e863}"
+                        Icon::Autorenew
                     } else {
                         match thread.state {
-                            ThreadState::Open => "\u{e3c9}",
-                            ThreadState::Halted => "\u{e034}",
-                            ThreadState::Merged => "\u{e876}",
+                            ThreadState::Open => Icon::Edit,
+                            ThreadState::Halted => Icon::Pause,
+                            ThreadState::Merged => Icon::Done,
                         }
                     }),
                     target: Some((true, format!("forge:/thread/{}", thread.id))),
@@ -990,15 +997,15 @@ pub fn start_forge() {
                     empty: "",
                     path: path,
                     rows: vec![MenuRow {
-                        icon: Some("\u{e87b}"),
+                        icon: Some(Icon::Extension),
                         target: Some((true, "forge:/configuration/plugins".to_string())),
                         text: "Plugins".to_string(),
                     }, MenuRow {
-                        icon: Some("\u{e86f}"),
+                        icon: Some(Icon::Code),
                         target: Some((true, "forge:/configuration/github".to_string())),
                         text: "GitHub".to_string(),
                     }, MenuRow {
-                        icon: Some("\u{e8f4}"),
+                        icon: Some(Icon::Visibility),
                         target: Some((true, "forge:/configuration/projects".to_string())),
                         text: "Projects".to_string(),
                     }],
@@ -1049,7 +1056,9 @@ pub fn start_forge() {
                         path: path,
                         rows: rows,
                         select: select,
-                        toolbar: vec![(Action::PluginToggle, "\u{e8f5}", "Enable or disable the selected plugin")],
+                        toolbar: vec![
+                            (Action::PluginToggle, Icon::VisibilityOff, "Enable or disable the selected plugin"),
+                        ],
                         watch: vec!["forge:".to_string(), "forge:/configuration/plugins".to_string()],
                     });
                 },
@@ -1061,9 +1070,9 @@ pub fn start_forge() {
                     let repos = info.repos.iter().map(|r| (r.full_name.clone(), r.imported)).collect::<Vec<_>>();
                     let rows = info.repos.iter().map(|r| MenuRow {
                         icon: Some(if r.imported {
-                            "\u{e876}"
+                            Icon::Done
                         } else {
-                            "\u{e2c7}"
+                            Icon::Folder
                         }),
                         target: None,
                         text: if r.imported {
@@ -1151,9 +1160,9 @@ pub fn start_forge() {
                         rows: rows,
                         select: select,
                         toolbar: vec![
-                            (Action::GithubTokenSet, "\u{e73c}", "Set the github token"),
-                            (Action::GithubTokenClear, "\u{e872}", "Clear the github token"),
-                            (Action::GithubImport, "\u{e2c0}", "Import a repository by name"),
+                            (Action::GithubTokenSet, Icon::Key, "Set the github token"),
+                            (Action::GithubTokenClear, Icon::Delete, "Clear the github token"),
+                            (Action::GithubImport, Icon::CloudDownload, "Import a repository by name"),
                         ],
                         watch: vec!["forge:".to_string(), "forge:/configuration/github".to_string()],
                     });
@@ -1175,9 +1184,9 @@ pub fn start_forge() {
                         }
                         return MenuRow {
                             icon: Some(if p.hidden {
-                                "\u{e8f5}"
+                                Icon::VisibilityOff
                             } else {
-                                "\u{e8f4}"
+                                Icon::Visibility
                             }),
                             target: None,
                             text: text,
@@ -1219,7 +1228,7 @@ pub fn start_forge() {
                         rows: rows,
                         select: select,
                         toolbar: vec![
-                            (Action::ProjectHiddenToggle, "\u{e8f5}", "Hide or show the selected project"),
+                            (Action::ProjectHiddenToggle, Icon::VisibilityOff, "Hide or show the selected project"),
                         ],
                         watch: vec!["forge:".to_string(), "forge:/configuration/projects".to_string()],
                     });
@@ -1231,20 +1240,20 @@ pub fn start_forge() {
                     };
 
                     fn forge_tags_rows(tags: &[String], off: &ForgeTagsOff) -> Vec<MenuRow> {
-                        fn forge_tags_check(on: bool) -> Option<&'static str> {
+                        fn forge_tags_check(on: bool) -> Option<Icon> {
                             return Some(if on {
-                                "\u{e834}"
+                                Icon::CheckBox
                             } else {
-                                "\u{e835}"
+                                Icon::CheckBoxOutlineBlank
                             });
                         }
 
                         let mut rows = vec![MenuRow {
-                            icon: Some("\u{e877}"),
+                            icon: Some(Icon::DoneAll),
                             target: None,
                             text: "All on".to_string(),
                         }, MenuRow {
-                            icon: Some("\u{e9d3}"),
+                            icon: Some(Icon::RemoveDone),
                             target: None,
                             text: "All off".to_string(),
                         }, MenuRow {
@@ -1332,14 +1341,14 @@ pub fn start_forge() {
                         vec![]
                     };
                     let rows = tags.iter().map(|tag| MenuRow {
-                        icon: Some("\u{e892}"),
+                        icon: Some(Icon::Label),
                         target: None,
                         text: tag.clone(),
                     }).collect();
                     let toolbar = if forge.logged_in {
                         vec![
-                            (Action::ProjectTagAdd, "\u{e609}", "Add a tag to the project"),
-                            (Action::ProjectTagRemove, "\u{e872}", "Remove the selected tag from the project"),
+                            (Action::ProjectTagAdd, Icon::NewLabel, "Add a tag to the project"),
+                            (Action::ProjectTagRemove, Icon::Delete, "Remove the selected tag from the project"),
                         ]
                     } else {
                         vec![]
@@ -1428,7 +1437,7 @@ pub fn start_forge() {
                         let mut rows = vec![];
                         if pick.is_none() {
                             rows.push(MenuRow {
-                                icon: Some("\u{e892}"),
+                                icon: Some(Icon::Label),
                                 target: Some((true, format!("forge:/tags/project/{}", project))),
                                 text: match listing.tags.is_empty() {
                                     true => "Tags".to_string(),
@@ -1437,7 +1446,7 @@ pub fn start_forge() {
                             });
                         }
                         rows.extend(listing.branches.iter().map(|branch| MenuRow {
-                            icon: Some("\u{e0b6}"),
+                            icon: Some(Icon::CallSplit),
                             target: match pick {
                                 Some(_) => None,
                                 None => Some(
@@ -1460,7 +1469,7 @@ pub fn start_forge() {
                                     }
                                     if merged > 0 {
                                         rows.push(MenuRow {
-                                            icon: Some("\u{e876}"),
+                                            icon: Some(Icon::Done),
                                             target: Some((true, format!("forge:/merged/{}", project))),
                                             text: format!("Merged threads ({})", merged),
                                         });
@@ -1473,10 +1482,10 @@ pub fn start_forge() {
                         let remote = listing.remote.clone();
                         let toolbar = if pick.is_none() && forge.logged_in {
                             let mut toolbar =
-                                vec![(Action::ThreadNew, "\u{e145}", "New thread from the selected branch")];
+                                vec![(Action::ThreadNew, Icon::Add, "New thread from the selected branch")];
                             if remote.is_some() {
                                 toolbar.push(
-                                    (Action::ProjectPush, "\u{e2c3}", "Push the selected branch to github"),
+                                    (Action::ProjectPush, Icon::CloudUpload, "Push the selected branch to github"),
                                 );
                             }
                             toolbar
@@ -1692,7 +1701,7 @@ pub fn start_forge() {
                         Err(e) => return forge_error(path, &e),
                     };
                     let mut rows = vec![MenuRow {
-                        icon: Some("\u{e5c4}"),
+                        icon: Some(Icon::ArrowBack),
                         target: Some((true, format!("{}/0", path))),
                         text: "Start".to_string(),
                     }];
@@ -1706,9 +1715,9 @@ pub fn start_forge() {
                             turn.messages.first().map(|m| m.text.lines().next().unwrap_or_default().to_string());
                         rows.push(MenuRow {
                             icon: Some(match turn.kind {
-                                TurnKind::Ai => "\u{e0b7}",
-                                TurnKind::Manual => "\u{e3c9}",
-                                TurnKind::Merge => "\u{e2c6}",
+                                TurnKind::Ai => Icon::Chat,
+                                TurnKind::Manual => Icon::Edit,
+                                TurnKind::Merge => Icon::Upload,
                             }),
                             target: Some((true, format!("{}/{}", path, turn.number))),
                             text: format!(
@@ -1753,7 +1762,7 @@ pub fn start_forge() {
                         path: path.clone(),
                         rows: rows,
                         select: select,
-                        toolbar: vec![(Action::ThreadNew, "\u{e145}", "New thread from the selected turn")],
+                        toolbar: vec![(Action::ThreadNew, Icon::Add, "New thread from the selected turn")],
                         watch: watch,
                     });
                 },
@@ -1809,13 +1818,13 @@ pub fn start_forge() {
                     let mut rows = vec![];
                     if turn > 0 {
                         rows.push(MenuRow {
-                            icon: Some("\u{e86f}"),
+                            icon: Some(Icon::Code),
                             target: Some((true, format!("{}/diff", path))),
                             text: "Diff".to_string(),
                         });
                     }
                     rows.extend(projects.iter().map(|(name, commit)| MenuRow {
-                        icon: Some("\u{e2c7}"),
+                        icon: Some(Icon::Folder),
                         target: Some(
                             (
                                 true,
@@ -1859,7 +1868,7 @@ pub fn start_forge() {
                         path: path.clone(),
                         rows: rows,
                         select: select,
-                        toolbar: vec![(Action::ThreadNew, "\u{e145}", "New thread from this turn")],
+                        toolbar: vec![(Action::ThreadNew, Icon::Add, "New thread from this turn")],
                         watch: watch,
                     });
                 },
@@ -1876,7 +1885,7 @@ pub fn start_forge() {
         let start = match forge_send(ReqForgeStart {}).await {
             Ok(start) => start,
             Err(e) => {
-                set_root(vec![el("pre").classes(&["merman_error"]).text(&e)]);
+                set_root(vec![presentation_page_error(PresentationPageError { text: e }).root]);
                 return;
             },
         };
@@ -1895,11 +1904,15 @@ pub fn start_forge() {
         let (keys, theme) = match resolved {
             Ok(resolved) => resolved,
             Err(e) => {
-                set_root(vec![el("pre").classes(&["merman_error"]).text(&e)]);
+                set_root(vec![presentation_page_error(PresentationPageError { text: e }).root]);
                 return;
             },
         };
-        panel_theme_apply(&theme);
+        panel_theme_apply(
+            &gloo_utils::document().document_element().unwrap().dyn_into::<web_sys::HtmlElement>().unwrap(),
+            &theme,
+            false,
+        );
         let forge = Rc::new(Forge {
             host: RefCell::new(Weak::new()),
             keys: keys.clone(),

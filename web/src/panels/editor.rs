@@ -8,6 +8,7 @@ use {
             PanelResult,
             panel_key_stroke,
         },
+        presentation::presentation_panel_editor,
     },
     merman_api::{
         EXPORT_PATH,
@@ -37,10 +38,7 @@ use {
         spec::SpecDirection,
     },
     merman_langserver::CompileError,
-    rooting::{
-        El,
-        el,
-    },
+    rooting::El,
     std::{
         any::Any,
         cell::{
@@ -629,13 +627,12 @@ impl EditorPanel {
         program: EditorProgram,
         target: EditorTarget,
     ) -> EditorPanel {
-        let root = el("div").classes(&["merman_editor_root"]);
-        let status = el("div").classes(&["merman_editor_status"]).text("Loading");
-        let element = el("div").classes(&["merman_editor"]).push(root.clone()).push(status.clone());
+        let ret = presentation_panel_editor();
+        ret.status.ref_text("Loading");
         let state = Rc::new(State {
             closures: RefCell::new(vec![]),
             doc: RefCell::new(None),
-            element: element,
+            element: ret.root,
             instance: RefCell::new(None),
             keys: keys,
             lang: lang,
@@ -643,8 +640,8 @@ impl EditorPanel {
             path: path,
             pending: RefCell::new(vec![]),
             program: program,
-            root: root,
-            status: status,
+            root: ret.host,
+            status: ret.status,
             target: target,
         });
         editor_refresh(&state);
@@ -661,7 +658,7 @@ impl EditorPanel {
 
 impl Panel for EditorPanel {
     fn panel_attach(&self) -> El {
-        return el("div").classes(&["merman_panel", "merman_panel_editor"]).push(self.0.element.clone());
+        return self.0.element.clone();
     }
 
     fn panel_changed(&self, path: &str) -> Option<PanelChange> {

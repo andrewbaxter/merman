@@ -4,4 +4,4 @@ set -euo pipefail
 repo_root=$(git rev-parse --show-toplevel)
 cd "$repo_root"
 
-exec nix-shell default.nix --run 'rust-ai-lint'
+exec nix-shell default.nix --run 'rust-ai-lint && tsc -p web/static'

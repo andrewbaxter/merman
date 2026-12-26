@@ -47,11 +47,12 @@ pub async fn locations_open(dir: &Path) -> Result<foyer::HybridCache<String, Str
 
 pub fn static_response(subpath: &str) -> Option<Response<Body>> {
     let (data, content_type): (&'static [u8], &str) = match subpath {
-        "/merman.css" => (include_bytes!("../static/merman.css"), "text/css"),
+        "/merman.css" => (include_bytes!("../../web/static/merman.css"), "text/css"),
+        "/style.js" => (include_bytes!("../../web/static/style.js"), "text/javascript"),
         "/merman_web.js" => (include_bytes!("../static/merman_web.js"), "text/javascript"),
         "/merman_web_bg.wasm" => (include_bytes!("../static/merman_web_bg.wasm"), "application/wasm"),
         "/MaterialSymbolsOutlined-Light.woff2" => (
-            include_bytes!("../static/MaterialSymbolsOutlined-Light.woff2"),
+            include_bytes!("../../web/static/MaterialSymbolsOutlined-Light.woff2"),
             "font/woff2",
         ),
         _ => return None,
