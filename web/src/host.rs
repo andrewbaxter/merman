@@ -24,7 +24,10 @@ use {
                 EditorTarget,
             },
             error::ErrorPanel,
-            filesystem::FilesystemPanel,
+            filesystem::{
+                FilesystemAct,
+                FilesystemPanel,
+            },
             lang::LangPanel,
             menu::{
                 MenuPanel,
@@ -72,6 +75,9 @@ use {
         LangServerProject,
         Lock,
         Plugin,
+        ReqFileCreate,
+        ReqFileDelete,
+        ReqFileRename,
         ReqLangSourceRead,
         ReqLangTool,
         ReqLangTools,
@@ -254,6 +260,7 @@ fn host_editors_open(host: &Rc<Host>, index: usize) {
     let path = host.panels.borrow()[index].panel_path();
     let choices = host_editor_choices(&workspace.lang, &path);
     let mut rows = vec![MenuRow {
+        faded: false,
         icon: Some(Icon::Code),
         target: None,
         text: "Code".to_string(),
@@ -261,19 +268,22 @@ fn host_editors_open(host: &Rc<Host>, index: usize) {
     for choice in &choices {
         rows.push(match choice {
             EditorChoice::Input(editor) => MenuRow {
+                faded: false,
                 icon: Some(Icon::Edit),
                 target: None,
                 text: editor.meta.name.clone(),
             },
             EditorChoice::Output(LangEditorOutput::Unique) => MenuRow {
+                faded: false,
                 icon: Some(Icon::Extension),
                 target: None,
-                text: "Export: its own editor".to_string(),
+                text: "Its own editor".to_string(),
             },
             EditorChoice::Output(LangEditorOutput::Shared(editor)) => MenuRow {
+                faded: false,
                 icon: Some(Icon::Extension),
                 target: None,
-                text: format!("Export: {}", editor.meta.name),
+                text: editor.meta.name.clone(),
             },
         });
     }
@@ -395,8 +405,8 @@ fn host_editors_open(host: &Rc<Host>, index: usize) {
             }
         }),
         detail: vec![format!("Editors for {}", path.rsplit_once('/').map(|(_, name)| name).unwrap_or(&path))],
-        empty: "No editors",
         path: path.clone(),
+        question: None,
         rows: rows,
         select: None,
         toolbar: vec![],
@@ -500,20 +510,167 @@ fn host_jump(host: &Rc<Host>, path: String, location: Option<String>) {
 }
 
 pub async fn host_list(
-    host: &Host,
-    workspace: &HostWorkspace,
+    host: &Rc<Host>,
+    workspace: &Rc<HostWorkspace>,
     dir: String,
     select: Option<String>,
 ) -> Rc<dyn Panel> {
     let keys = host.keys.clone();
     let select = select.or_else(|| host.selections.borrow().get(&dir).cloned());
-    match workspace.client.client_send(ReqList { dir: dir.clone() }).await {
-        Ok(listing) => {
-            let select = select.or_else(|| listing.location.clone());
-            return Rc::new(FilesystemPanel::filesystem_new(keys, listing, select, Some(workspace.lang.clone())));
-        },
+    let listing = match workspace.client.client_send(ReqList { dir: dir.clone() }).await {
+        Ok(listing) => listing,
         Err(e) => return Rc::new(ErrorPanel::error_new(dir, true, &e)),
-    }
+    };
+    let select = select.or_else(|| listing.location.clone());
+    let act: FilesystemAct = Rc::new({
+        let host: Weak<Host> = Rc::downgrade(host);
+        let keys = keys.clone();
+        let workspace = workspace.clone();
+        let dir = listing.dir.clone();
+        move |filesystem, action, selection| {
+            async fn host_list_done(
+                host: Weak<Host>,
+                filesystem: Rc<dyn Panel>,
+                origin: Rc<dyn Panel>,
+                dir: String,
+                done: Result<Option<String>, String>,
+            ) {
+                let Some(host) = host.upgrade() else {
+                    return;
+                };
+                let panel_host = host_panel_host(&host);
+                let select = match done {
+                    Ok(select) => select,
+                    Err(e) => {
+                        (panel_host.0)(
+                            origin,
+                            PanelResult::Replace(Rc::new(ErrorPanel::error_new(String::new(), false, &e))),
+                        );
+                        return;
+                    },
+                };
+                (panel_host.0)(origin, PanelResult::Unused(Action::PanelExit));
+                let listing = (host.open)(&host, true, dir, select).await;
+                (panel_host.0)(filesystem, PanelResult::Replace(listing));
+                return;
+            }
+
+            match action {
+                Action::FileNew | Action::FolderNew => {
+                    let folder = action == Action::FolderNew;
+                    let title = if folder {
+                        "New folder name"
+                    } else {
+                        "New file name"
+                    };
+                    return PanelResult::Open(PromptPanel::prompt_new(title, "", false, vec![], Rc::new({
+                        let host = host.clone();
+                        let workspace = workspace.clone();
+                        let dir = dir.clone();
+                        move |prompt, name| {
+                            let host = host.clone();
+                            let workspace = workspace.clone();
+                            let dir = dir.clone();
+                            let filesystem = filesystem.clone();
+                            wasm_bindgen_futures::spawn_local(async move {
+                                let done = workspace.client.client_send(ReqFileCreate {
+                                    dir: dir.clone(),
+                                    folder: folder,
+                                    name: name,
+                                }).await.map(|created| Some(created.path));
+                                host_list_done(host, filesystem, prompt, dir, done).await;
+                            });
+                            return PanelResult::Used;
+                        }
+                    })));
+                },
+                Action::FileRename => {
+                    let Some((_, path)) = selection else {
+                        return PanelResult::Unused(action);
+                    };
+                    let name = path.rsplit('/').next().unwrap_or_default().to_string();
+                    return PanelResult::Open(PromptPanel::prompt_new("Rename", &name, false, vec![], Rc::new({
+                        let host = host.clone();
+                        let workspace = workspace.clone();
+                        let dir = dir.clone();
+                        move |prompt, name| {
+                            let host = host.clone();
+                            let workspace = workspace.clone();
+                            let dir = dir.clone();
+                            let filesystem = filesystem.clone();
+                            let path = path.clone();
+                            wasm_bindgen_futures::spawn_local(async move {
+                                let done = workspace.client.client_send(ReqFileRename {
+                                    client: workspace.client.id.to_string(),
+                                    name: name,
+                                    path: path,
+                                }).await.map(|renamed| Some(renamed.path));
+                                host_list_done(host, filesystem, prompt, dir, done).await;
+                            });
+                            return PanelResult::Used;
+                        }
+                    })));
+                },
+                Action::Delete => {
+                    let Some((folder, path)) = selection else {
+                        return PanelResult::Unused(action);
+                    };
+                    let name = path.rsplit('/').next().unwrap_or_default().to_string();
+                    return PanelResult::Open(MenuPanel::menu_new(keys.clone(), MenuSpec {
+                        act: Rc::new({
+                            let host = host.clone();
+                            let workspace = workspace.clone();
+                            let dir = dir.clone();
+                            move |menu, action, selected| {
+                                if action != Action::Enter && action != Action::Choose {
+                                    return PanelResult::Unused(action);
+                                }
+                                if selected != Some(1) {
+                                    return PanelResult::Unused(Action::PanelExit);
+                                }
+                                let host = host.clone();
+                                let workspace = workspace.clone();
+                                let dir = dir.clone();
+                                let filesystem = filesystem.clone();
+                                let path = path.clone();
+                                wasm_bindgen_futures::spawn_local(async move {
+                                    let done = workspace.client.client_send(ReqFileDelete {
+                                        client: workspace.client.id.to_string(),
+                                        path: path,
+                                    }).await.map(|_| None);
+                                    host_list_done(host, filesystem, menu, dir, done).await;
+                                });
+                                return PanelResult::Used;
+                            }
+                        }),
+                        detail: vec![],
+                        path: String::new(),
+                        question: Some(if folder {
+                            format!("Delete the folder {} and everything in it?", name)
+                        } else {
+                            format!("Delete {}?", name)
+                        }),
+                        rows: vec![MenuRow {
+                            faded: false,
+                            icon: None,
+                            target: None,
+                            text: "Keep it".to_string(),
+                        }, MenuRow {
+                            faded: false,
+                            icon: Some(Icon::Delete),
+                            target: None,
+                            text: "Delete it".to_string(),
+                        }],
+                        select: None,
+                        toolbar: vec![],
+                        watch: vec![],
+                    }));
+                },
+                action => return PanelResult::Unused(action),
+            }
+        }
+    });
+    return FilesystemPanel::filesystem_new(keys, listing, select, Some(workspace.lang.clone()), Some(act));
 }
 
 fn host_location_touch(host: &Rc<Host>) {
@@ -831,9 +988,9 @@ pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
                     }
                 }
             }),
-            detail: vec!["Plugins: roots whose exports merman can use. New plugins start disabled.".to_string()],
-            empty: "No plugins",
+            detail: vec![],
             path: host.panels.borrow()[index].panel_path(),
+            question: None,
             rows: rows,
             select: None,
             toolbar: vec![(Action::PluginToggle, Icon::VisibilityOff, "Enable or disable the selected plugin")],
@@ -950,14 +1107,10 @@ pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
                             for server in response.servers {
                                 for tool in server.tools {
                                     rows.push(MenuRow {
+                                        faded: false,
                                         icon: Some(Icon::Build),
                                         target: None,
-                                        text: format!(
-                                            "{}: {} \u{2014} {}",
-                                            server.server,
-                                            tool.name,
-                                            tool.description
-                                        ),
+                                        text: tool.name.clone(),
                                     });
                                     tools.push((server.server.clone(), tool));
                                 }
@@ -1049,9 +1202,10 @@ pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
                                                         let mut rows = vec![];
                                                         for file in &response.applied {
                                                             rows.push(MenuRow {
+                                                                faded: false,
                                                                 icon: Some(Icon::Edit),
                                                                 target: None,
-                                                                text: format!("Edited {}", file),
+                                                                text: file.clone(),
                                                             });
                                                         }
                                                         let report =
@@ -1063,6 +1217,7 @@ pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
                                                                 .unwrap_or(response.report_json.clone());
                                                         for line in report.lines() {
                                                             rows.push(MenuRow {
+                                                                faded: false,
                                                                 icon: None,
                                                                 target: None,
                                                                 text: line.to_string(),
@@ -1071,8 +1226,8 @@ pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
                                                         MenuPanel::menu_new(keys, MenuSpec {
                                                             act: Rc::new(|_, action, _| PanelResult::Unused(action)),
                                                             detail: vec![],
-                                                            empty: "The tool reported nothing",
                                                             path: path.clone(),
+                                                            question: None,
                                                             rows: rows,
                                                             select: None,
                                                             toolbar: vec![],
@@ -1091,16 +1246,11 @@ pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
                                             server: String,
                                             name: String,
                                             expr: Option<i64>,
-                                            mut pending: Vec<(String, String, String)>,
+                                            mut pending: Vec<(String, String)>,
                                             collected: serde_json::Map<String, serde_json::Value>,
                                         ) -> Rc<dyn Panel> {
-                                            let (key, type_, description) = pending.remove(0);
-                                            let title = if description.is_empty() {
-                                                format!("{} ({})", key, type_)
-                                            } else {
-                                                format!("{} ({}): {}", key, type_, description)
-                                            };
-                                            return PromptPanel::prompt_new(&title, "", false, vec![], Rc::new({
+                                            let (key, type_) = pending.remove(0);
+                                            return PromptPanel::prompt_new(&key.clone(), "", false, vec![], Rc::new({
                                                 let host: Weak<Host> = Rc::downgrade(host);
                                                 move |prompt, text| {
                                                     let Some(host) = host.upgrade() else {
@@ -1187,11 +1337,6 @@ pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
                                                             .and_then(|t| t.as_str())
                                                             .unwrap_or("json")
                                                             .to_string(),
-                                                        property
-                                                            .get("description")
-                                                            .and_then(|d| d.as_str())
-                                                            .unwrap_or("")
-                                                            .to_string(),
                                                     ),
                                                 );
                                             }
@@ -1222,8 +1367,8 @@ pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
                                     }
                                 }),
                                 detail: vec![],
-                                empty: "No language server with tools claims this file",
                                 path: path.clone(),
+                                question: None,
                                 rows: rows,
                                 select: None,
                                 toolbar: vec![],

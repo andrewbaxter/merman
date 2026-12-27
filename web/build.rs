@@ -124,9 +124,11 @@ fn main() {
                     "code",
                     "compress",
                     "create_new_folder",
+                    "data_usage",
                     "delete",
                     "done",
                     "done_all",
+                    "drive_file_rename_outline",
                     "edit",
                     "error",
                     "extension",
@@ -140,6 +142,7 @@ fn main() {
                     "login",
                     "logout",
                     "new_label",
+                    "note_add",
                     "pause",
                     "play_arrow",
                     "psychology",
@@ -229,8 +232,8 @@ fn main() {
         returns: vec![],
     }, Func {
         name: "panelList",
-        doc: "A panel holding a list of rows, with an optional toolbar and lines of explanation above it.",
-        args: vec![("toolbar", opt(el())), ("details", vec(string()))],
+        doc: "A panel holding a list of rows, with an optional toolbar, the question the rows answer when the panel is a dialog, and lines of explanation above it.",
+        args: vec![("toolbar", opt(el())), ("question", opt(string())), ("details", vec(string()))],
         returns: vec![("root", el()), ("rows", el())],
     }, Func {
         name: "listRow",
@@ -245,18 +248,13 @@ fn main() {
         ],
         returns: vec![("root", el())],
     }, Func {
-        name: "listEmpty",
-        doc: "What a list shows in place of rows when it has none.",
-        args: vec![("text", string())],
-        returns: vec![("root", el())],
-    }, Func {
         name: "toolbar",
         doc: "A row of icon buttons, returned in the order given.",
         args: vec![("buttons", vec(Ty::Record("ToolbarButton")))],
         returns: vec![("root", el()), ("buttons", vec(el()))],
     }, Func {
         name: "panelPrompt",
-        doc: "A panel asking for a line of text, with suggestions under the input to choose from.",
+        doc: "A panel asking for a line of text, with suggestions under the input to choose from. The title is the question, styled like a list panel's question.",
         args: vec![("title", string()), ("initial", string()), ("secret", Ty::Bool)],
         returns: vec![("root", el()), ("input", el()), ("suggestions", el())],
     }, Func {

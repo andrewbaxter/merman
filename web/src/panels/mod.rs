@@ -7,7 +7,7 @@ pub mod filesystem;
 pub mod lang;
 pub mod list;
 pub mod menu;
-pub mod models;
+pub mod pick;
 pub mod prompt;
 pub mod toolbar;
 

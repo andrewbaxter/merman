@@ -50,7 +50,10 @@ use {
         },
     },
     std::{
-        collections::BTreeMap,
+        collections::{
+            BTreeMap,
+            BTreeSet,
+        },
         path::{
             Path,
             PathBuf,
@@ -235,7 +238,19 @@ pub async fn threads_dirty(forge: &Forge, thread: &Thread) -> Result<bool, loga:
 
 pub fn threads_events(forge: &Forge, thread: &Thread) {
     _ = forge.events.send(ForgeEvent::Changed(ForgeEventChanged { path: format!("forge:/thread/{}", thread.id) }));
-    for project in thread.projects.keys() {
+    let mut projects = thread.projects.keys().cloned().collect::<BTreeSet<_>>();
+    {
+        let threads = forge.threads.lock().unwrap();
+        let mut parent = thread.parent.as_ref();
+        while let Some(p) = parent {
+            let Some(index) = threads.get(&p.thread) else {
+                break;
+            };
+            projects.extend(index.thread.projects.keys().cloned());
+            parent = index.thread.parent.as_ref();
+        }
+    }
+    for project in projects {
         _ =
             forge
                 .events
@@ -417,6 +432,25 @@ pub async fn threads_workspace(forge: &Arc<Forge>, id: &str) -> Result<Arc<Works
                     retries: 0,
                     skip: lines,
                 });
+                return Ok(());
+            });
+        }
+
+        fn context_limit(&self) -> Option<u64> {
+            let forge = self.forge.upgrade()?;
+            let threads = forge.threads.lock().unwrap();
+            return threads.get(&self.id)?.thread.ai_context_limit;
+        }
+
+        fn context_limit_set(&self, limit: Option<u64>) -> BoxFuture<'_, Result<(), loga::Error>> {
+            return Box::pin(async move {
+                let Some(forge) = self.forge.upgrade() else {
+                    return Err(loga::err("The forge is shutting down"));
+                };
+                let _lock = forge.threads_lock.lock().await;
+                let mut thread = threads_get(&forge, &self.id)?;
+                thread.ai_context_limit = limit;
+                threads_write(&forge, &thread, "Context limit").await?;
                 return Ok(());
             });
         }

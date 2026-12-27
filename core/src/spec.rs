@@ -64,6 +64,18 @@ pub fn default_invalid_style() -> SpecTextStyle {
     };
 }
 
+fn default_mark_color() -> String {
+    return "#ff5555".to_string();
+}
+
+fn default_mark_length() -> f64 {
+    return 8.;
+}
+
+fn default_mark_thickness() -> f64 {
+    return 2.;
+}
+
 fn default_one() -> f64 {
     return 1.;
 }
@@ -204,6 +216,14 @@ pub struct SpecBackPair {
     pub value: Box<SpecBack>,
 }
 
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SpecCompression {
+    #[default]
+    None,
+    Zstd,
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SpecCondition {
@@ -327,18 +347,6 @@ pub struct SpecMark {
     pub thickness: f64,
 }
 
-fn default_mark_color() -> String {
-    return "#ff5555".to_string();
-}
-
-fn default_mark_length() -> f64 {
-    return 8.;
-}
-
-fn default_mark_thickness() -> f64 {
-    return 2.;
-}
-
 impl Default for SpecMark {
     fn default() -> Self {
         return SpecMark {
@@ -435,27 +443,6 @@ pub enum SpecScope {
     Use(String),
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum SpecSplit {
-    Always,
-    Compact,
-    #[default]
-    Never,
-}
-
-#[derive(Deserialize, Serialize, Debug, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct SpecTextStyle {
-    pub ascent: Option<f64>,
-    pub color: String,
-    pub descent: Option<f64>,
-    pub font_family: Option<String>,
-    pub font_size: Option<f64>,
-    #[serde(default)]
-    pub padding: SpecPadding,
-}
-
 #[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct SpecSpacing {
@@ -492,6 +479,15 @@ impl Default for SpecSpacing {
             toolbar_gap: 2.,
         };
     }
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SpecSplit {
+    Always,
+    Compact,
+    #[default]
+    Never,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone)]
@@ -543,14 +539,6 @@ pub struct SpecSymbolText {
     pub text: String,
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum SpecCompression {
-    #[default]
-    None,
-    Zstd,
-}
-
 #[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct SpecSyntax {
@@ -574,6 +562,18 @@ pub struct SpecSyntax {
     pub types: Vec<SpecType>,
     #[serde(default = "default_unprintable")]
     pub unprintable: String,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct SpecTextStyle {
+    pub ascent: Option<f64>,
+    pub color: String,
+    pub descent: Option<f64>,
+    pub font_family: Option<String>,
+    pub font_size: Option<f64>,
+    #[serde(default)]
+    pub padding: SpecPadding,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone)]
@@ -631,6 +631,7 @@ impl Default for SpecTheme {
                     ("ai_heading", "#8fb4ff"),
                     ("ai_link", "#7dd4fb"),
                     ("ai_user", "#e6d3a3"),
+                    ("dialog_title", "#e0c060"),
                 ].map(|(name, color)| (name.to_string(), SpecTextStyle {
                     color: color.to_string(),
                     ..default_invalid_style()

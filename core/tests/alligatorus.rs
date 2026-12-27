@@ -16,6 +16,20 @@ use {
     std::time::Instant,
 };
 
+#[test]
+fn a_selected_expression_is_referenced_by_its_own_id() {
+    let syntax = load_syntax(include_str!("../../syntaxes/alligatorus.json"));
+    let doc = load_document(&syntax, &format!(r#"{{"v1":[{}]}}"#, sub(5, &number(6, 1.), &number(7, 2.))));
+    let (mut ctx, _display, _environment) = build(syntax, doc, 2000., 800.);
+    settle(&mut ctx);
+    assert!(ctx.cursor_select_reference(&Reference::reference_parse("#.v1[0]").unwrap()));
+    settle(&mut ctx);
+    assert_eq!(ctx.cursor_reference().unwrap().reference_format(), "#5");
+    assert!(ctx.cursor_select_reference(&Reference::reference_parse("#5.variant.operator_binary.base").unwrap()));
+    settle(&mut ctx);
+    assert_eq!(ctx.cursor_reference().unwrap().reference_format(), "#6");
+}
+
 fn bind(id: u64, name: &str, value: &str) -> String {
     return expr(id, "bind", &format!(r#"{{"name":{},"value":{}}}"#, name, value));
 }
@@ -113,20 +127,6 @@ fn ids_round_trip() {
 }
 
 #[test]
-fn a_selected_expression_is_referenced_by_its_own_id() {
-    let syntax = load_syntax(include_str!("../../syntaxes/alligatorus.json"));
-    let doc = load_document(&syntax, &format!(r#"{{"v1":[{}]}}"#, sub(5, &number(6, 1.), &number(7, 2.))));
-    let (mut ctx, _display, _environment) = build(syntax, doc, 2000., 800.);
-    settle(&mut ctx);
-    assert!(ctx.cursor_select_reference(&Reference::reference_parse("#.v1[0]").unwrap()));
-    settle(&mut ctx);
-    assert_eq!(ctx.cursor_reference().unwrap().reference_format(), "#5");
-    assert!(ctx.cursor_select_reference(&Reference::reference_parse("#5.variant.operator_binary.base").unwrap()));
-    settle(&mut ctx);
-    assert_eq!(ctx.cursor_reference().unwrap().reference_format(), "#6");
-}
-
-#[test]
 fn lays_out_synth_module() {
     let syntax = load_syntax(include_str!("../../syntaxes/alligatorus.json"));
     let doc = load_document(&syntax, include_str!("data/synth-midi-sine.at"));
@@ -149,6 +149,17 @@ fn lays_out_synth_module() {
     println!("rows: {}, over edge: {}", rows.len(), over);
     assert!(rows.len() > 50);
     assert_eq!(over, 0, "{} rows exceed the edge", over);
+}
+
+#[test]
+fn new_files_start_as_an_empty_module() {
+    let syntax = load_syntax(include_str!("../../syntaxes/alligatorus.json"));
+    let empty = merman_core::serialize::serialize_empty(&syntax);
+    assert_eq!(empty, serde_json::json!({
+        "v1":[]
+    }));
+    let document = load_document(&syntax, &empty.to_string());
+    assert_eq!(merman_core::serialize::serialize_atom(&syntax, &document, document.root), empty);
 }
 
 fn number(id: u64, n: f64) -> String {

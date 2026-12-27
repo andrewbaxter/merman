@@ -3,7 +3,6 @@ mod display;
 use {
     crate::{
         client::Client,
-        lang::lang_source_key,
         panels::{
             Panel,
             PanelChange,
@@ -1090,13 +1089,7 @@ impl State {
                 },
                 None => ctx.document.root,
             };
-            let mut message = error.message.clone();
-            for related in &error.related {
-                message.push_str(
-                    &format!("\n{}: {}", related.description, lang_source_key(&related.location.source)),
-                );
-            }
-            self.errors_by_atom.entry(atom).or_default().push(message);
+            self.errors_by_atom.entry(atom).or_default().push(error.message.clone());
             self.marks.push(ctx.mark_new(atom, ctx.stylist.style_mark()));
         }
         self.details_atom = None;

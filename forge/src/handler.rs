@@ -11,6 +11,7 @@ use {
             git_branches,
             git_commit_tree_merge,
             git_conflicts,
+            git_default_branch,
             git_diff,
             git_head,
             git_index_dirty,
@@ -92,7 +93,6 @@ use {
         AiMessage,
         AiRole,
         AiStatus,
-        BranchInfo,
         EXPORT_PATH,
         FORGE_API_PATH,
         FORGE_WS_PATH,
@@ -102,8 +102,6 @@ use {
         ProjectConfig,
         ProjectInfo,
         RespBlobRead,
-        RespBranchList,
-        RespFolderCreate,
         RespForgeStart,
         RespGithubImport,
         RespGithubInfo,
@@ -112,6 +110,7 @@ use {
         RespPluginSet,
         RespProjectAll,
         RespProjectCreate,
+        RespProjectDetail,
         RespProjectHidden,
         RespProjectList,
         RespProjectPush,
@@ -159,6 +158,7 @@ use {
         syntax_load,
     },
     merman_server::{
+        ai::ai_compact,
         static_response,
         workspace::workspace_ws,
     },
@@ -180,7 +180,10 @@ use {
         },
     },
     std::{
-        collections::BTreeMap,
+        collections::{
+            BTreeMap,
+            HashSet,
+        },
         path::Path,
         sync::Arc,
         time::{
@@ -385,10 +388,6 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                     ).map_err(|e| loga::err(e.to_string()));
                 }
 
-                fn store_folder_valid(folder: &str) -> bool {
-                    return folder.is_empty() || folder.split('/').all(store_name_valid);
-                }
-
                 async fn threads_close(forge: &Forge, thread: &mut Thread) -> Result<Option<u64>, loga::Error> {
                     let ai_turn = forge.ai_turns.lock().unwrap().remove(&thread.id);
                     let (kind, messages) = match ai_turn {
@@ -501,20 +500,12 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         logged_in: *who == Who::Operator,
                         theme: serde_json::to_string(&forge.editor.theme).unwrap(),
                     })),
-                    ServerReq::ProjectList(respond, req) => {
-                        if !store_folder_valid(&req.folder) {
-                            return Err(loga::err_with("Not a folder", ea!(folder = req.folder)));
-                        }
-                        let (projects, folders, project_tags) = {
+                    ServerReq::ProjectList(respond, _) => {
+                        let (projects, project_tags) = {
                             let mut db = forge.store.db.lock().unwrap();
                             let projects = good_query_many!(
                                 dbm,
-                                "select name, folder, public, hidden from project order by name";
-                                &mut *db
-                            ).map_err(|e| loga::err(e.to_string()))?;
-                            let folders = good_query_many!(
-                                dbm,
-                                "select path from folder";
+                                "select name, public, hidden from project order by name";
                                 &mut *db
                             ).map_err(|e| loga::err(e.to_string()))?;
                             let project_tags = good_query_many!(
@@ -522,47 +513,18 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                 "select project, tag from project_tag order by tag";
                                 &mut *db
                             ).map_err(|e| loga::err(e.to_string()))?;
-                            (projects, folders, project_tags)
+                            (projects, project_tags)
                         };
                         let mut tags = std::collections::HashMap::<String, Vec<String>>::new();
                         for row in project_tags {
                             tags.entry(row.project).or_default().push(row.tag);
                         }
-                        let prefix = if req.folder.is_empty() {
-                            String::new()
-                        } else {
-                            format!("{}/", req.folder)
-                        };
-                        let mut children = std::collections::BTreeSet::new();
-                        let child_of = |path: &str| -> Option<String> {
-                            let rest = path.strip_prefix(&prefix)?;
-                            if rest.is_empty() {
-                                return None;
-                            }
-                            return Some(rest.split('/').next().unwrap().to_string());
-                        };
-                        let mut listed = vec![];
+                        let mut out = vec![];
                         for project in &projects {
                             let visible = project.hidden == 0 && (project.public != 0 || *who == Who::Operator);
                             if !visible {
                                 continue;
                             }
-                            if let Some(child) = child_of(&project.folder) {
-                                children.insert(child);
-                            }
-                            if project.folder == req.folder {
-                                listed.push(project);
-                            }
-                        }
-                        if *who == Who::Operator {
-                            for folder in &folders {
-                                if let Some(child) = child_of(folder) {
-                                    children.insert(child);
-                                }
-                            }
-                        }
-                        let mut out = vec![];
-                        for project in listed {
                             let branches = git_branches(&forge.git, &forge.store.store_repo(&project.name)).await?;
                             out.push(ProjectInfo {
                                 name: project.name.clone(),
@@ -571,14 +533,11 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                 updated_ms: branches.first().map(|b| b.time_ms).unwrap_or(0),
                             });
                         }
-                        return Ok(respond(RespProjectList {
-                            folders: children.into_iter().collect(),
-                            projects: out,
-                        }));
+                        return Ok(respond(RespProjectList { projects: out }));
                     },
-                    ServerReq::BranchList(respond, req) => {
+                    ServerReq::ProjectDetail(respond, req) => {
                         handler_visible(forge, who, &req.project)?;
-                        let branches = git_branches(&forge.git, &forge.store.store_repo(&req.project)).await?;
+                        let branch = git_default_branch(&forge.git, &forge.store.store_repo(&req.project)).await?;
                         let remote = good_query_opt!(
                             dbm,
                             "select remote from project where name = ${string = &req.project}";
@@ -589,12 +548,17 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             "select tag from project_tag where project = ${string = &req.project} order by tag";
                             &mut *forge.store.db.lock().unwrap()
                         ).map_err(|e| loga::err(e.to_string()))?;
-                        return Ok(respond(RespBranchList {
-                            branches: branches.into_iter().map(|b| BranchInfo {
-                                commit: b.commit,
-                                name: b.name,
-                                time_ms: b.time_ms,
-                            }).collect(),
+                        let public =
+                            good_query_opt!(
+                                dbm,
+                                "select public from project where name = ${string = &req.project}";
+                                &mut *forge.store.db.lock().unwrap()
+                            )
+                                .map_err(|e| loga::err(e.to_string()))?
+                                .context_with("There's no such project", ea!(project = req.project))?;
+                        return Ok(respond(RespProjectDetail {
+                            branch: branch,
+                            public: public != 0,
                             remote: if *who == Who::Operator {
                                 remote
                             } else {
@@ -655,9 +619,6 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         if !store_name_valid(&req.name) {
                             return Err(loga::err_with("Not a valid project name", ea!(name = req.name)));
                         }
-                        if !store_folder_valid(&req.folder) {
-                            return Err(loga::err_with("Not a folder", ea!(folder = req.folder)));
-                        }
                         let _lock = forge.threads_lock.lock().await;
                         let exists = good_query_opt!(
                             dbm,
@@ -674,7 +635,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         git_init_commit(&forge.git, &repo, "Start").await?;
                         good_query!(
                             dbm,
-                            "insert into project (name, folder, public, created_ms, hidden, remote) values (${string = &req.name}, ${string = &req.folder}, 0, ${i64 = now_ms()}, 0, '')";
+                            "insert into project (name, public, created_ms, hidden, remote) values (${string = &req.name}, 0, ${i64 = now_ms()}, 0, '')";
                             &mut *forge.store.db.lock().unwrap()
                         ).map_err(|e| loga::err(e.to_string()))?;
                         _ =
@@ -688,35 +649,6 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         registry_resync(forge);
                         return Ok(respond(RespProjectCreate {}));
                     },
-                    ServerReq::FolderCreate(respond, req) => {
-                        operator()?;
-                        if req.folder.is_empty() || !store_folder_valid(&req.folder) {
-                            return Err(loga::err_with("Not a valid folder name", ea!(folder = req.folder)));
-                        }
-                        let mut db = forge.store.db.lock().unwrap();
-                        let mut path = String::new();
-                        for part in req.folder.split('/') {
-                            if !path.is_empty() {
-                                path.push('/');
-                            }
-                            path.push_str(part);
-                            good_query!(
-                                dbm,
-                                "insert into folder (path) values (${string = &path}) on conflict do nothing";
-                                &mut *db
-                            ).map_err(|e| loga::err(e.to_string()))?;
-                        }
-                        drop(db);
-                        _ =
-                            forge
-                                .events
-                                .send(
-                                    merman_api::ForgeEvent::Changed(
-                                        merman_api::ForgeEventChanged { path: "forge:/projects".to_string() },
-                                    ),
-                                );
-                        return Ok(respond(RespFolderCreate {}));
-                    },
                     ServerReq::ProjectVisibility(respond, req) => {
                         operator()?;
                         good_query!(
@@ -724,14 +656,14 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             "update project set public = ${i64 = req.public as i64} where name = ${string = &req.name}";
                             &mut *forge.store.db.lock().unwrap()
                         ).map_err(|e| loga::err(e.to_string()))?;
-                        _ =
-                            forge
-                                .events
-                                .send(
-                                    merman_api::ForgeEvent::Changed(
-                                        merman_api::ForgeEventChanged { path: "forge:/projects".to_string() },
-                                    ),
-                                );
+                        for path in ["forge:/projects".to_string(), format!("forge:/project/{}/settings", req.name)] {
+                            _ =
+                                forge
+                                    .events
+                                    .send(
+                                        merman_api::ForgeEvent::Changed(merman_api::ForgeEventChanged { path: path }),
+                                    );
+                        }
                         return Ok(respond(RespProjectVisibility {}));
                     },
                     ServerReq::ProjectHidden(respond, req) => {
@@ -793,9 +725,11 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             args.push("-c");
                             args.push(auth);
                         }
-                        let refspec = format!("refs/heads/{}:refs/heads/{}", req.branch, req.branch);
+                        let repo = forge.store.store_repo(&req.project);
+                        let branch = git_default_branch(&forge.git, &repo).await?;
+                        let refspec = format!("refs/heads/{}:refs/heads/{}", branch, branch);
                         args.extend(["push", "-q", "origin", &refspec]);
-                        git_ok(&forge.git, &forge.store.store_repo(&req.project), &args).await?;
+                        git_ok(&forge.git, &repo, &args).await?;
                         return Ok(respond(RespProjectPush {}));
                     },
                     ServerReq::ProjectTagAdd(respond, req) => {
@@ -813,7 +747,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         for path in [
                             "forge:/projects".to_string(),
                             "forge:/tags".to_string(),
-                            format!("forge:/tags/project/{}", req.project),
+                            format!("forge:/project/{}/settings/tags", req.project),
                         ] {
                             _ =
                                 forge
@@ -834,7 +768,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         for path in [
                             "forge:/projects".to_string(),
                             "forge:/tags".to_string(),
-                            format!("forge:/tags/project/{}", req.project),
+                            format!("forge:/project/{}/settings/tags", req.project),
                         ] {
                             _ =
                                 forge
@@ -958,10 +892,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                 page += 1;
                             }
                         }
-                        return Ok(respond(RespGithubInfo {
-                            repos: repos,
-                            token: token.is_some(),
-                        }));
+                        return Ok(respond(RespGithubInfo { repos: repos }));
                     },
                     ServerReq::GithubTokenSet(respond, req) => {
                         operator()?;
@@ -1025,7 +956,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         git_ok(&forge.git, repo_path.parent().unwrap(), &args).await?;
                         good_query!(
                             dbm,
-                            "insert into project (name, folder, public, created_ms, hidden, remote) values (${string = name}, '', 0, ${i64 = now_ms()}, 0, ${string = repo})";
+                            "insert into project (name, public, created_ms, hidden, remote) values (${string = name}, 0, ${i64 = now_ms()}, 0, ${string = repo})";
                             &mut *forge.store.db.lock().unwrap()
                         ).map_err(|e| loga::err(e.to_string()))?;
                         for path in ["forge:/projects", "forge:/configuration/github"] {
@@ -1043,13 +974,29 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                     },
                     ServerReq::ThreadList(respond, req) => {
                         operator()?;
-                        let mut threads = {
+                        let (mut threads, blocked) = {
                             let threads = forge.threads.lock().unwrap();
-                            threads
-                                .values()
-                                .filter(|t| t.thread.projects.contains_key(&req.project))
-                                .map(|t| (t.thread.clone(), t.updated_ms))
-                                .collect::<Vec<_>>()
+                            let mut blocked = HashSet::new();
+                            for index in threads.values() {
+                                if index.thread.state == ThreadState::Merged {
+                                    continue;
+                                }
+                                let mut parent = index.thread.parent.as_ref();
+                                while let Some(p) = parent {
+                                    if !blocked.insert(p.thread.clone()) {
+                                        break;
+                                    }
+                                    parent = threads.get(&p.thread).and_then(|i| i.thread.parent.as_ref());
+                                }
+                            }
+                            (
+                                threads
+                                    .values()
+                                    .filter(|t| t.thread.projects.contains_key(&req.project))
+                                    .map(|t| (t.thread.clone(), t.updated_ms))
+                                    .collect::<Vec<_>>(),
+                                blocked,
+                            )
                         };
                         threads.sort_by(|a, b| {
                             let rank = |t: &Thread| match t.state {
@@ -1062,6 +1009,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         for (thread, updated_ms) in threads {
                             let working = threads_working(forge, &thread.id).await;
                             out.push(ThreadInfo {
+                                blocked: thread.state != ThreadState::Merged && blocked.contains(&thread.id),
                                 id: thread.id,
                                 projects: thread.projects.into_keys().collect(),
                                 state: thread.state,
@@ -1113,7 +1061,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         operator()?;
                         let _lock = forge.threads_lock.lock().await;
                         let mut projects = BTreeMap::new();
-                        let (parent, ai_fork) = match req.base {
+                        let (parent, ai_fork, ai_context_limit) = match req.base {
                             ThreadBase::Main(main) => {
                                 let row = good_query_opt!(
                                     dbm,
@@ -1125,19 +1073,15 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                         loga::err_with("There's no such project", ea!(project = main.project)),
                                     );
                                 }
-                                let commit =
-                                    git_rev(&forge.git, &forge.store.store_repo(&main.project), &main.branch)
-                                        .await
-                                        .context_with(
-                                            "There's no such branch",
-                                            ea!(project = main.project, branch = main.branch),
-                                        )?;
+                                let repo = forge.store.store_repo(&main.project);
+                                let branch = git_default_branch(&forge.git, &repo).await?;
+                                let commit = git_rev(&forge.git, &repo, &branch).await?;
                                 projects.insert(main.project, ThreadProject {
                                     added_turn: 1,
-                                    base_branch: main.branch,
+                                    base_branch: branch,
                                     base_commit: commit,
                                 });
-                                (None, None)
+                                (None, None, None)
                             },
                             ThreadBase::Turn(base) => {
                                 let parent = threads_get(forge, &base.thread)?;
@@ -1163,12 +1107,13 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                 (Some(ThreadParent {
                                     thread: base.thread,
                                     turn: base.turn,
-                                }), parent.ai_session.clone())
+                                }), parent.ai_session.clone(), parent.ai_context_limit)
                             },
                         };
                         let id = uuid::Uuid::new_v4().to_string();
                         let number = forge.threads.lock().unwrap().len() + 1;
                         let thread = Thread {
+                            ai_context_limit: ai_context_limit,
                             ai_fork: ai_fork,
                             ai_session: None,
                             created_ms: now_ms(),
@@ -1240,13 +1185,9 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         if row.is_none() {
                             return Err(loga::err_with("There's no such project", ea!(project = req.project)));
                         }
-                        let commit =
-                            git_rev(&forge.git, &forge.store.store_repo(&req.project), &req.base_branch)
-                                .await
-                                .context_with(
-                                    "There's no such branch",
-                                    ea!(project = req.project, branch = req.base_branch),
-                                )?;
+                        let repo = forge.store.store_repo(&req.project);
+                        let branch = git_default_branch(&forge.git, &repo).await?;
+                        let commit = git_rev(&forge.git, &repo, &branch).await?;
                         let workspace = forge.workspaces.lock().await.remove(&req.id);
                         if let Some(workspace) = workspace {
                             if workspace.ai.state.lock().await.status == AiStatus::Thinking {
@@ -1258,7 +1199,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         threads_worktree_add(forge, &req.id, &req.project, Some(&commit)).await?;
                         thread.projects.insert(req.project.clone(), ThreadProject {
                             added_turn: thread.turns.len() as u64 + 1,
-                            base_branch: req.base_branch,
+                            base_branch: branch,
                             base_commit: commit,
                         });
                         threads_write(forge, &thread, &format!("Add {}", req.project)).await?;
@@ -1510,6 +1451,10 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                     },
                     ServerReq::ThreadHalt(respond, req) => {
                         operator()?;
+                        let workspace = forge.workspaces.lock().await.get(&req.id).cloned();
+                        if let Some(workspace) = workspace {
+                            ai_compact(&workspace.ai).await.context("Error compacting the claude session")?;
+                        }
                         let _lock = forge.threads_lock.lock().await;
                         let mut thread = threads_get(forge, &req.id)?;
                         if thread.state != ThreadState::Open {
@@ -1686,6 +1631,9 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                     api::Req::Undo(_) |
                     api::Req::Redo(_) |
                     api::Req::FileWrite(_) |
+                    api::Req::FileCreate(_) |
+                    api::Req::FileDelete(_) |
+                    api::Req::FileRename(_) |
                     api::Req::DocEdit(_) |
                     api::Req::DocStep(_) |
                     api::Req::DocWrite(_) |

@@ -5,8 +5,8 @@ use {
             Panel,
             PanelChange,
             PanelResult,
-            models::ModelsPanel,
             panel_key_stroke,
+            pick::PickPanel,
             toolbar::Toolbar,
         },
         presentation::{
@@ -33,6 +33,7 @@ use {
         AiMessage,
         AiRole,
         AiStatus,
+        ReqAiContextLimit,
         ReqAiHistory,
         ReqAiSend,
     },
@@ -79,6 +80,7 @@ pub struct Ai {
     attach_frame: RefCell<Option<AnimationFrame>>,
     pub changed: RefCell<Option<Rc<dyn Fn(AiStatus)>>>,
     pub client: Client,
+    context_limit: Cell<Option<u64>>,
     element: El,
     focused: Cell<bool>,
     history: Cell<bool>,
@@ -120,6 +122,7 @@ impl Ai {
             async move {
                 match ai.client.client_send(ReqAiHistory {}).await {
                     Ok(history) => {
+                        ai.context_limit.set(history.context_limit);
                         *ai.messages.borrow_mut() = history.messages;
                         ai.open.borrow_mut().clear();
                         ai.ai_status(history.status);
@@ -152,6 +155,11 @@ impl Ai {
                         "Compact: summarize the session so far to free up context",
                     ),
                     (AiToolbarAction::Model, Icon::Psychology, "Model: choose the model"),
+                    (
+                        AiToolbarAction::ContextLimit,
+                        Icon::DataUsage,
+                        "Context limit: compact the session when its context reaches this size",
+                    ),
                 ],
             );
         let ret = presentation_panel_ai(PresentationPanelAi { toolbar: toolbar.root.clone() });
@@ -161,6 +169,7 @@ impl Ai {
             attach_frame: RefCell::new(None),
             changed: RefCell::new(None),
             client: client,
+            context_limit: Cell::new(None),
             element: ret.root,
             focused: Cell::new(false),
             start: Cell::new(0),
@@ -243,9 +252,7 @@ impl Ai {
             self
                 .older
                 .ref_push(
-                    presentation_ai_older(
-                        PresentationAiOlder { text: format!("View {} older messages", start) },
-                    ).root,
+                    presentation_ai_older(PresentationAiOlder { text: "View older messages".to_string() }).root,
                 );
         }
         let rows = messages[start..].iter().enumerate().map(|(i, m)| {
@@ -451,13 +458,61 @@ impl Panel for Ai {
     fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
 
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult {
+        const CONTEXT_LIMITS: [(Option<u64>, &str); 3] =
+            [(None, "Model max"), (Some(300000), "300k"), (Some(500000), "500k")];
+        const MODELS: [(&str, &str); 4] =
+            [("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
         let Some(ai) = self.this.upgrade() else {
             return PanelResult::Ignored;
         };
         match self.toolbar.toolbar_action(e) {
             Some(AiToolbarAction::Compact) => ai.ai_send("/compact".to_string()),
             Some(AiToolbarAction::Model) => return PanelResult::Open(
-                Rc::new(ModelsPanel::models_new(self.keys.clone(), self.this.clone())),
+                Rc::new(
+                    PickPanel::pick_new(
+                        self.keys.clone(),
+                        "Which model should Claude use?".to_string(),
+                        MODELS.iter().map(|(_, name)| name.to_string()).collect(),
+                        Some(0),
+                        Box::new({
+                            let ai = self.this.clone();
+                            move |index| {
+                                if let Some(ai) = ai.upgrade() {
+                                    ai.ai_send(format!("/model {}", MODELS[index].0).trim_end().to_string());
+                                }
+                            }
+                        }),
+                    ),
+                ),
+            ),
+            Some(AiToolbarAction::ContextLimit) => return PanelResult::Open(
+                Rc::new(
+                    PickPanel::pick_new(
+                        self.keys.clone(),
+                        "Compact the session when its context reaches what size?".to_string(),
+                        CONTEXT_LIMITS.iter().map(|(_, name)| name.to_string()).collect(),
+                        CONTEXT_LIMITS.iter().position(|(limit, _)| *limit == self.context_limit.get()),
+                        Box::new({
+                            let ai = self.this.clone();
+                            move |index| {
+                                let Some(ai) = ai.upgrade() else {
+                                    return;
+                                };
+                                let limit = CONTEXT_LIMITS[index].0;
+                                wasm_bindgen_futures::spawn_local(async move {
+                                    match ai.client.client_send(ReqAiContextLimit { limit: limit }).await {
+                                        Ok(_) => ai.context_limit.set(limit),
+                                        Err(e) => ai.ai_message(AiMessage {
+                                            role: AiRole::System,
+                                            text: e,
+                                            time: js_sys::Date::now() as u64,
+                                        }),
+                                    }
+                                });
+                            }
+                        }),
+                    ),
+                ),
             ),
             None => return PanelResult::Ignored,
         }
@@ -490,6 +545,7 @@ impl Panel for Ai {
 #[derive(Clone, Copy)]
 enum AiToolbarAction {
     Compact,
+    ContextLimit,
     Model,
 }
 

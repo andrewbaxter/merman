@@ -1,9 +1,6 @@
 use {
     crate::{
-        lang::{
-            Lang,
-            lang_source_key,
-        },
+        lang::Lang,
         panels::{
             Panel,
             PanelChange,
@@ -31,7 +28,6 @@ use {
         cell::RefCell,
         rc::Rc,
     },
-    wasm_bindgen::JsValue,
     web_sys::{
         KeyboardEvent,
         MouseEvent,
@@ -70,28 +66,17 @@ fn lang_fill(s: &mut State) {
             marks: vec![],
             icon: Some(Icon::Autorenew),
             spans: vec![],
-            text: format!("Compiling ({})", file.dirty.iter().cloned().collect::<Vec<_>>().join(", ")),
+            text: "Compiling".to_string(),
         });
         targets.push(Target::None);
     }
-    for ((server, import_state), compiled) in &file.compiles {
-        let started =
-            js_sys::Date::new(&JsValue::from_f64(compiled.started_ms as f64))
-                .to_locale_time_string("default")
-                .as_string()
-                .unwrap_or_default();
+    for ((server, _), compiled) in &file.compiles {
         rows.push(ListRow {
             faded: false,
             marks: vec![],
             icon: None,
             spans: vec![],
-            text: format!(
-                "{} \u{2014} import state {} \u{2014} {} ({} ms)",
-                server,
-                import_state,
-                started,
-                compiled.ended_ms - compiled.started_ms
-            ),
+            text: server.clone(),
         });
         targets.push(Target::None);
         for log in &compiled.logs {
@@ -105,19 +90,6 @@ fn lang_fill(s: &mut State) {
             targets.push(Target::None);
         }
         for error in &compiled.errors {
-            fn lang_location_text(location: &Location, here: &str) -> String {
-                let key = lang_source_key(&location.source);
-                let name = if key == here {
-                    ""
-                } else {
-                    key.rsplit('/').next().unwrap_or(key)
-                };
-                return match location.expr {
-                    Some(expr) => format!("{}#{}", name, expr),
-                    None => name.to_string(),
-                };
-            }
-
             fn lang_target(server: &str, location: &Location) -> Target {
                 let reference = location.expr.map(|expr| format!("#{}", expr));
                 match &location.source {
@@ -138,7 +110,7 @@ fn lang_fill(s: &mut State) {
                 marks: vec![],
                 icon: Some(Icon::Error),
                 spans: vec![],
-                text: format!("{} {}", lang_location_text(&error.location, &s.path), error.message),
+                text: error.message.clone(),
             });
             targets.push(lang_target(server, &error.location));
             for related in &error.related {
@@ -147,7 +119,7 @@ fn lang_fill(s: &mut State) {
                     marks: vec![],
                     icon: None,
                     spans: vec![],
-                    text: format!("    {}: {}", related.description, lang_location_text(&related.location, &s.path)),
+                    text: related.description.clone(),
                 });
                 targets.push(lang_target(server, &related.location));
             }
@@ -164,7 +136,7 @@ impl LangPanel {
     pub fn lang_new(keys: Keymap, lang: Rc<Lang>, path: String) -> LangPanel {
         let mut state = State {
             lang: lang,
-            list: List::list_new(keys, "No compiles yet", vec![], None),
+            list: List::list_new(keys, vec![], None),
             path: path,
             targets: vec![],
         };
@@ -175,7 +147,7 @@ impl LangPanel {
 
 impl Panel for LangPanel {
     fn panel_attach(&self) -> El {
-        return self.0.borrow_mut().list.list_attach(None, vec![]);
+        return self.0.borrow_mut().list.list_attach(None, None, vec![]);
     }
 
     fn panel_changed(&self, _path: &str) -> Option<PanelChange> {

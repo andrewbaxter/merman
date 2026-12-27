@@ -8,12 +8,9 @@ use {
         cursor::{
             Cursor,
             RangeLoc,
-            back_of_field,
         },
         document::{
-            Atom,
             AtomId,
-            AtomParent,
             Field,
         },
         matcher::{
@@ -23,7 +20,6 @@ use {
         patch::Patch,
         spec::SpecBack,
         syntax::{
-            FieldKind,
             GAP_PAIR_KEY_PREFIX,
             GapKind,
             TypeId,
@@ -31,7 +27,6 @@ use {
         visual::VisualKind,
     },
     serde_json::Value,
-    std::collections::HashMap,
 };
 
 pub struct EditBatch {
@@ -67,93 +62,7 @@ impl Context {
     }
 
     pub fn atom_new_empty(&mut self, type_: TypeId, depth: usize) -> AtomId {
-        fn back_ids(back: &SpecBack, out: &mut Vec<bool>) {
-            match back {
-                SpecBack::Id(id) => out.push(id.unique),
-                SpecBack::Pair(p) => {
-                    back_ids(&p.key, out);
-                    back_ids(&p.value, out);
-                },
-                SpecBack::FixedArray(elems) | SpecBack::FixedSubArray(elems) => {
-                    for e in elems {
-                        back_ids(e, out);
-                    }
-                },
-                SpecBack::FixedRecord(entries) => {
-                    for e in entries {
-                        if let Some(v) = &e.value {
-                            back_ids(v, out);
-                        }
-                    }
-                },
-                SpecBack::Array(_) |
-                SpecBack::Atom(_) |
-                SpecBack::FixedLiteral(_) |
-                SpecBack::FixedString(_) |
-                SpecBack::Literal(_) |
-                SpecBack::Number(_) |
-                SpecBack::Optional(_) |
-                SpecBack::Record(_) |
-                SpecBack::String(_) |
-                SpecBack::SubArray(_) => {
-                },
-            }
-        }
-
-        let syntax = self.syntax.clone();
-        let t = syntax.syntax_type(type_);
-        let mut fields = HashMap::new();
-        let mut children = vec![];
-        let mut field_ids: Vec<&String> = t.fields.keys().collect();
-        field_ids.sort();
-        for id in field_ids {
-            let field = match t.fields[id] {
-                FieldKind::Primitive => Field::Primitive(String::new()),
-                FieldKind::Array => Field::Array(vec![]),
-                FieldKind::Atom => {
-                    let Some(SpecBack::Atom(a)) = back_of_field(&t.back, id) else {
-                        panic!("atom field `{}` has no atom back", id);
-                    };
-                    let members = &syntax.groups[&a.type_];
-                    let child = if depth < 10 && members.len() == 1 {
-                        self.atom_new_empty(members[0], depth + 1)
-                    } else {
-                        self.atom_new_empty(syntax.type_gap, 0)
-                    };
-                    children.push((child, id.clone()));
-                    Field::Atom(child)
-                },
-            };
-            fields.insert(id.clone(), field);
-        }
-        let mut unique = vec![];
-        back_ids(&t.back, &mut unique);
-        let mut ids = vec![];
-        let mut unique_id = None;
-        for u in unique {
-            let id = self.ids_next;
-            self.ids_next += 1;
-            if u {
-                unique_id = Some(id);
-            }
-            ids.push(id);
-        }
-        let atom = self.document.atoms.len();
-        self.document.atoms.push(Atom {
-            back_ids: ids,
-            fields: fields,
-            parent: None,
-            path: String::new(),
-            type_: type_,
-            unique_id: unique_id,
-        });
-        for (child, field) in children {
-            self.document.atoms[child].parent = Some(AtomParent {
-                atom: atom,
-                field: field,
-                index: 0,
-            });
-        }
+        let atom = self.document.document_atom_new_empty(&self.syntax, &mut self.ids_next, type_, depth);
         self.atom_visual.resize(self.document.atoms.len(), None);
         return atom;
     }

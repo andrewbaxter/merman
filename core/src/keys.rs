@@ -21,7 +21,7 @@ use {
     std::collections::HashMap,
 };
 
-pub const ACTIONS: [(Action, &str); 101] =
+pub const ACTIONS: [(Action, &str); 103] =
     [
         (Action::Undo, "undo"),
         (Action::Redo, "redo"),
@@ -106,7 +106,9 @@ pub const ACTIONS: [(Action, &str); 101] =
         (Action::ScrollReset, "scroll_reset"),
         (Action::Land, "land"),
         (Action::ProjectNew, "project_new"),
+        (Action::FileNew, "file_new"),
         (Action::FolderNew, "folder_new"),
+        (Action::FileRename, "file_rename"),
         (Action::ThreadNew, "thread_new"),
         (Action::ThreadAddProject, "thread_add_project"),
         (Action::ThreadCheckpoint, "thread_checkpoint"),
@@ -310,6 +312,8 @@ pub enum Action {
     Enter,
     Exit,
     ExitToArray,
+    FileNew,
+    FileRename,
     FirstElement,
     FirstGlyph,
     FolderNew,
@@ -575,7 +579,9 @@ impl Keymap {
                     (Action::EditorOpen, &[&[plain(KeyName::Char('e'))]]),
                     (Action::PluginsOpen, &[&[alt(KeyName::Char('e'))]]),
                     (Action::ProjectNew, &[&[alt(KeyName::Char('n'))]]),
-                    (Action::FolderNew, &[&[alt(KeyName::Char('f'))]]),
+                    (Action::FileNew, &[&[alt(KeyName::Char('f'))]]),
+                    (Action::FolderNew, &[&[alt(KeyName::Char('m'))]]),
+                    (Action::FileRename, &[&[alt(KeyName::Char('r'))]]),
                     (Action::ThreadNew, &[&[alt(KeyName::Char('w'))]]),
                     (Action::ThreadAddProject, &[&[alt(KeyName::Char('p'))]]),
                     (Action::ThreadCheckpoint, &[&[alt(KeyName::Char('c'))]]),

@@ -22,6 +22,7 @@ glove::reqresp!(pub api {
     Open(ReqOpen) => RespOpen,
     AiSend(ReqAiSend) => RespAiSend,
     AiHistory(ReqAiHistory) => RespAiHistory,
+    AiContextLimit(ReqAiContextLimit) => RespAiContextLimit,
     LocationSet(ReqLocationSet) => RespLocationSet,
     Edit(ReqEdit) => RespEdit,
     Undo(ReqUndo) => RespUndo,
@@ -36,6 +37,9 @@ glove::reqresp!(pub api {
     PluginSet(ReqPluginSet) => RespPluginSet,
     FileRead(ReqFileRead) => RespFileRead,
     FileWrite(ReqFileWrite) => RespFileWrite,
+    FileCreate(ReqFileCreate) => RespFileCreate,
+    FileDelete(ReqFileDelete) => RespFileDelete,
+    FileRename(ReqFileRename) => RespFileRename,
     DocOpen(ReqDocOpen) => RespDocOpen,
     DocEdit(ReqDocEdit) => RespDocEdit,
     DocStep(ReqDocStep) => RespDocStep,
@@ -51,11 +55,10 @@ glove::reqresp!(pub api {
 glove::reqresp!(pub forge {
     ForgeStart(ReqForgeStart) => RespForgeStart,
     ProjectList(ReqProjectList) => RespProjectList,
-    BranchList(ReqBranchList) => RespBranchList,
+    ProjectDetail(ReqProjectDetail) => RespProjectDetail,
     TreeList(ReqTreeList) => RespTreeList,
     BlobRead(ReqBlobRead) => RespBlobRead,
     ProjectCreate(ReqProjectCreate) => RespProjectCreate,
-    FolderCreate(ReqFolderCreate) => RespFolderCreate,
     ProjectVisibility(ReqProjectVisibility) => RespProjectVisibility,
     ProjectHidden(ReqProjectHidden) => RespProjectHidden,
     ProjectAll(ReqProjectAll) => RespProjectAll,
@@ -110,14 +113,6 @@ pub enum AiStatus {
     Off,
     Thinking,
     Waiting,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct BranchInfo {
-    pub commit: String,
-    pub name: String,
-    pub time_ms: i64,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
@@ -319,6 +314,12 @@ pub struct ProjectInfo {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ReqAiContextLimit {
+    pub limit: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReqAiHistory {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -333,12 +334,6 @@ pub struct ReqBlobRead {
     pub path: String,
     pub project: String,
     pub rev: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqBranchList {
-    pub project: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -400,7 +395,30 @@ pub struct ReqEdit {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ReqFileCreate {
+    pub dir: String,
+    pub folder: bool,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqFileDelete {
+    pub client: String,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReqFileRead {
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqFileRename {
+    pub client: String,
+    pub name: String,
     pub path: String,
 }
 
@@ -417,12 +435,6 @@ pub struct ReqFileWrite {
 pub struct ReqFlush {
     pub client: String,
     pub path: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReqFolderCreate {
-    pub folder: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -548,8 +560,13 @@ pub struct ReqProjectAll {}
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReqProjectCreate {
-    pub folder: String,
     pub name: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqProjectDetail {
+    pub project: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -561,14 +578,11 @@ pub struct ReqProjectHidden {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReqProjectList {
-    pub folder: String,
-}
+pub struct ReqProjectList {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReqProjectPush {
-    pub branch: String,
     pub project: String,
 }
 
@@ -619,7 +633,6 @@ pub struct ReqTagList {}
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReqThreadAddProject {
-    pub base_branch: String,
     pub id: String,
     pub project: String,
 }
@@ -701,7 +714,12 @@ pub struct ReqUndo {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RespAiContextLimit {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RespAiHistory {
+    pub context_limit: Option<u64>,
     pub messages: Vec<AiMessage>,
     pub status: AiStatus,
 }
@@ -715,14 +733,6 @@ pub struct RespAiSend {}
 pub struct RespBlobRead {
     pub source: String,
     pub syntax: String,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespBranchList {
-    pub branches: Vec<BranchInfo>,
-    pub remote: Option<String>,
-    pub tags: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -769,8 +779,24 @@ pub struct RespEdit {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RespFileCreate {
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespFileDelete {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RespFileRead {
     pub bytes_base64: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespFileRename {
+    pub path: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -780,10 +806,6 @@ pub struct RespFileWrite {}
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RespFlush {}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RespFolderCreate {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -803,7 +825,6 @@ pub struct RespGithubImport {
 #[serde(deny_unknown_fields)]
 pub struct RespGithubInfo {
     pub repos: Vec<GithubRepo>,
-    pub token: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -917,12 +938,20 @@ pub struct RespProjectCreate {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RespProjectDetail {
+    pub branch: String,
+    pub public: bool,
+    pub remote: Option<String>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RespProjectHidden {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RespProjectList {
-    pub folders: Vec<String>,
     pub projects: Vec<ProjectInfo>,
 }
 
@@ -1079,6 +1108,7 @@ pub struct RespUndo {
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Thread {
+    pub ai_context_limit: Option<u64>,
     /// The claude session of the parent thread, which this thread's own session is
     /// forked from when it starts; cleared once it has one.
     pub ai_fork: Option<String>,
@@ -1104,7 +1134,6 @@ pub enum ThreadBase {
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct ThreadBaseMain {
-    pub branch: String,
     pub project: String,
 }
 
@@ -1126,6 +1155,7 @@ pub struct ThreadDiff {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ThreadInfo {
+    pub blocked: bool,
     pub id: String,
     pub projects: Vec<String>,
     pub state: ThreadState,

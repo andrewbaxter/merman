@@ -10,6 +10,7 @@ use {
                 ListRow,
             },
             panel_path_parent,
+            toolbar::Toolbar,
         },
         presentation::{
             Icon,
@@ -28,9 +29,14 @@ use {
     rooting::El,
     std::{
         cell::RefCell,
-        rc::Rc,
+        rc::{
+            Rc,
+            Weak,
+        },
     },
+    wasm_bindgen::JsCast,
     web_sys::{
+        HtmlElement,
         KeyboardEvent,
         MouseEvent,
     },
@@ -63,35 +69,79 @@ fn filesystem_rows(entries: &[ListEntry], lang: Option<&Lang>) -> Vec<ListRow> {
     }).collect();
 }
 
-pub struct FilesystemPanel(RefCell<State>);
+pub type FilesystemAct = Rc<dyn Fn(Rc<dyn Panel>, Action, Option<(bool, String)>) -> PanelResult>;
+
+pub struct FilesystemPanel {
+    state: RefCell<State>,
+    this: Weak<FilesystemPanel>,
+}
 
 impl FilesystemPanel {
+    fn filesystem_act(&self, action: Action) -> PanelResult {
+        let (act, selection) = {
+            let s = self.state.borrow();
+            let Some(act) = s.act.clone().filter(|_| s.editable) else {
+                return PanelResult::Unused(action);
+            };
+            (act, s.list.selected.map(|i| (s.entries[i].dir, s.entries[i].path.clone())))
+        };
+        let this: Rc<dyn Panel> = self.this.upgrade().unwrap();
+        return act(this, action, selection);
+    }
+
     pub fn filesystem_new(
         keys: Keymap,
         listing: RespList,
         select: Option<String>,
         lang: Option<Rc<Lang>>,
-    ) -> FilesystemPanel {
+        act: Option<FilesystemAct>,
+    ) -> Rc<FilesystemPanel> {
         let selected = select.and_then(|path| listing.entries.iter().position(|e| e.path == path));
         let rows = filesystem_rows(&listing.entries, lang.as_deref());
         let state = State {
-            list: List::list_new(keys, "empty", rows, selected),
+            act: act,
             dir: listing.dir,
+            editable: false,
             entries: listing.entries,
             lang: lang,
+            list: List::list_new(keys, rows, selected),
             parent: listing.parent,
+            toolbar: None,
         };
-        return FilesystemPanel(RefCell::new(state));
+        return Rc::new_cyclic(|this| FilesystemPanel {
+            state: RefCell::new(state),
+            this: this.clone(),
+        });
     }
 }
 
 impl Panel for FilesystemPanel {
     fn panel_attach(&self) -> El {
-        return self.0.borrow_mut().list.list_attach(None, vec![]);
+        let mut s = self.state.borrow_mut();
+        let toolbar =
+            s
+                .act
+                .is_some()
+                .then(
+                    || Toolbar::toolbar_new(
+                        vec![
+                            (Action::FileNew, Icon::NoteAdd, "New file"),
+                            (Action::FolderNew, Icon::CreateNewFolder, "New folder"),
+                            (Action::FileRename, Icon::DriveFileRenameOutline, "Rename the selected file or folder"),
+                            (Action::Delete, Icon::Delete, "Delete the selected file or folder"),
+                        ],
+                    ),
+                );
+        let toolbar_root = toolbar.as_ref().map(|t| t.root.clone());
+        if let Some(root) = &toolbar_root {
+            root.raw().dyn_into::<HtmlElement>().unwrap().set_hidden(!s.editable);
+        }
+        s.toolbar = toolbar;
+        return s.list.list_attach(toolbar_root, None, vec![]);
     }
 
     fn panel_changed(&self, path: &str) -> Option<PanelChange> {
-        let s = self.0.borrow();
+        let s = self.state.borrow();
         if path == s.dir || panel_path_parent(path) == Some(s.dir.as_str()) {
             return Some(PanelChange::Reload(true));
         }
@@ -103,37 +153,52 @@ impl Panel for FilesystemPanel {
     }
 
     fn panel_detach(&self) {
-        self.0.borrow_mut().list.list_detach();
+        let mut s = self.state.borrow_mut();
+        s.list.list_detach();
+        s.toolbar = None;
         return;
     }
 
-    fn panel_editable(&self, _editable: bool) { }
+    fn panel_editable(&self, editable: bool) {
+        let mut s = self.state.borrow_mut();
+        s.editable = editable;
+        if let Some(toolbar) = &s.toolbar {
+            toolbar.root.raw().dyn_into::<HtmlElement>().unwrap().set_hidden(!editable);
+        }
+        return;
+    }
 
     fn panel_focusable(&self) -> bool {
         return true;
     }
 
     fn panel_focused(&self, focused: bool) {
-        self.0.borrow_mut().list.list_focused(focused);
+        self.state.borrow_mut().list.list_focused(focused);
         return;
     }
 
     fn panel_key(&self, e: &KeyboardEvent) -> PanelResult {
-        let mut s = self.0.borrow_mut();
-        match s.list.list_key(e) {
+        let result = self.state.borrow_mut().list.list_key(e);
+        match result {
             PanelResult::Unused(Action::Copy) => {
+                let s = self.state.borrow();
                 let Some(selected) = s.list.selected else {
                     return PanelResult::Unused(Action::Copy);
                 };
                 let _ = window().navigator().clipboard().write_text(&s.entries[selected].path);
                 return PanelResult::Used;
             },
+            PanelResult::Unused(
+                action @ (Action::FileNew | Action::FolderNew | Action::FileRename | Action::Delete),
+            ) => return self.filesystem_act(
+                action,
+            ),
             result => return result,
         }
     }
 
     fn panel_lang_errors(&self, path: &str, _errors: &[merman_langserver::CompileError]) {
-        let mut s = self.0.borrow_mut();
+        let mut s = self.state.borrow_mut();
         if s.lang.is_none() || panel_path_parent(path) != Some(s.dir.as_str()) {
             return;
         }
@@ -143,15 +208,19 @@ impl Panel for FilesystemPanel {
     }
 
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult {
-        return self.0.borrow_mut().list.list_mouse(e);
+        let clicked = self.state.borrow().toolbar.as_ref().and_then(|t| t.toolbar_action(e));
+        if let Some(action) = clicked {
+            return self.filesystem_act(action);
+        }
+        return self.state.borrow_mut().list.list_mouse(e);
     }
 
     fn panel_parent(&self) -> Option<String> {
-        return self.0.borrow().parent.clone();
+        return self.state.borrow().parent.clone();
     }
 
     fn panel_path(&self) -> String {
-        return self.0.borrow().dir.clone();
+        return self.state.borrow().dir.clone();
     }
 
     fn panel_reference(&self) -> Option<String> {
@@ -159,7 +228,7 @@ impl Panel for FilesystemPanel {
     }
 
     fn panel_select(&self, location: &str) {
-        let mut s = self.0.borrow_mut();
+        let mut s = self.state.borrow_mut();
         let Some(index) = s.entries.iter().position(|e| e.path == location) else {
             return;
         };
@@ -168,7 +237,7 @@ impl Panel for FilesystemPanel {
     }
 
     fn panel_selection(&self) -> Option<(bool, String)> {
-        let s = self.0.borrow();
+        let s = self.state.borrow();
         return s.list.selected.map(|i| (s.entries[i].dir, s.entries[i].path.clone()));
     }
 
@@ -178,9 +247,12 @@ impl Panel for FilesystemPanel {
 }
 
 struct State {
+    act: Option<FilesystemAct>,
     dir: String,
+    editable: bool,
     entries: Vec<ListEntry>,
     lang: Option<Rc<Lang>>,
     list: List,
     parent: Option<String>,
+    toolbar: Option<Toolbar<Action>>,
 }

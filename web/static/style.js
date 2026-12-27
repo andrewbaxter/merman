@@ -23,9 +23,11 @@
     code: "",
     compress: "",
     create_new_folder: "",
+    data_usage: "",
     delete: "",
     done: "",
     done_all: "",
+    drive_file_rename_outline: "",
     edit: "",
     error: "",
     extension: "",
@@ -39,6 +41,7 @@
     login: "",
     logout: "",
     new_label: "",
+    note_add: "",
     pause: "",
     play_arrow: "",
     psychology: "",
@@ -127,6 +130,9 @@
       if (args.toolbar !== undefined) {
         children.push(args.toolbar);
       }
+      if (args.question !== undefined) {
+        children.push(e("div", ["merman_dialog_title"], [args.question]));
+      }
       for (const line of args.details) {
         children.push(e("div", ["merman_list_detail"], [line]));
       }
@@ -159,7 +165,6 @@
       }
       return { root: root };
     },
-    listEmpty: (args) => ({ root: e("div", ["merman_row_empty"], [args.text]) }),
     toolbar: (args) => {
       const buttons = args.buttons.map((button) =>
         titled(e("div", ["merman_toolbar_button", "merman_icon"], [icons[button.icon]]), button.title),
@@ -173,7 +178,7 @@
       const suggestions = e("div", ["merman_prompt_suggestions"]);
       return {
         root: e("div", ["merman_panel", "merman_panel_prompt"], [
-          e("div", ["merman_prompt_title"], [args.title]),
+          e("div", ["merman_dialog_title"], [args.title]),
           input,
           suggestions,
         ]),

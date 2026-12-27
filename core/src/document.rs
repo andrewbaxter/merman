@@ -4,8 +4,11 @@ use {
         cursor::{
             Located,
             LocatedField,
+            back_of_field,
         },
+        spec::SpecBack,
         syntax::{
+            FieldKind,
             GROUP_JSON,
             GROUP_JSON_PAIRS,
             Syntax,
@@ -71,6 +74,102 @@ impl Document {
 
     pub fn document_atom(&self, id: AtomId) -> &Atom {
         return &self.atoms[id];
+    }
+
+    pub fn document_atom_new_empty(
+        &mut self,
+        syntax: &Syntax,
+        ids_next: &mut i64,
+        type_: TypeId,
+        depth: usize,
+    ) -> AtomId {
+        fn back_ids(back: &SpecBack, out: &mut Vec<bool>) {
+            match back {
+                SpecBack::Id(id) => out.push(id.unique),
+                SpecBack::Pair(p) => {
+                    back_ids(&p.key, out);
+                    back_ids(&p.value, out);
+                },
+                SpecBack::FixedArray(elems) | SpecBack::FixedSubArray(elems) => {
+                    for e in elems {
+                        back_ids(e, out);
+                    }
+                },
+                SpecBack::FixedRecord(entries) => {
+                    for e in entries {
+                        if let Some(v) = &e.value {
+                            back_ids(v, out);
+                        }
+                    }
+                },
+                SpecBack::Array(_) |
+                SpecBack::Atom(_) |
+                SpecBack::FixedLiteral(_) |
+                SpecBack::FixedString(_) |
+                SpecBack::Literal(_) |
+                SpecBack::Number(_) |
+                SpecBack::Optional(_) |
+                SpecBack::Record(_) |
+                SpecBack::String(_) |
+                SpecBack::SubArray(_) => {
+                },
+            }
+        }
+
+        let t = syntax.syntax_type(type_);
+        let mut fields = HashMap::new();
+        let mut children = vec![];
+        let mut field_ids: Vec<&String> = t.fields.keys().collect();
+        field_ids.sort();
+        for id in field_ids {
+            let field = match t.fields[id] {
+                FieldKind::Primitive => Field::Primitive(String::new()),
+                FieldKind::Array => Field::Array(vec![]),
+                FieldKind::Atom => {
+                    let Some(SpecBack::Atom(a)) = back_of_field(&t.back, id) else {
+                        panic!("atom field `{}` has no atom back", id);
+                    };
+                    let members = &syntax.groups[&a.type_];
+                    let child = if depth < 10 && members.len() == 1 {
+                        self.document_atom_new_empty(syntax, ids_next, members[0], depth + 1)
+                    } else {
+                        self.document_atom_new_empty(syntax, ids_next, syntax.type_gap, 0)
+                    };
+                    children.push((child, id.clone()));
+                    Field::Atom(child)
+                },
+            };
+            fields.insert(id.clone(), field);
+        }
+        let mut unique = vec![];
+        back_ids(&t.back, &mut unique);
+        let mut ids = vec![];
+        let mut unique_id = None;
+        for u in unique {
+            let id = *ids_next;
+            *ids_next += 1;
+            if u {
+                unique_id = Some(id);
+            }
+            ids.push(id);
+        }
+        let atom = self.atoms.len();
+        self.atoms.push(Atom {
+            back_ids: ids,
+            fields: fields,
+            parent: None,
+            path: String::new(),
+            type_: type_,
+            unique_id: unique_id,
+        });
+        for (child, field) in children {
+            self.atoms[child].parent = Some(AtomParent {
+                atom: atom,
+                field: field,
+                index: 0,
+            });
+        }
+        return atom;
     }
 
     pub fn document_atom_set(&mut self, atom: AtomId, field: &str, value: AtomId) -> AtomId {

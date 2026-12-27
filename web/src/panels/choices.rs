@@ -31,7 +31,7 @@ pub struct ChoicesPanel(RefCell<List>, Rc<Syntax>);
 
 impl ChoicesPanel {
     pub fn choices_new(keys: Keymap, syntax: Rc<Syntax>) -> ChoicesPanel {
-        return ChoicesPanel(RefCell::new(List::list_new(keys, "Nothing matches", vec![], None)), syntax);
+        return ChoicesPanel(RefCell::new(List::list_new(keys, vec![], None)), syntax);
     }
 
     pub fn choices_set(&self, choices: &GapChoices) {
@@ -62,7 +62,7 @@ impl ChoicesPanel {
 
 impl Panel for ChoicesPanel {
     fn panel_attach(&self) -> El {
-        return self.0.borrow_mut().list_attach(None, vec![]);
+        return self.0.borrow_mut().list_attach(None, None, vec![]);
     }
 
     fn panel_changed(&self, _path: &str) -> Option<PanelChange> {

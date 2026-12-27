@@ -2,8 +2,8 @@ use {
     crate::{
         Forge,
         git::{
+            git_default_branch,
             git_head,
-            git_line,
             git_ok,
             git_rev,
             git_worktree_add,
@@ -57,7 +57,7 @@ pub async fn registry_sync(forge: &Forge) -> Result<(), loga::Error> {
         let repo = forge.store.store_repo(&name);
         let worktree = dir.join(&name);
         let synced: Result<(), loga::Error> = async {
-            let branch = git_line(git_ok(&forge.git, &repo, &["symbolic-ref", "--short", "HEAD"]).await?);
+            let branch = git_default_branch(&forge.git, &repo).await?;
             let commit = git_rev(&forge.git, &repo, &branch).await?;
             if !worktree.exists() {
                 git_worktree_add(&forge.git, &repo, &commit, None, &worktree).await?;

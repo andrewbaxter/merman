@@ -8,10 +8,8 @@ use {
             Icon,
             ListMark,
             ListSpan,
-            PresentationListEmpty,
             PresentationListRow,
             PresentationPanelList,
-            presentation_list_empty,
             presentation_list_row,
             presentation_panel_list,
         },
@@ -45,7 +43,6 @@ struct Attached {
 
 pub struct List {
     attached: Option<Attached>,
-    pub empty: &'static str,
     keys: Keymap,
     pending: Vec<KeyStroke>,
     remembered: Option<usize>,
@@ -54,9 +51,10 @@ pub struct List {
 }
 
 impl List {
-    pub fn list_attach(&mut self, toolbar: Option<El>, details: Vec<String>) -> El {
+    pub fn list_attach(&mut self, toolbar: Option<El>, question: Option<String>, details: Vec<String>) -> El {
         let ret = presentation_panel_list(PresentationPanelList {
             toolbar: toolbar,
+            question: question,
             details: details,
         });
         self.attached = Some(Attached {
@@ -78,13 +76,6 @@ impl List {
             return;
         };
         attached.rows.ref_clear();
-        if self.rows.is_empty() {
-            attached.row_els = vec![];
-            attached
-                .rows
-                .ref_push(presentation_list_empty(PresentationListEmpty { text: self.empty.to_string() }).root);
-            return;
-        }
         attached.row_els = self.rows.iter().enumerate().map(|(i, row)| {
             return presentation_list_row(PresentationListRow {
                 icon: row.icon,
@@ -183,10 +174,9 @@ impl List {
         return self.list_select(index);
     }
 
-    pub fn list_new(keys: Keymap, empty: &'static str, rows: Vec<ListRow>, selected: Option<usize>) -> List {
+    pub fn list_new(keys: Keymap, rows: Vec<ListRow>, selected: Option<usize>) -> List {
         return List {
             attached: None,
-            empty: empty,
             keys: keys,
             pending: vec![],
             remembered: selected,

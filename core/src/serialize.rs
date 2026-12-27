@@ -10,7 +10,10 @@ use {
             INVALID_NUMBER_PREFIX,
         },
         spec::SpecBack,
-        syntax::Syntax,
+        syntax::{
+            Syntax,
+            TYPE_ROOT,
+        },
     },
     serde_json::{
         Map,
@@ -23,6 +26,16 @@ pub fn serialize_atom(syntax: &Syntax, document: &Document, atom: AtomId) -> Val
     let a = document.document_atom(atom);
     let mut next_id = 0;
     return write_back(syntax, document, atom, &syntax.syntax_type(a.type_).back, &mut next_id);
+}
+
+pub fn serialize_empty(syntax: &Syntax) -> Value {
+    let mut document = Document {
+        atoms: vec![],
+        root: 0,
+    };
+    let root = document.document_atom_new_empty(syntax, &mut 0, TYPE_ROOT, 0);
+    document.root = root;
+    return serialize_atom(syntax, &document, root);
 }
 
 pub fn serialize_literal(text: &str, number_only: bool) -> Value {

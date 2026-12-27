@@ -57,6 +57,7 @@ use {
         LangServerProject,
         LangServerTools,
         ListEntry,
+        RespAiContextLimit,
         RespAiHistory,
         RespAiSend,
         RespDocEdit,
@@ -65,7 +66,10 @@ use {
         RespDocSync,
         RespDocWrite,
         RespEdit,
+        RespFileCreate,
+        RespFileDelete,
         RespFileRead,
+        RespFileRename,
         RespFileWrite,
         RespFlush,
         RespHistoryStep,
@@ -106,6 +110,7 @@ use {
             PatchSet,
             SetTarget,
         },
+        serialize::serialize_empty,
         spec::{
             SpecCompression,
             SpecSyntax,
@@ -122,16 +127,14 @@ use {
         Watcher,
     },
     std::{
+        io::Write,
         path::{
             Path,
             PathBuf,
         },
         sync::Arc,
     },
-    tokio::{
-        io::AsyncWriteExt,
-        sync::broadcast,
-    },
+    tokio::sync::broadcast,
 };
 
 struct ExportKey {
@@ -313,7 +316,34 @@ impl Workspace {
         })));
     }
 
+    fn syntax_for(&self, path: &Path) -> Result<(Syntax, SpecCompression), loga::Error> {
+        let (syntax_text, compression) = syntax_load(&self.config, path)?;
+        let spec =
+            serde_json::from_str::<SpecSyntax>(
+                &syntax_text,
+            ).context("The syntax configured for the file isn't valid")?;
+        match Syntax::syntax_resolve(spec, &self.config.theme) {
+            Ok(syntax) => return Ok((syntax, compression)),
+            Err(errors) => {
+                return Err(
+                    loga::agg_err_with(
+                        "Errors in syntax",
+                        errors.0.into_iter().map(|e| loga::err(e.to_string())).collect(),
+                        ea!(path = path.display()),
+                    ),
+                );
+            },
+        }
+    }
+
     pub async fn workspace_api(&self, body: &[u8]) -> Response<Body> {
+        fn workspace_name(name: &str) -> Result<&str, loga::Error> {
+            if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\0') {
+                return Err(loga::err_with("This isn't a usable file or folder name", ea!(name = name)));
+            }
+            return Ok(name);
+        }
+
         let req = match serde_json::from_slice::<Req>(&body) {
             Ok(r) => r,
             Err(e) => {
@@ -449,19 +479,7 @@ impl Workspace {
                         return Ok(());
                     }
                     ai.sandbox.turns.before_send(&session.id, &session.log, &req.text).await?;
-                    ai::ai_message(&session.log, &ai.events, AiRole::User, req.text.clone())?;
-                    let line = serde_json::json!({
-                        "type": "user",
-                        "message": {
-                            "role": "user",
-                            "content": req.text
-                        }
-                    });
-                    session
-                        .stdin
-                        .write_all(format!("{}\n", line).as_bytes())
-                        .await
-                        .context("Error sending the message to claude")?;
+                    ai::ai_prompt(session, &ai.events, req.text).await?;
                     ai::ai_status_set(&mut state, &ai.events, AiStatus::Thinking);
                     return Ok(());
                 }.await;
@@ -664,23 +682,7 @@ impl Workspace {
                         }
                         for (file, batch) in by_file {
                             let path = self.workspace_lock(&file, &req.client)?;
-                            let (syntax_text, _) = syntax_load(&self.config, &path)?;
-                            let spec =
-                                serde_json::from_str::<SpecSyntax>(
-                                    &syntax_text,
-                                ).context("The syntax configured for the file isn't valid")?;
-                            let syntax = match Syntax::syntax_resolve(spec, &self.config.theme) {
-                                Ok(s) => s,
-                                Err(errors) => {
-                                    return Err(
-                                        loga::agg_err_with(
-                                            "Errors in syntax",
-                                            errors.0.into_iter().map(|e| loga::err(e.to_string())).collect(),
-                                            ea!(path = path.display()),
-                                        ),
-                                    );
-                                },
-                            };
+                            let (syntax, _) = self.syntax_for(&path)?;
                             let value = {
                                 let history = &self.history;
                                 let mut db = history.db.lock().unwrap();
@@ -741,6 +743,20 @@ impl Workspace {
                 }
                 respond(RespLangFlush { servers: servers })
             },
+            ServerReq::AiContextLimit(respond, req) => {
+                let result: Result<(), loga::Error> = async {
+                    let ai = &self.ai;
+                    ai.sandbox.turns.context_limit_set(req.limit).await?;
+                    if let Some(session) = ai.state.lock().await.session.as_mut() {
+                        ai::ai_context_limit(session, req.limit).await?;
+                    }
+                    return Ok(());
+                }.await;
+                match result {
+                    Ok(()) => respond(RespAiContextLimit {}),
+                    Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
+                }
+            },
             ServerReq::AiHistory(respond, _) => {
                 let result: Result<RespAiHistory, loga::Error> = async {
                     let state = self.ai.state.lock().await;
@@ -759,6 +775,7 @@ impl Workspace {
                         }
                     }
                     return Ok(RespAiHistory {
+                        context_limit: self.ai.sandbox.turns.context_limit(),
                         status: state.status,
                         messages: messages,
                     });
@@ -919,6 +936,64 @@ impl Workspace {
                 std::fs::write(&path, bytes).context_with("Error writing the file", ea!(path = path.display()))?;
                 (self.history.written)(&path);
                 return Ok(RespFileWrite {});
+            })() {
+                Ok(v) => respond(v),
+                Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
+            },
+            ServerReq::FileCreate(respond, req) => match (|| -> Result<RespFileCreate, loga::Error> {
+                let dir = self.dir_contains(Path::new(&req.dir))?;
+                let path = dir.join(workspace_name(&req.name)?);
+                if req.folder {
+                    std::fs::create_dir(
+                        &path,
+                    ).context_with("Error creating the folder", ea!(path = path.display()))?;
+                } else {
+                    let (syntax, compression) = self.syntax_for(&path)?;
+                    let bytes =
+                        merman_files::compress::encode_document(
+                            &merman_files::compress::format_document(&serialize_empty(&syntax)),
+                            compression,
+                        )?;
+                    let mut file =
+                        std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&path)
+                            .context_with("Error creating the file", ea!(path = path.display()))?;
+                    file.write_all(&bytes).context_with("Error writing the file", ea!(path = path.display()))?;
+                }
+                (self.history.written)(&path);
+                return Ok(RespFileCreate { path: display(&path) });
+            })() {
+                Ok(v) => respond(v),
+                Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
+            },
+            ServerReq::FileDelete(respond, req) => match (|| -> Result<RespFileDelete, loga::Error> {
+                let path = self.doc_path(&req.path)?;
+                if let Some(holder) = self.locks.locks_holder_within(&path, &req.client) {
+                    return Err(
+                        loga::err_with("Another page is editing this", ea!(path = path.display(), holder = holder)),
+                    );
+                }
+                self.history.history_delete(&path)?;
+                (self.history.written)(&path);
+                return Ok(RespFileDelete {});
+            })() {
+                Ok(v) => respond(v),
+                Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
+            },
+            ServerReq::FileRename(respond, req) => match (|| -> Result<RespFileRename, loga::Error> {
+                let from = self.doc_path(&req.path)?;
+                let to = from.with_file_name(workspace_name(&req.name)?);
+                if let Some(holder) = self.locks.locks_holder_within(&from, &req.client) {
+                    return Err(
+                        loga::err_with("Another page is editing this", ea!(path = from.display(), holder = holder)),
+                    );
+                }
+                self.history.history_rename(&from, &to)?;
+                (self.history.written)(&from);
+                (self.history.written)(&to);
+                return Ok(RespFileRename { path: display(&to) });
             })() {
                 Ok(v) => respond(v),
                 Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
@@ -1292,6 +1367,7 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
         sandbox: args.ai_sandbox,
         events: events.clone(),
         state: tokio::sync::Mutex::new(ai::AiState {
+            idle: vec![],
             status: AiStatus::Off,
             session: None,
         }),

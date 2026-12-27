@@ -31,7 +31,7 @@ pub struct ConflictPanel {
 impl ConflictPanel {
     pub fn conflict_new(keys: Keymap, resolve: Box<dyn Fn(bool)>) -> ConflictPanel {
         return ConflictPanel {
-            list: RefCell::new(List::list_new(keys, "", vec![ListRow {
+            list: RefCell::new(List::list_new(keys, vec![ListRow {
                 faded: false,
                 marks: vec![],
                 spans: vec![],
@@ -51,7 +51,10 @@ impl ConflictPanel {
 
 impl Panel for ConflictPanel {
     fn panel_attach(&self) -> El {
-        return self.list.borrow_mut().list_attach(None, vec![]);
+        return self
+            .list
+            .borrow_mut()
+            .list_attach(None, Some("The file changed since it was opened. Keep your changes?".to_string()), vec![]);
     }
 
     fn panel_changed(&self, _path: &str) -> Option<PanelChange> {

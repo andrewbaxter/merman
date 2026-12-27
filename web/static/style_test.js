@@ -44,6 +44,7 @@
     "--merman-style-ai_code-color": "#79bf97",
     "--merman-style-ai_link-color": "#7dd4fb",
     "--merman-style-ai_error-color": "#ff8080",
+    "--merman-style-dialog_title-color": "#ffb86c",
   };
   for (const [name, value] of Object.entries(themeVars)) {
     document.documentElement.style.setProperty(name, value);
@@ -67,15 +68,13 @@
   const one = (size, focused, el) => ({ kind: "panels", panels: [{ el: el, size: size, focused: focused }] });
 
   /** @typedef {{ icon?: Icon, spans?: ListSpan[], text: string, marks?: ListMark[], faded?: boolean }} Row */
-  /** @type {(args: { toolbar?: ToolbarButton[], details?: string[], rows: Row[], empty: string, selected?: number }) => HTMLElement} */
+  /** @type {(args: { toolbar?: ToolbarButton[], question?: string, details?: string[], rows: Row[], selected?: number }) => HTMLElement} */
   const list = (args) => {
     const panel = p.panelList({
       toolbar: args.toolbar === undefined ? undefined : p.toolbar({ buttons: args.toolbar }).root,
+      question: args.question,
       details: args.details ?? [],
     });
-    if (args.rows.length === 0) {
-      panel.rows.append(p.listEmpty({ text: args.empty }).root);
-    }
     args.rows.forEach((row, i) => {
       panel.rows.append(
         p.listRow({
@@ -93,7 +92,7 @@
   /** @type {<T>(count: number, make: (i: number) => T) => T[]} */
   const many = (count, make) => Array.from({ length: count }, (_, i) => make(i));
 
-  // Lists ///////////////////////////////////////////////////////////////////////
+  // Filesystem pane ///////////////////////////////////////////////////////////////
 
   /** @type {Row[]} */
   const filesystemFew = [
@@ -104,20 +103,57 @@
     { icon: "blank", text: "old_parser.atz", faded: true },
     { icon: "blank", text: "README.md" },
   ];
+  /** @type {ToolbarButton[]} */
+  const filesystemToolbar = [
+    { icon: "note_add", title: "New file" },
+    { icon: "create_new_folder", title: "New folder" },
+    { icon: "drive_file_rename_outline", title: "Rename the selected file or folder" },
+    { icon: "delete", title: "Delete the selected file or folder" },
+  ];
   add("Filesystem", "filesystem-empty", "An empty directory", () =>
-    one(width.list, true, list({ rows: [], empty: "empty" })),
+    one(width.list, true, list({ toolbar: filesystemToolbar, rows: [] })),
   );
   add("Filesystem", "filesystem-few", "A few entries, a root and an unbuilt file, focused", () =>
-    one(width.list, true, list({ rows: filesystemFew, empty: "empty", selected: 2 })),
+    one(width.list, true, list({ toolbar: filesystemToolbar, rows: filesystemFew, selected: 2 })),
   );
   add("Filesystem", "filesystem-unfocused", "A few entries, not focused", () =>
-    one(width.list, false, list({ rows: filesystemFew, empty: "empty" })),
+    one(width.list, false, list({ toolbar: filesystemToolbar, rows: filesystemFew })),
   );
+  add("Filesystem", "filesystem-read-only", "Read only (a project's code, or Claude is working): no toolbar", () =>
+    one(width.list, true, list({ rows: filesystemFew, selected: 2 })),
+  );
+  add("Filesystem", "filesystem-rename", "Renaming the selected file", () => ({
+    kind: "panels",
+    panels: [
+      { el: list({ toolbar: filesystemToolbar, rows: filesystemFew, selected: 3 }), size: width.list, focused: false },
+      {
+        el: p.panelPrompt({ title: "Rename", initial: "http.atz", secret: false }).root,
+        size: width.prompt,
+        focused: true,
+      },
+    ],
+  }));
+  add("Filesystem", "filesystem-delete", "Confirming a folder's deletion", () => ({
+    kind: "panels",
+    panels: [
+      { el: list({ toolbar: filesystemToolbar, rows: filesystemFew, selected: 0 }), size: width.list, focused: false },
+      {
+        el: list({
+          question: "Delete the folder builders and everything in it?",
+          rows: [{ icon: "blank", text: "Keep it" }, { icon: "delete", text: "Delete it" }],
+          selected: 1,
+        }),
+        size: width.list,
+        focused: true,
+      },
+    ],
+  }));
   add("Filesystem", "filesystem-many", "Hundreds of entries, scrolled to the selection", () =>
     one(
       width.list,
       true,
       list({
+        toolbar: filesystemToolbar,
         rows: many(300, (i) =>
           i < 20
             ? { icon: "folder", text: `module_${i}` }
@@ -128,20 +164,19 @@
                 marks: i % 13 === 0 ? [{ icon: "star", title: "A root" }] : [],
               },
         ),
-        empty: "empty",
         selected: 4,
       }),
     ),
   );
 
+  // Forge panes ///////////////////////////////////////////////////////////////////
+
   /** @type {ToolbarButton[]} */
   const projectsToolbar = [
     { icon: "add", title: "New project" },
-    { icon: "create_new_folder", title: "New folder" },
-    { icon: "visibility", title: "Make the selected project public or private" },
     { icon: "logout", title: "Log out" },
   ];
-  add("Menus", "menu-projects", "Forge projects with a toolbar", () =>
+  add("Forge projects", "projects", "Projects with a toolbar", () =>
     one(
       width.list,
       true,
@@ -149,30 +184,96 @@
         toolbar: projectsToolbar,
         rows: [
           { icon: "label", text: "Tags" },
-          { icon: "folder", text: "libraries" },
           { icon: "public", text: "merman" },
-          { icon: "lock", text: "alligatorus" },
-          { icon: "lock", text: "ecosystem" },
+          { icon: "blank", text: "alligatorus" },
+          { icon: "blank", text: "ecosystem" },
           { icon: "settings", text: "Configuration" },
         ],
-        empty: "No projects",
-        selected: 2,
+        selected: 1,
       }),
     ),
   );
-  add("Menus", "menu-empty", "No rows, toolbar and explanation", () =>
+  add("Forge projects", "projects-logged-out", "Logged out: no projects, toolbar", () =>
     one(
       width.list,
       true,
       list({
         toolbar: [{ icon: "login", title: "Log in" }],
-        details: ["Log in to see private projects and to make changes."],
         rows: [],
-        empty: "No projects",
       }),
     ),
   );
-  add("Menus", "menu-thread", "A thread: long explanation lines and a full toolbar", () =>
+  add("Forge project", "project", "Code, threads, history and settings, with a push toolbar", () =>
+    one(
+      width.list,
+      true,
+      list({
+        toolbar: [{ icon: "cloud_upload", title: "Push the default branch to github" }],
+        rows: [
+          { icon: "folder", text: "Code" },
+          { icon: "chat", text: "Threads" },
+          { icon: "history", text: "History" },
+          { icon: "settings", text: "Settings" },
+        ],
+        selected: 1,
+      }),
+    ),
+  );
+  add("Forge project", "project-logged-out", "Logged out: code and settings only", () =>
+    one(
+      width.list,
+      true,
+      list({
+        rows: [
+          { icon: "folder", text: "Code" },
+          { icon: "settings", text: "Settings" },
+        ],
+      }),
+    ),
+  );
+  add("Forge threads", "threads-many", "Hundreds of open and halted threads, some working, some blocked on sub-threads", () =>
+    one(
+      width.list,
+      true,
+      list({
+        toolbar: [{ icon: "add", title: "New thread from the default branch" }],
+        rows: many(250, (i) => ({
+          icon: /** @type {Icon} */ (i % 4 === 3 ? "autorenew" : "blank"),
+          faded: i % 4 === 3 || i % 3 === 1,
+          text: `Change ${250 - i} — a thread title that goes on for a while`,
+        })),
+        selected: 0,
+      }),
+    ),
+  );
+  add("Forge history", "history", "Merged threads", () =>
+    one(
+      width.list,
+      true,
+      list({
+        rows: many(37, (i) => ({
+          icon: "done",
+          text: `Change ${37 - i}`,
+        })),
+        selected: 0,
+      }),
+    ),
+  );
+  add("Forge settings", "settings", "Tags and visibility, with the visibility toolbar", () =>
+    one(
+      width.list,
+      true,
+      list({
+        toolbar: [{ icon: "visibility", title: "Make the project public or private" }],
+        rows: [
+          { icon: "label", text: "Tags" },
+          { icon: "public", text: "Public" },
+        ],
+        selected: 1,
+      }),
+    ),
+  );
+  add("Forge thread", "thread", "Long explanation lines and a full toolbar", () =>
     one(
       width.list,
       true,
@@ -184,39 +285,20 @@
           { icon: "upload", title: "Merge the thread into its parent thread, or into main" },
           { icon: "pause", title: "Halt" },
         ],
-        details: [
-          "Open, from main: merman (master), alligatorus (master)",
-          "Started 3 days ago, last turn 2 hours ago. Claude is waiting for you.",
-        ],
+        details: ["Rework the forge's project list"],
         rows: [
           { icon: "chat", text: "Claude" },
           { icon: "folder", text: "merman" },
           { icon: "folder", text: "alligatorus" },
           { icon: "code", text: "Changes" },
-          { icon: "history", text: "Turns (14)" },
-          { icon: "arrow_back", text: "Parent: main" },
+          { icon: "history", text: "Turns" },
+          { icon: "arrow_back", text: "Parent" },
         ],
-        empty: "",
         selected: 0,
       }),
     ),
   );
-  add("Menus", "menu-many", "Hundreds of threads", () =>
-    one(
-      width.list,
-      true,
-      list({
-        toolbar: [{ icon: "add", title: "New thread" }],
-        rows: many(250, (i) => ({
-          icon: /** @type {Icon[]} */ (["edit", "pause", "done", "autorenew"])[i % 4],
-          text: `Change ${250 - i} — a thread title that goes on for a while`,
-        })),
-        empty: "No threads",
-        selected: 0,
-      }),
-    ),
-  );
-  add("Menus", "menu-tags", "Tag filter checkboxes", () =>
+  add("Forge tags", "tags", "Tag filter checkboxes", () =>
     one(
       width.list,
       true,
@@ -226,44 +308,43 @@
           { icon: "check_box", text: "compiler" },
           { icon: "check_box_outline_blank", text: "editor" },
           { icon: "check_box", text: "ecosystem" },
-          { icon: "done_all", text: "All" },
-          { icon: "remove_done", text: "None" },
+          { icon: "done_all", text: "All on" },
+          { icon: "remove_done", text: "All off" },
         ],
-        empty: "",
         selected: 2,
       }),
     ),
   );
 
-  add("Lists", "lang-empty", "Compile logs before any compile", () =>
-    one(width.wide, true, list({ rows: [], empty: "No compiles yet" })),
+  // Workspace panes ///////////////////////////////////////////////////////////////
+
+  add("Compile logs", "lang-empty", "Before any compile", () =>
+    one(width.wide, true, list({ rows: [] })),
   );
-  add("Lists", "lang-errors", "Compiling, with logs, errors and related locations", () =>
+  add("Compile logs", "lang-errors", "Compiling, with logs, errors and related locations", () =>
     one(
       width.wide,
       true,
       list({
         rows: [
-          { icon: "autorenew", text: "Compiling (alligatorus)" },
-          { text: "alligatorus — import state 3 — 14:02:11 (812 ms)" },
+          { icon: "autorenew", text: "Compiling" },
+          { text: "alligatorus" },
           { icon: "list_alt", text: "Resolved 41 imports" },
-          { icon: "error", text: "#1204 Type mismatch: expected `int`, got `string`" },
-          { text: "    Declared here: types.atz#88" },
-          { icon: "error", text: "http.atz#17 Unknown name `respnse`" },
-          { icon: "error", text: "#3 " + "A very long error message that wraps past the width of the panel ".repeat(3) },
+          { icon: "error", text: "Type mismatch: expected `int`, got `string`" },
+          { text: "Declared here" },
+          { icon: "error", text: "Unknown name `respnse`" },
+          { icon: "error", text: "A very long error message that wraps past the width of the panel ".repeat(3) },
         ],
-        empty: "No compiles yet",
         selected: 3,
       }),
     ),
   );
-  add("Lists", "lang-many", "Thousands of errors", () =>
+  add("Compile logs", "lang-many", "Thousands of errors", () =>
     one(
       width.wide,
       true,
       list({
-        rows: many(1000, (i) => ({ icon: "error", text: `#${i * 3} Unknown name \`x${i}\`` })),
-        empty: "No compiles yet",
+        rows: many(1000, (i) => ({ icon: "error", text: `Unknown name \`x${i}\`` })),
       }),
     ),
   );
@@ -275,10 +356,10 @@
     { text: "x", color: "var(--merman-style-identifier-color)", font: "monospace" },
     { text: ")", color: "var(--merman-text-color)", font: "monospace" },
   ];
-  add("Lists", "choices-none", "Gap choices, nothing matching", () =>
-    one(width.narrow, false, list({ rows: [], empty: "Nothing matches" })),
+  add("Gap choices", "choices-none", "Nothing matching", () =>
+    one(width.narrow, false, list({ rows: [] })),
   );
-  add("Lists", "choices-few", "Gap choices with syntax previews", () =>
+  add("Gap choices", "choices-few", "A few, with syntax previews", () =>
     one(
       width.narrow,
       false,
@@ -289,48 +370,35 @@
           { text: "number" },
           { spans: preview("match"), text: " — match" },
         ],
-        empty: "Nothing matches",
         selected: 1,
       }),
     ),
   );
-  add("Lists", "choices-many", "Many gap choices", () =>
+  add("Gap choices", "choices-many", "Many", () =>
     one(
       width.narrow,
       false,
       list({
         rows: many(80, (i) => ({ spans: preview(`kw${i}`), text: ` — keyword ${i}` })),
-        empty: "Nothing matches",
         selected: 0,
       }),
     ),
   );
-  add("Lists", "conflict", "Save conflict", () =>
+  add("Save conflict", "conflict", "Keep or discard", () =>
     one(
       width.narrow,
       true,
       list({
+        question: "The file changed since it was opened. Keep your changes?",
         rows: [
           { icon: "save", text: "Keep my changes (overwrite the file)" },
           { icon: "refresh", text: "Discard my changes (reload the file)" },
         ],
-        empty: "",
         selected: 0,
       }),
     ),
   );
-  add("Lists", "models", "AI models", () =>
-    one(
-      width.narrow,
-      true,
-      list({
-        rows: [{ text: "Default" }, { text: "Opus" }, { text: "Sonnet" }, { text: "Haiku" }],
-        empty: "",
-        selected: 0,
-      }),
-    ),
-  );
-  add("Lists", "editors", "Choosing a file's editor", () =>
+  add("Editor choice", "editors", "Editors, outputs and a disabled plugin", () =>
     one(
       width.list,
       true,
@@ -338,17 +406,16 @@
         toolbar: [{ icon: "visibility_off", title: "Enable or disable the selected plugin" }],
         rows: [
           { icon: "code", text: "Code" },
-          { icon: "edit", text: "Editor Calligraphy (calligraphy)" },
-          { icon: "extension", text: "Output: rendered page" },
-          { icon: "visibility_off", text: "Editor Old (old-editor)", faded: true },
+          { icon: "edit", text: "Calligraphy" },
+          { icon: "extension", text: "Rendered page" },
+          { icon: "visibility_off", text: "Old", faded: true },
         ],
-        empty: "",
         selected: 1,
       }),
     ),
   );
 
-  // Prompts //////////////////////////////////////////////////////////////////////
+  // Prompt pane ///////////////////////////////////////////////////////////////////
 
   /** @type {(args: { title: string, initial: string, secret: boolean, suggestions: string[], selected?: number }) => HTMLElement} */
   const prompt = (args) => {
@@ -360,10 +427,10 @@
     });
     return panel.root;
   };
-  add("Prompts", "prompt-plain", "A name, no suggestions", () =>
+  add("Prompt", "prompt-plain", "A name, no suggestions", () =>
     one(width.prompt, true, prompt({ title: "New project name", initial: "", secret: false, suggestions: [] })),
   );
-  add("Prompts", "prompt-suggestions", "Suggestions, one highlighted", () =>
+  add("Prompt", "prompt-suggestions", "Suggestions, one highlighted", () =>
     one(
       width.prompt,
       true,
@@ -376,10 +443,10 @@
       }),
     ),
   );
-  add("Prompts", "prompt-secret", "A secret", () =>
+  add("Prompt", "prompt-secret", "A secret", () =>
     one(width.prompt, true, prompt({ title: "Github token", initial: "ghp_abcdef", secret: true, suggestions: [] })),
   );
-  add("Prompts", "prompt-many", "Many suggestions", () =>
+  add("Prompt", "prompt-many", "Many suggestions", () =>
     one(
       width.prompt,
       true,
@@ -392,7 +459,7 @@
     ),
   );
 
-  // Errors ///////////////////////////////////////////////////////////////////////
+  // Errors any pane can show in place of its contents ///////////////////////////////
 
   add("Errors", "error-dir", "A directory that couldn't be read", () =>
     one(width.narrow, false, p.panelError({ text: "Permission denied (os error 13)" }).root),
@@ -408,12 +475,8 @@
       }).root,
     ),
   );
-  add("Errors", "error-page", "The editor couldn't start", () => ({
-    kind: "page",
-    el: p.pageError({ text: "Errors in key bindings:\n  ctrl+s is bound to both save and search" }).root,
-  }));
 
-  // AI ///////////////////////////////////////////////////////////////////////////
+  // AI pane ///////////////////////////////////////////////////////////////////////
 
   /** @type {(args: { older?: string, messages: HTMLElement[] }) => HTMLElement} */
   const ai = (args) => {
@@ -422,6 +485,7 @@
         buttons: [
           { icon: "compress", title: "Compact: summarize the session so far to free up context" },
           { icon: "psychology", title: "Model: choose the model" },
+          { icon: "data_usage", title: "Context limit: compact the session when its context reaches this size" },
         ],
       }).root,
     });
@@ -478,7 +542,7 @@
       width.wide,
       true,
       ai({
-        older: "View 212 older messages",
+        older: "View older messages",
         messages: many(5, () => conversation()).flat(),
       }),
     ),
@@ -497,20 +561,31 @@
     one(width.wide, true, ai({ messages: [message("assistant", "All work and no play. ".repeat(400))] })),
   );
 
-  // Editor plugins ///////////////////////////////////////////////////////////////
+  add("AI model choice", "models", "The models", () =>
+    one(
+      width.narrow,
+      true,
+      list({
+        rows: [{ text: "Default" }, { text: "Opus" }, { text: "Sonnet" }, { text: "Haiku" }],
+        selected: 0,
+      }),
+    ),
+  );
 
-  add("Editors", "editor-loading", "An editor plugin loading", () => {
+  // Editor plugin pane ////////////////////////////////////////////////////////////
+
+  add("Editor plugin", "editor-loading", "An editor plugin loading", () => {
     const panel = p.panelEditor();
     panel.status.textContent = "Loading";
     return one(width.wide, true, panel.root);
   });
-  add("Editors", "editor-failed", "An editor plugin that failed", () => {
+  add("Editor plugin", "editor-failed", "An editor plugin that failed", () => {
     const panel = p.panelEditor();
     panel.status.textContent = "render failed: RuntimeError: unreachable executed";
     return one(width.wide, true, panel.root);
   });
 
-  // Code panel details ///////////////////////////////////////////////////////////
+  // Code pane /////////////////////////////////////////////////////////////////////
 
   /** @type {(toolbar: boolean, errors: string[]) => CaseView} */
   const details = (toolbar, errors) => {
@@ -526,12 +601,12 @@
     );
     return { kind: "page", el: holder };
   };
-  add("Code details", "details-toolbar", "Toolbar only", () => details(true, []));
-  add("Code details", "details-errors", "Toolbar and errors", () =>
+  add("Code", "details-toolbar", "Details: toolbar only", () => details(true, []));
+  add("Code", "details-errors", "Details: toolbar and errors", () =>
     details(true, ["Type mismatch: expected `int`, got `string`", "Unknown name `respnse`"]),
   );
-  add("Code details", "details-embed", "Embedded (no toolbar), many errors", () =>
-    details(false, many(12, (i) => `Error ${i}: ` + "something is wrong here ".repeat(i % 4 + 1))),
+  add("Code", "details-embed", "Details embedded (no toolbar), many errors", () =>
+    details(false, many(12, (i) => "Something is wrong here ".repeat(i % 4 + 1))),
   );
 
   // Whole page ///////////////////////////////////////////////////////////////////
@@ -583,11 +658,9 @@
           el: list({
             toolbar: projectsToolbar,
             rows: [
-              { icon: "folder", text: "libraries" },
               { icon: "public", text: "merman" },
-              { icon: "lock", text: "alligatorus" },
+              { icon: "blank", text: "alligatorus" },
             ],
-            empty: "",
           }),
         },
         {
@@ -597,9 +670,8 @@
             rows: [
               { icon: "chat", text: "Claude" },
               { icon: "folder", text: "merman" },
-              { icon: "history", text: "Turns (14)" },
+              { icon: "history", text: "Turns" },
             ],
-            empty: "",
             selected: 0,
           }),
         },
@@ -612,21 +684,25 @@
       ai: "off",
       buttons: statusAll(),
       panels: [
-        { size: width.list, focused: true, el: list({ rows: filesystemFew, empty: "empty", selected: 4 }) },
+        { size: width.list, focused: true, el: list({ rows: filesystemFew, selected: 4 }) },
         {
           size: width.wide,
           focused: false,
           el: list({
             rows: [
-              { text: "alligatorus — import state 3 — 14:02:11 (812 ms)" },
-              { icon: "error", text: "#1204 Type mismatch" },
+              { text: "alligatorus" },
+              { icon: "error", text: "Type mismatch" },
             ],
-            empty: "",
           }),
         },
       ],
     }),
   );
+
+  add("Page", "error-page", "The editor couldn't start", () => ({
+    kind: "page",
+    el: p.pageError({ text: "Errors in key bindings:\n  ctrl+s is bound to both save and search" }).root,
+  }));
 
   // The index and the case view /////////////////////////////////////////////////
 

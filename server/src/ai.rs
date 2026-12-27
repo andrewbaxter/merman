@@ -46,7 +46,10 @@ use {
             ChildStdin,
             Command,
         },
-        sync::Mutex,
+        sync::{
+            Mutex,
+            oneshot,
+        },
     },
 };
 
@@ -61,6 +64,8 @@ pub trait AiTurns: Send + Sync {
     /// Called before a prompt goes to claude, with the session's id and transcript. An
     /// error refuses the prompt.
     fn before_send(&self, session: &str, log: &Path, prompt: &str) -> BoxFuture<'_, Result<(), loga::Error>>;
+    fn context_limit(&self) -> Option<u64>;
+    fn context_limit_set(&self, limit: Option<u64>) -> BoxFuture<'_, Result<(), loga::Error>>;
 
     /// The claude session to start, if the workspace has one to resume or fork; else a
     /// fresh one is started.
@@ -76,6 +81,36 @@ pub struct Ai {
     pub logs: PathBuf,
     pub sandbox: AiSandbox,
     pub state: Mutex<AiState>,
+}
+
+pub async fn ai_compact(ai: &Arc<Ai>) -> Result<(), loga::Error> {
+    let idle = {
+        let mut state = ai.state.lock().await;
+        if state.status == AiStatus::Thinking {
+            return Err(loga::err("Claude is working; wait for it or cancel it first"));
+        }
+        let Some(session) = state.session.as_mut() else {
+            return Ok(());
+        };
+        ai_prompt(session, &ai.events, "/compact".to_string()).await?;
+        let (send, idle) = oneshot::channel();
+        state.idle.push(send);
+        ai_status_set(&mut state, &ai.events, AiStatus::Thinking);
+        idle
+    };
+    match idle.await {
+        Ok(AiStatus::Waiting) => return Ok(()),
+        _ => return Err(loga::err("Claude exited while compacting")),
+    }
+}
+
+pub async fn ai_context_limit(session: &mut AiSession, limit: Option<u64>) -> Result<(), loga::Error> {
+    return ai_control(session, serde_json::json!({
+        "subtype": "apply_flag_settings",
+        "settings": {
+            "autoCompactWindow": limit
+        }
+    })).await;
 }
 
 pub async fn ai_control(session: &mut AiSession, request: serde_json::Value) -> Result<(), loga::Error> {
@@ -110,6 +145,19 @@ pub fn ai_message(log: &Path, events: &Events, role: AiRole, text: String) -> Re
         serde_json::to_string(&message).unwrap()
     ).context_with("Error writing the transcript", ea!(path = log.display()))?;
     events.events_publish(Event::Ai(EventAi { message: message }));
+    return Ok(());
+}
+
+pub async fn ai_prompt(session: &mut AiSession, events: &Events, text: String) -> Result<(), loga::Error> {
+    ai_message(&session.log, events, AiRole::User, text.clone())?;
+    let line = serde_json::json!({
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": text
+        }
+    });
+    session.stdin.write_all(format!("{}\n", line).as_bytes()).await.context("Error sending the message to claude")?;
     return Ok(());
 }
 
@@ -278,6 +326,11 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, from: AiFrom) -> Result<AiSession, log
         },
     }
     cmd.args(["--append-system-prompt", &prompt]);
+    if let Some(limit) = ai.sandbox.turns.context_limit() {
+        cmd.args(["--settings", &serde_json::json!({
+            "autoCompactWindow": limit
+        }).to_string()]);
+    }
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
@@ -387,15 +440,7 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, from: AiFrom) -> Result<AiSession, log
                             let Some(session) = state.session.as_mut() else {
                                 return;
                             };
-                            _ = ai_message(&log, &ai.events, AiRole::User, prompt.clone());
-                            let line = serde_json::json!({
-                                "type": "user",
-                                "message": {
-                                    "role": "user",
-                                    "content": prompt
-                                }
-                            });
-                            if session.stdin.write_all(format!("{}\n", line).as_bytes()).await.is_ok() {
+                            if ai_prompt(session, &ai.events, prompt).await.is_ok() {
                                 continue;
                             }
                         }
@@ -441,6 +486,11 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, from: AiFrom) -> Result<AiSession, log
 
 pub fn ai_status_set(state: &mut AiState, events: &Events, status: AiStatus) {
     state.status = status;
+    if status != AiStatus::Thinking {
+        for idle in state.idle.drain(..) {
+            _ = idle.send(status);
+        }
+    }
     events.events_publish(Event::AiStatus(EventAiStatus { status: status }));
     return;
 }
@@ -492,6 +542,7 @@ impl Drop for AiSession {
 }
 
 pub struct AiState {
+    pub idle: Vec<oneshot::Sender<AiStatus>>,
     pub session: Option<AiSession>,
     pub status: AiStatus,
 }

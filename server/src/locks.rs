@@ -7,6 +7,7 @@ use {
     },
     std::{
         collections::HashMap,
+        path::Path,
         sync::Mutex,
         time::{
             Duration,
@@ -66,6 +67,20 @@ impl Locks {
             }));
         }
         return;
+    }
+
+    pub fn locks_holder_within(&self, path: &Path, client: &str) -> Option<String> {
+        let now = Instant::now();
+        return self
+            .held
+            .lock()
+            .unwrap()
+            .iter()
+            .find(
+                |(held, (holder, expires))| holder != client && *expires > now &&
+                    Path::new(held).starts_with(path),
+            )
+            .map(|(_, (holder, _))| holder.clone());
     }
 
     pub fn locks_list(&self) -> Vec<Lock> {

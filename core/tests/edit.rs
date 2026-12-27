@@ -399,6 +399,17 @@ fn leaving_an_empty_suffix_gap_puts_its_atoms_back() {
 }
 
 #[test]
+fn new_json_files_start_as_a_gap_that_round_trips() {
+    let syntax = load_syntax(JSON_SYNTAX);
+    let empty = merman_core::serialize::serialize_empty(&syntax);
+    assert_eq!(empty, serde_json::json!({
+        "__gap": ""
+    }));
+    let document = load_document(&syntax, &empty.to_string());
+    assert_eq!(merman_core::serialize::serialize_atom(&syntax, &document, document.root), empty);
+}
+
+#[test]
 fn number_text_is_kept_as_written() {
     let mut e = Editor::new(ARITH_SYNTAX, r#"{"body": [{"num": 1.50}]}"#);
     assert_eq!(e.json_text(), r#"{"body":[{"num":1.50}]}"#);

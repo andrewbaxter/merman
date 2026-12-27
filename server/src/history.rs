@@ -51,6 +51,61 @@ mod tests {
         assert_eq!((state.contents.clone(), state.position), (b"ZZ".to_vec(), 0));
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn rename_and_delete() {
+        let dir = std::env::temp_dir().join(format!("merman_rename_delete_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let path = dir.join("sub").join("a.json");
+        std::fs::write(&path, "[]").unwrap();
+        let history = History {
+            db: Mutex::new(dbm::migrate(rusqlite::Connection::open_in_memory().unwrap(), None).unwrap()),
+            docs: Mutex::new(HashMap::new()),
+            files: Mutex::new(HashMap::new()),
+            written: Box::new(|_| { }),
+        };
+        {
+            let mut db = history.db.lock().unwrap();
+            let mut files = history.files.lock().unwrap();
+            let state = history.history_state(&mut db, &mut files, &path, || Ok(SpecCompression::None)).unwrap();
+            state.value = serde_json::json!([1]);
+            state.dirty = true;
+        }
+        std::fs::create_dir_all(dir.join("taken")).unwrap();
+        assert!(history.history_rename(&dir.join("sub"), &dir.join("taken")).is_err());
+        assert!(path.exists());
+        let moved = dir.join("moved");
+        history.history_rename(&dir.join("sub"), &moved).unwrap();
+        let moved_path = moved.join("a.json");
+        assert!(!path.exists());
+        assert_eq!(source_parse(&std::fs::read_to_string(&moved_path).unwrap()).unwrap(), serde_json::json!([1]));
+        assert!(history.files.lock().unwrap().is_empty());
+        {
+            let mut db = history.db.lock().unwrap();
+            let paths = good_query_many!(
+                dbm,
+                "select path from file";
+                &mut *db
+            ).unwrap();
+            assert_eq!(paths, vec![moved_path.to_string_lossy().into_owned()]);
+            let mut files = history.files.lock().unwrap();
+            let state =
+                history.history_state(&mut db, &mut files, &moved_path, || Ok(SpecCompression::None)).unwrap();
+            assert_eq!(state.value, serde_json::json!([1]));
+        }
+        history.history_delete(&moved).unwrap();
+        assert!(!moved.exists());
+        assert!(history.files.lock().unwrap().is_empty());
+        {
+            let mut db = history.db.lock().unwrap();
+            assert!(good_query_many!(
+                dbm,
+                "select path from file";
+                &mut *db
+            ).unwrap().is_empty());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 use {
@@ -146,6 +201,41 @@ pub struct History {
 }
 
 impl History {
+    pub fn history_delete(&self, path: &Path) -> Result<(), loga::Error> {
+        let mut db = self.db.lock().unwrap();
+        let mut files = self.files.lock().unwrap();
+        let mut docs = self.docs.lock().unwrap();
+        let meta =
+            std::fs::symlink_metadata(
+                path,
+            ).context_with("Error reading what to delete", ea!(path = path.display()))?;
+        if meta.is_dir() {
+            std::fs::remove_dir_all(path).context_with("Error deleting the folder", ea!(path = path.display()))?;
+        } else {
+            std::fs::remove_file(path).context_with("Error deleting the file", ea!(path = path.display()))?;
+        }
+        files.retain(|p, state| {
+            if !p.starts_with(path) {
+                return true;
+            }
+            if let Some(write) = state.write.take() {
+                write.abort();
+            }
+            return false;
+        });
+        docs.retain(|p, state| {
+            if !p.starts_with(path) {
+                return true;
+            }
+            if let Some(write) = state.write.take() {
+                write.abort();
+            }
+            return false;
+        });
+        history_rows_delete(&mut db, path)?;
+        return Ok(());
+    }
+
     pub fn history_doc_schedule_write(self: &Arc<Self>, path: &Path) {
         let task = tokio::spawn({
             let history = self.clone();
@@ -231,6 +321,15 @@ impl History {
         let Some(state) = docs.get_mut(path) else {
             return Ok(());
         };
+        return self.history_doc_write_state(&mut db, state, path);
+    }
+
+    fn history_doc_write_state(
+        &self,
+        db: &mut dbm::Db<rusqlite::Connection>,
+        state: &mut DocState,
+        path: &Path,
+    ) -> Result<(), loga::Error> {
         if !state.dirty {
             return Ok(());
         }
@@ -282,6 +381,79 @@ impl History {
                 .into_iter()
                 .collect(),
         );
+    }
+
+    pub fn history_rename(&self, from: &Path, to: &Path) -> Result<(), loga::Error> {
+        let mut db = self.db.lock().unwrap();
+        let mut files = self.files.lock().unwrap();
+        let mut docs = self.docs.lock().unwrap();
+        if std::fs::symlink_metadata(to).is_ok() {
+            return Err(loga::err_with("Something with this name already exists", ea!(path = to.display())));
+        }
+        for (path, state) in files.iter_mut().filter(|(p, _)| p.starts_with(from)) {
+            self.history_write_state(&mut db, state, path)?;
+        }
+        for (path, state) in docs.iter_mut().filter(|(p, _)| p.starts_with(from)) {
+            self.history_doc_write_state(&mut db, state, path)?;
+        }
+        std::fs::rename(from, to).context_with("Error renaming", ea!(from = from.display(), to = to.display()))?;
+        files.retain(|p, state| {
+            if !p.starts_with(from) {
+                return true;
+            }
+            if let Some(write) = state.write.take() {
+                write.abort();
+            }
+            return false;
+        });
+        docs.retain(|p, state| {
+            if !p.starts_with(from) {
+                return true;
+            }
+            if let Some(write) = state.write.take() {
+                write.abort();
+            }
+            return false;
+        });
+        history_rows_delete(&mut db, to)?;
+        let moved = |path: &str| -> Option<String> {
+            let rest = Path::new(path).strip_prefix(from).ok()?;
+            if rest.as_os_str().is_empty() {
+                return Some(to.to_string_lossy().into_owned());
+            }
+            return Some(to.join(rest).to_string_lossy().into_owned());
+        };
+        let rows = good_query_many!(
+            dbm,
+            "select rowid, path from file";
+            &mut *db
+        ).map_err(|e| loga::err(e.to_string()))?;
+        for row in rows {
+            let Some(path) = moved(&row.path) else {
+                continue;
+            };
+            good_query!(
+                dbm,
+                "update file set path = ${string = &path} where rowid = ${i64 = row.rowid}";
+                &mut *db
+            ).map_err(|e| loga::err(e.to_string()))?;
+        }
+        let rows = good_query_many!(
+            dbm,
+            "select rowid, path from doc";
+            &mut *db
+        ).map_err(|e| loga::err(e.to_string()))?;
+        for row in rows {
+            let Some(path) = moved(&row.path) else {
+                continue;
+            };
+            good_query!(
+                dbm,
+                "update doc set path = ${string = &path} where rowid = ${i64 = row.rowid}";
+                &mut *db
+            ).map_err(|e| loga::err(e.to_string()))?;
+        }
+        return Ok(());
     }
 
     pub fn history_schedule_write(self: &Arc<Self>, path: &Path) {
@@ -413,10 +585,19 @@ impl History {
         let Some(state) = files.get_mut(path) else {
             return Ok(());
         };
+        return self.history_write_state(&mut db, state, path);
+    }
+
+    fn history_write_state(
+        &self,
+        db: &mut dbm::Db<rusqlite::Connection>,
+        state: &mut FileState,
+        path: &Path,
+    ) -> Result<(), loga::Error> {
         if !state.dirty {
             return Ok(());
         }
-        if history_take_disk(&mut db, state, path)? {
+        if history_take_disk(db, state, path)? {
             return Ok(());
         }
         let text = format_document(&state.value);
@@ -538,6 +719,44 @@ pub fn history_open(path: &Path, written: Box<dyn Fn(&Path) + Send + Sync>) -> R
         files: Mutex::new(HashMap::new()),
         written: written,
     }));
+}
+
+fn history_rows_delete(db: &mut dbm::Db<rusqlite::Connection>, path: &Path) -> Result<(), loga::Error> {
+    let rows = good_query_many!(
+        dbm,
+        "select rowid, path from file";
+        &mut *db
+    ).map_err(|e| loga::err(e.to_string()))?;
+    for row in rows.into_iter().filter(|r| Path::new(&r.path).starts_with(path)) {
+        good_query!(
+            dbm,
+            "delete from level where file = ${i64 = row.rowid}";
+            &mut *db
+        ).map_err(|e| loga::err(e.to_string()))?;
+        good_query!(
+            dbm,
+            "delete from file where rowid = ${i64 = row.rowid}";
+            &mut *db
+        ).map_err(|e| loga::err(e.to_string()))?;
+    }
+    let rows = good_query_many!(
+        dbm,
+        "select rowid, path from doc";
+        &mut *db
+    ).map_err(|e| loga::err(e.to_string()))?;
+    for row in rows.into_iter().filter(|r| Path::new(&r.path).starts_with(path)) {
+        good_query!(
+            dbm,
+            "delete from doc_level where doc = ${i64 = row.rowid}";
+            &mut *db
+        ).map_err(|e| loga::err(e.to_string()))?;
+        good_query!(
+            dbm,
+            "delete from doc where rowid = ${i64 = row.rowid}";
+            &mut *db
+        ).map_err(|e| loga::err(e.to_string()))?;
+    }
+    return Ok(());
 }
 
 pub fn history_take_disk(

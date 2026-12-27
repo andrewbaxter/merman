@@ -56,7 +56,7 @@ impl MenuPanel {
                     |select| targets.iter().position(|t| t.as_ref().is_some_and(|(_, path)| *path == select)),
                 );
         let rows = spec.rows.into_iter().map(|row| ListRow {
-            faded: false,
+            faded: row.faded,
             marks: vec![],
             icon: Some(row.icon.unwrap_or(Icon::Blank)),
             spans: vec![],
@@ -66,8 +66,9 @@ impl MenuPanel {
             state: RefCell::new(State {
                 act: spec.act,
                 detail: spec.detail,
-                list: List::list_new(keys, spec.empty, rows, selected),
+                list: List::list_new(keys, rows, selected),
                 path: spec.path,
+                question: spec.question,
                 targets: targets,
                 toolbar: spec.toolbar,
                 toolbar_el: None,
@@ -81,7 +82,7 @@ impl MenuPanel {
         let mut s = self.state.borrow_mut();
         s.targets = rows.iter().map(|r| r.target.clone()).collect();
         s.list.rows = rows.into_iter().map(|row| ListRow {
-            faded: false,
+            faded: row.faded,
             marks: vec![],
             icon: Some(row.icon.unwrap_or(Icon::Blank)),
             spans: vec![],
@@ -105,8 +106,9 @@ impl Panel for MenuPanel {
             );
         let toolbar_root = toolbar.as_ref().map(|t| t.root.clone());
         s.toolbar_el = toolbar;
+        let question = s.question.clone();
         let details = s.detail.clone();
-        return s.list.list_attach(toolbar_root, details);
+        return s.list.list_attach(toolbar_root, question, details);
     }
 
     fn panel_changed(&self, path: &str) -> Option<PanelChange> {
@@ -196,6 +198,7 @@ impl Panel for MenuPanel {
 }
 
 pub struct MenuRow {
+    pub faded: bool,
     pub icon: Option<Icon>,
     pub target: Option<(bool, String)>,
     pub text: String,
@@ -204,8 +207,8 @@ pub struct MenuRow {
 pub struct MenuSpec {
     pub act: MenuAct,
     pub detail: Vec<String>,
-    pub empty: &'static str,
     pub path: String,
+    pub question: Option<String>,
     pub rows: Vec<MenuRow>,
     pub select: Option<String>,
     pub toolbar: Vec<(Action, Icon, &'static str)>,
@@ -217,6 +220,7 @@ struct State {
     detail: Vec<String>,
     list: List,
     path: String,
+    question: Option<String>,
     targets: Vec<Option<(bool, String)>>,
     toolbar: Vec<(Action, Icon, &'static str)>,
     toolbar_el: Option<Toolbar<Action>>,

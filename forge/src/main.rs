@@ -345,7 +345,7 @@ fn main() {
                         git_clone_bare(git, &source, &repo).await?;
                         good_query!(
                             dbm,
-                            "insert into project (name, folder, public, created_ms, hidden, remote) values (${string = &name}, '', 0, ${i64 = now_ms()}, 0, '')";
+                            "insert into project (name, public, created_ms, hidden, remote) values (${string = &name}, 0, ${i64 = now_ms()}, 0, '')";
                             &mut *store.db.lock().unwrap()
                         ).map_err(|e| loga::err(e.to_string()))?;
                         std::fs::create_dir_all(&imported).context("Error creating the imported directory")?;
@@ -549,6 +549,7 @@ fn main() {
                     }
                     let number = forge.threads.lock().unwrap().len() + 1;
                     let thread = Thread {
+                        ai_context_limit: None,
                         ai_fork: None,
                         ai_session: None,
                         created_ms: build.created_ms,

@@ -355,20 +355,17 @@ fn lang_ext(path: &str) -> Option<String> {
 
 pub fn lang_plugin_row(plugin: &Plugin) -> MenuRow {
     let (icon, text) = match &plugin.kind {
-        PluginKind::Editor(editor) => (Icon::Edit, format!("Editor {} ({})", editor.name, plugin.id)),
+        PluginKind::Editor(editor) => (Icon::Edit, editor.name.clone()),
     };
     return MenuRow {
+        faded: false,
         icon: Some(if plugin.enabled {
             icon
         } else {
             Icon::VisibilityOff
         }),
         target: None,
-        text: if plugin.enabled {
-            text
-        } else {
-            format!("{}  (disabled)", text)
-        },
+        text: text,
     };
 }
 

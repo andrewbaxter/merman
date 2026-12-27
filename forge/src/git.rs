@@ -24,7 +24,6 @@ mod tests {
         assert_eq!(branches.len(), 1);
         assert_eq!(branches[0].name, "master");
         let base = git_rev(&git, &repo, "master").await.unwrap();
-        assert_eq!(base, branches[0].commit);
         let worktree = dir.join("build").join("p");
         git_worktree_add(&git, &repo, "forge/b", Some("master"), &worktree).await.unwrap();
         assert!(!git_tree_dirty(&git, &worktree).await.unwrap());
@@ -153,7 +152,6 @@ use {
 };
 
 pub struct Branch {
-    pub commit: String,
     pub name: String,
     pub time_ms: i64,
 }
@@ -192,17 +190,16 @@ pub async fn git_branches(git: &Git, repo: &Path) -> Result<Vec<Branch>, loga::E
         git_ok(
             git,
             repo,
-            &["for-each-ref", "--format=%(refname:short)%00%(objectname)%00%(committerdate:unix)", "refs/heads"],
+            &["for-each-ref", "--format=%(refname:short)%00%(committerdate:unix)", "refs/heads"],
         ).await?;
     let mut branches = vec![];
     for line in String::from_utf8_lossy(&out).lines() {
         let mut parts = line.split('\0');
-        let (Some(name), Some(commit), Some(time)) = (parts.next(), parts.next(), parts.next()) else {
+        let (Some(name), Some(time)) = (parts.next(), parts.next()) else {
             continue;
         };
         branches.push(Branch {
             name: name.to_string(),
-            commit: commit.to_string(),
             time_ms: time.parse::<i64>().unwrap_or(0) * 1000,
         });
     }
@@ -271,6 +268,10 @@ pub async fn git_conflicts(git: &Git, worktree: &Path) -> Result<Vec<String>, lo
 
 /// The unified diff between two commits, with the store's attributes so syntax
 /// files show as their JSON.
+pub async fn git_default_branch(git: &Git, repo: &Path) -> Result<String, loga::Error> {
+    return Ok(git_line(git_ok(git, repo, &["symbolic-ref", "--short", "HEAD"]).await?));
+}
+
 pub async fn git_diff(git: &Git, repo: &Path, store_dir: &Path, from: &str, to: &str) -> Result<String, loga::Error> {
     let attributes = format!("core.attributesFile={}", store_dir.join("gitattributes").to_string_lossy());
     let out =

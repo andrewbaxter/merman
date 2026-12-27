@@ -1,14 +1,11 @@
 use {
-    crate::{
-        ai::Ai,
-        panels::{
-            Panel,
-            PanelChange,
-            PanelResult,
-            list::{
-                List,
-                ListRow,
-            },
+    crate::panels::{
+        Panel,
+        PanelChange,
+        PanelResult,
+        list::{
+            List,
+            ListRow,
         },
     },
     merman_core::keys::{
@@ -16,52 +13,53 @@ use {
         Keymap,
     },
     rooting::El,
-    std::{
-        cell::RefCell,
-        rc::Weak,
-    },
+    std::cell::RefCell,
     web_sys::{
         KeyboardEvent,
         MouseEvent,
     },
 };
 
-const MODELS: [(&str, &str); 4] = [("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
-
-pub struct ModelsPanel {
-    ai: Weak<Ai>,
+pub struct PickPanel {
+    choose: Box<dyn Fn(usize)>,
     list: RefCell<List>,
+    question: String,
 }
 
-impl ModelsPanel {
-    fn models_choose(&self) -> PanelResult {
+impl PickPanel {
+    fn pick_choose(&self) -> PanelResult {
         let Some(selected) = self.list.borrow().selected else {
             return PanelResult::Unused(Action::Enter);
         };
-        if let Some(ai) = self.ai.upgrade() {
-            ai.ai_send(format!("/model {}", MODELS[selected].0).trim_end().to_string());
-        }
+        (self.choose)(selected);
         return PanelResult::Unused(Action::Exit);
     }
 
-    pub fn models_new(keys: Keymap, ai: Weak<Ai>) -> ModelsPanel {
-        let rows = MODELS.iter().map(|(_, name)| ListRow {
+    pub fn pick_new(
+        keys: Keymap,
+        question: String,
+        names: Vec<String>,
+        selected: Option<usize>,
+        choose: Box<dyn Fn(usize)>,
+    ) -> PickPanel {
+        let rows = names.into_iter().map(|name| ListRow {
             faded: false,
             marks: vec![],
             icon: None,
             spans: vec![],
-            text: name.to_string(),
+            text: name,
         }).collect();
-        return ModelsPanel {
-            ai: ai,
-            list: RefCell::new(List::list_new(keys, "", rows, Some(0))),
+        return PickPanel {
+            choose: choose,
+            list: RefCell::new(List::list_new(keys, rows, selected)),
+            question: question,
         };
     }
 }
 
-impl Panel for ModelsPanel {
+impl Panel for PickPanel {
     fn panel_attach(&self) -> El {
-        return self.list.borrow_mut().list_attach(None, vec![]);
+        return self.list.borrow_mut().list_attach(None, Some(self.question.clone()), vec![]);
     }
 
     fn panel_changed(&self, _path: &str) -> Option<PanelChange> {
@@ -91,7 +89,7 @@ impl Panel for ModelsPanel {
     fn panel_key(&self, e: &KeyboardEvent) -> PanelResult {
         let result = self.list.borrow_mut().list_key(e);
         match result {
-            PanelResult::Unused(Action::Enter) => return self.models_choose(),
+            PanelResult::Unused(Action::Enter) => return self.pick_choose(),
             result => return result,
         }
     }
@@ -101,7 +99,7 @@ impl Panel for ModelsPanel {
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult {
         let result = self.list.borrow_mut().list_mouse(e);
         match result {
-            PanelResult::Selected | PanelResult::Used => return self.models_choose(),
+            PanelResult::Selected | PanelResult::Used => return self.pick_choose(),
             result => return result,
         }
     }
