@@ -516,9 +516,21 @@
     panel.messages.append(...args.messages);
     return panel.root;
   };
+  const messageToolbar = () =>
+    p.toolbar({
+      buttons: [
+        { icon: "call_split", title: "New thread about this message, or the selected part of it" },
+        { icon: "chat_bubble", title: "Quote this message, or the selected part of it, in the prompt" },
+      ],
+    }).root;
   /** @type {(kind: AiMessageKind, text: string) => HTMLElement} */
   const message = (kind, text) =>
-    p.aiMessage({ kind: kind, time: "14:02:11", segments: [{ text: text, marks: [] }] }).root;
+    p.aiMessage({
+      kind: kind,
+      time: "14:02:11",
+      toolbar: kind === "system" ? undefined : messageToolbar(),
+      segments: [{ text: text, marks: [] }],
+    }).root;
   const conversation = () => [
     message("user", "How do the per-file locks expire?"),
     p.aiTool({
@@ -538,6 +550,7 @@
     p.aiMessage({
       kind: "assistant",
       time: "14:02:20",
+      toolbar: messageToolbar(),
       segments: [
         { text: "Expiry", marks: ["heading"] },
         { text: "\n\nEach lock stores a ", marks: [] },
@@ -615,7 +628,15 @@
     holder.append(
       p.codeDetails({
         toolbar: toolbar
-          ? p.toolbar({ buttons: [{ icon: "chat_bubble", title: "Ask Claude about the cursor's location" }] }).root
+          ? p.toolbar({
+              buttons: [
+                { icon: "call_split", title: "New thread about the cursor's location and its errors" },
+                {
+                  icon: "chat_bubble",
+                  title: "Mention the cursor's location and its errors in this thread's chat",
+                },
+              ],
+            }).root
           : undefined,
         errors: errors,
       }).root,

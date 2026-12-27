@@ -5,6 +5,7 @@ use {
         panels::{
             Panel,
             PanelChange,
+            PanelReference,
             PanelResult,
             panel_key_stroke,
         },
@@ -811,7 +812,7 @@ impl Panel for EditorPanel {
         return self.0.path.clone();
     }
 
-    fn panel_reference(&self) -> Option<String> {
+    fn panel_reference(&self) -> Option<PanelReference> {
         return None;
     }
 

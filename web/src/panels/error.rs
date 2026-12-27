@@ -3,6 +3,7 @@ use {
         panels::{
             Panel,
             PanelChange,
+            PanelReference,
             PanelResult,
             panel_path_parent,
         },
@@ -78,7 +79,7 @@ impl Panel for ErrorPanel {
         return self.path.clone();
     }
 
-    fn panel_reference(&self) -> Option<String> {
+    fn panel_reference(&self) -> Option<PanelReference> {
         return None;
     }
 

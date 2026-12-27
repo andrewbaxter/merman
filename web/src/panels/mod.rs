@@ -58,7 +58,7 @@ pub trait Panel {
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult;
     fn panel_parent(&self) -> Option<String>;
     fn panel_path(&self) -> String;
-    fn panel_reference(&self) -> Option<String>;
+    fn panel_reference(&self) -> Option<PanelReference>;
     fn panel_select(&self, location: &str);
     fn panel_selection(&self) -> Option<(bool, String)>;
     fn panel_size(&self) -> f64;
@@ -244,6 +244,12 @@ pub enum PanelChange {
 
 #[derive(Clone)]
 pub struct PanelHost(pub Rc<dyn Fn(Rc<dyn Panel>, PanelResult)>);
+
+#[derive(Clone)]
+pub struct PanelReference {
+    pub location: Option<String>,
+    pub quote: Option<String>,
+}
 
 pub enum PanelResult {
     Detail(Rc<dyn Panel>),

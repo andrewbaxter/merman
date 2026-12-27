@@ -4,6 +4,7 @@ use {
         panels::{
             Panel,
             PanelChange,
+            PanelReference,
             PanelResult,
             panel_key_stroke,
             pick::PickPanel,
@@ -73,6 +74,7 @@ use {
         HtmlElement,
         KeyboardEvent,
         MouseEvent,
+        Node,
     },
 };
 
@@ -87,10 +89,13 @@ pub struct Ai {
     input: El,
     keys: Keymap,
     log: El,
+    message_toolbars: RefCell<Vec<(Toolbar<Action>, El, String)>>,
     messages: RefCell<Vec<AiMessage>>,
     messages_el: El,
     older: El,
     open: RefCell<HashSet<usize>>,
+    reference: RefCell<Option<String>>,
+    selection: RefCell<Option<(Node, Node, String)>>,
     start: Cell<usize>,
     pub status: Cell<AiStatus>,
     stick: Cell<bool>,
@@ -178,10 +183,13 @@ impl Ai {
             log: log.clone(),
             older: older.clone(),
             open: RefCell::new(HashSet::new()),
-            messages_el: ret.messages,
+            message_toolbars: RefCell::new(vec![]),
+            messages_el: ret.messages.clone(),
             input: ret.input,
             keys: keys,
             messages: RefCell::new(vec![]),
+            reference: RefCell::new(None),
+            selection: RefCell::new(None),
             history: Cell::new(false),
             this: this.clone(),
             toolbar: toolbar,
@@ -194,6 +202,18 @@ impl Ai {
                 };
                 ai.history.set(!ai.history.get());
                 ai.ai_render(false);
+            }
+        });
+        ret.messages.ref_on("mousedown", {
+            let ai: Weak<Ai> = Rc::downgrade(&ai);
+            move |_| {
+                let Some(ai) = ai.upgrade() else {
+                    return;
+                };
+                *ai.selection.borrow_mut() =
+                    window().get_selection().ok().flatten().filter(|s| !s.is_collapsed()).and_then(|s| {
+                        return Some((s.anchor_node()?, s.focus_node()?, String::from(s.to_string())));
+                    });
             }
         });
         log.ref_on("scroll", {
@@ -255,6 +275,7 @@ impl Ai {
                     presentation_ai_older(PresentationAiOlder { text: "View older messages".to_string() }).root,
                 );
         }
+        let mut toolbars = vec![];
         let rows = messages[start..].iter().enumerate().map(|(i, m)| {
             let time =
                 js_sys::Date::new(&JsValue::from_f64(m.time as f64))
@@ -307,6 +328,7 @@ impl Ai {
                 return presentation_ai_message(PresentationAiMessage {
                     kind: kind,
                     time: time,
+                    toolbar: None,
                     segments: vec![AiSegment {
                         text: m.text.clone(),
                         marks: vec![],
@@ -332,9 +354,25 @@ impl Ai {
             }
             cuts.sort();
             cuts.dedup();
-            return presentation_ai_message(PresentationAiMessage {
+            let toolbar =
+                Toolbar::toolbar_new(
+                    vec![
+                        (
+                            Action::AiOpenReference,
+                            Icon::CallSplit,
+                            "New thread about this message, or the selected part of it",
+                        ),
+                        (
+                            Action::AiReferenceAppend,
+                            Icon::ChatBubble,
+                            "Quote this message, or the selected part of it, in the prompt",
+                        ),
+                    ],
+                );
+            let root = presentation_ai_message(PresentationAiMessage {
                 kind: kind,
                 time: time,
+                toolbar: Some(toolbar.root.clone()),
                 segments: cuts.windows(2).map(|cut| AiSegment {
                     text: m.text[cut[0] .. cut[1]].to_string(),
                     marks: marks
@@ -344,7 +382,10 @@ impl Ai {
                         .collect(),
                 }).collect(),
             }).root;
+            toolbars.push((toolbar, root.clone(), m.text.clone()));
+            return root;
         }).collect::<Vec<_>>();
+        *self.message_toolbars.borrow_mut() = toolbars;
         self.messages_el.ref_clear();
         self.messages_el.ref_extend(rows);
         self.ai_scroll();
@@ -465,6 +506,28 @@ impl Panel for Ai {
         let Some(ai) = self.this.upgrade() else {
             return PanelResult::Ignored;
         };
+        let chosen =
+            self
+                .message_toolbars
+                .borrow()
+                .iter()
+                .find_map(
+                    |(toolbar, root, text)| Some((toolbar.toolbar_action(e)?, root.clone(), text.clone())),
+                );
+        if let Some((action, root, text)) = chosen {
+            let selected =
+                self
+                    .selection
+                    .borrow()
+                    .as_ref()
+                    .filter(
+                        |(anchor, focus, _)| root.raw().contains(Some(anchor)) &&
+                            root.raw().contains(Some(focus)),
+                    )
+                    .map(|(_, _, selected)| selected.clone());
+            *self.reference.borrow_mut() = Some(selected.unwrap_or(text));
+            return PanelResult::Unused(action);
+        }
         match self.toolbar.toolbar_action(e) {
             Some(AiToolbarAction::Compact) => ai.ai_send("/compact".to_string()),
             Some(AiToolbarAction::Model) => return PanelResult::Open(
@@ -527,8 +590,11 @@ impl Panel for Ai {
         return String::new();
     }
 
-    fn panel_reference(&self) -> Option<String> {
-        return None;
+    fn panel_reference(&self) -> Option<PanelReference> {
+        return Some(PanelReference {
+            location: None,
+            quote: Some(self.reference.borrow().clone()?),
+        });
     }
 
     fn panel_select(&self, _location: &str) { }

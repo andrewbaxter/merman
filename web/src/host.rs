@@ -13,6 +13,7 @@ use {
             Panel,
             PanelChange,
             PanelHost,
+            PanelReference,
             PanelResult,
             code::{
                 CodeEdit,
@@ -164,6 +165,7 @@ pub struct Host {
     open: HostOpen,
     panels: RefCell<Vec<Rc<dyn Panel>>>,
     parent_request: RefCell<Option<Receiver<()>>>,
+    reference: HostReference,
     reloads: RefCell<HashMap<String, Receiver<()>>>,
     pub root: El,
     pub selections: RefCell<HashMap<String, String>>,
@@ -188,6 +190,15 @@ fn host_ai_open(host: &Rc<Host>, index: usize) {
         return;
     }
     host_open_child(host, index, ai);
+    return;
+}
+
+pub fn host_ai_reference(host: &Rc<Host>, index: usize, text: &str) {
+    let Some(workspace) = host_workspace(host) else {
+        return;
+    };
+    host_ai_open(host, index);
+    workspace.ai.ai_append(text);
     return;
 }
 
@@ -474,7 +485,7 @@ fn host_history_record(host: &Host) {
     return;
 }
 
-fn host_index(host: &Host, panel: &Rc<dyn Panel>) -> Option<usize> {
+pub fn host_index(host: &Host, panel: &Rc<dyn Panel>) -> Option<usize> {
     return host.panels.borrow().iter().position(|p| panel_same(p, panel));
 }
 
@@ -771,7 +782,7 @@ fn host_locks_reconcile(host: &Rc<Host>) {
     return;
 }
 
-pub fn host_new(keys: Keymap, theme: SpecTheme, open: HostOpen) -> Rc<Host> {
+pub fn host_new(keys: Keymap, theme: SpecTheme, open: HostOpen, reference: HostReference) -> Rc<Host> {
     let status = presentation_status();
     let back = status.back;
     let element = presentation_panels().root;
@@ -793,6 +804,7 @@ pub fn host_new(keys: Keymap, theme: SpecTheme, open: HostOpen) -> Rc<Host> {
         location_timer: RefCell::new(None),
         open: open,
         panels: RefCell::new(vec![]),
+        reference: reference,
         parent_request: RefCell::new(None),
         reloads: RefCell::new(HashMap::new()),
         root: presentation_app(PresentationApp {
@@ -1392,16 +1404,15 @@ pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
         },
         Action::EditorOpen => host_editors_open(host, index),
         Action::PluginsOpen => host_plugins_open(host, index),
-        Action::AiOpenReference => {
-            let reference = host.panels.borrow()[index].panel_reference();
-            let Some(workspace) = host_workspace(host) else {
+        Action::AiOpenReference | Action::AiReferenceAppend => {
+            let panel = host.panels.borrow()[index].clone();
+            let Some(reference) = panel.panel_reference() else {
                 return true;
             };
-            host_ai_open(host, index);
-            if let Some(reference) = reference {
-                let prefix = format!("{}/", workspace.dir);
-                workspace.ai.ai_append(&format!("{} ", reference.strip_prefix(&prefix).unwrap_or(&reference)));
-            }
+            (host.reference)(host, panel, match action {
+                Action::AiOpenReference => HostReferenceTarget::ThreadNew,
+                _ => HostReferenceTarget::Thread,
+            }, reference);
         },
         Action::HistoryBack => _ = window().history().unwrap().back(),
         Action::HistoryForward => _ = window().history().unwrap().forward(),
@@ -2118,6 +2129,12 @@ pub fn host_workspace_set(host: &Rc<Host>, workspace: Option<Rc<HostWorkspace>>)
 
 pub type HostOpen =
     Rc<dyn Fn(&Rc<Host>, bool, String, Option<String>) -> LocalBoxFuture<'static, Rc<dyn Panel>>>;
+pub type HostReference = Rc<dyn Fn(&Rc<Host>, Rc<dyn Panel>, HostReferenceTarget, PanelReference)>;
+
+pub enum HostReferenceTarget {
+    Thread,
+    ThreadNew,
+}
 
 pub struct HostWorkspace {
     pub ai: Rc<Ai>,

@@ -3,6 +3,7 @@ use {
         panels::{
             Panel,
             PanelChange,
+            PanelReference,
             PanelResult,
             list::{
                 List,
@@ -102,7 +103,7 @@ impl Panel for ChoicesPanel {
         return String::new();
     }
 
-    fn panel_reference(&self) -> Option<String> {
+    fn panel_reference(&self) -> Option<PanelReference> {
         return None;
     }
 

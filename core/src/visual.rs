@@ -227,6 +227,7 @@ impl Context {
             unreachable!();
         };
         a.empty = Some(brick);
+        self.visual_own_brick_changed(v);
         return Some(brick);
     }
 
@@ -349,15 +350,18 @@ impl Context {
                     unreachable!();
                 };
                 s.brick = None;
+                self.visual_own_brick_changed(v);
             },
             BrickInter::Line(line) => {
                 self.visual_primitive_mut(line.visual).lines[line.index].brick = None;
+                self.visual_own_brick_changed(line.visual);
             },
             BrickInter::ArrayEmpty(v) => {
                 let VisualKind::FieldArray(a) = &mut self.visuals[v].kind else {
                     unreachable!();
                 };
                 a.empty = None;
+                self.visual_own_brick_changed(v);
             },
             BrickInter::FieldAtomEllipsis(v) => {
                 let VisualKind::FieldAtom(fa) = &mut self.visuals[v].kind else {
@@ -485,6 +489,7 @@ impl Context {
             index: index,
         }), split, align, split_align);
         self.visual_primitive_mut(v).lines[index].brick = Some(brick);
+        self.visual_own_brick_changed(v);
         if index == 0 {
             self.parent_notify_first_brick_created(v, brick);
         }
@@ -716,13 +721,12 @@ impl Context {
                     self.parent_notify_first_brick_created(p.visual, brick);
                 }
             },
-            VisualKind::Atom(a) => {
-                let atom = a.atom;
+            VisualKind::Atom(_) => {
                 if let Some(sel) = self.visual_selectable_index(p.visual, child) {
                     self.atom_selectable_brick_created(p.visual, sel, brick, true);
                 }
                 if p.index == 0 {
-                    self.mark_atom_brick_created(atom, brick);
+                    self.mark_atom_refresh(p.visual);
                     self.parent_notify_first_brick_created(p.visual, brick);
                 }
             },
@@ -1119,6 +1123,7 @@ impl Context {
             unreachable!();
         };
         s.brick = Some(brick);
+        self.visual_own_brick_changed(v);
         return brick;
     }
 
@@ -1672,6 +1677,26 @@ impl Context {
         }
     }
 
+    pub fn visual_get_own_first_brick(&self, v: VisualId) -> Option<BrickId> {
+        let children = match &self.visuals[v].kind {
+            VisualKind::Atom(a) => &a.children,
+            VisualKind::Group(g) => &g.children,
+            VisualKind::Symbol(s) => return s.brick,
+            VisualKind::Primitive(p) => return p.lines.iter().find_map(|l| l.brick),
+            VisualKind::FieldAtom(_) => return None,
+            VisualKind::FieldArray(a) => {
+                if a.empty.is_some() {
+                    return a.empty;
+                }
+                &a.children
+            },
+        };
+        return children
+            .iter()
+            .filter(|c| !matches!(self.visuals[**c].kind, VisualKind::Atom(_)))
+            .find_map(|c| self.visual_get_own_first_brick(*c));
+    }
+
     fn visual_new_symbol(
         &mut self,
         symbol: SymbolRef,
@@ -1686,6 +1711,12 @@ impl Context {
             brick: None,
             condition: condition,
         }), parent, depth);
+    }
+
+    fn visual_own_brick_changed(&mut self, v: VisualId) {
+        if let Some(atom_visual) = self.visual_containing_atom(v) {
+            self.mark_atom_refresh(atom_visual);
+        }
     }
 
     pub fn visual_primitive(&self, v: VisualId) -> &VisualPrimitive {

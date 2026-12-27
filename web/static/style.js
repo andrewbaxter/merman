@@ -219,12 +219,12 @@
           ),
         ),
       );
-      return {
-        root: e("div", ["merman_ai_msg", `merman_ai_${args.kind}`], [
-          e("span", ["merman_ai_time"], [args.time]),
-          text,
-        ]),
-      };
+      const children = [];
+      if (args.toolbar !== undefined) {
+        children.push(e("div", ["merman_ai_msg_toolbar"], [args.toolbar]));
+      }
+      children.push(e("span", ["merman_ai_time"], [args.time]), text);
+      return { root: e("div", ["merman_ai_msg", `merman_ai_${args.kind}`], children) };
     },
     aiTool: (args) => {
       const root = /** @type {HTMLDetailsElement} */ (e("details", ["merman_ai_msg", "merman_ai_tool"], [

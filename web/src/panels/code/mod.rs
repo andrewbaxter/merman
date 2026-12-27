@@ -7,6 +7,7 @@ use {
             Panel,
             PanelChange,
             PanelHost,
+            PanelReference,
             PanelResult,
             choices::ChoicesPanel,
             code::display::{
@@ -753,7 +754,7 @@ impl Panel for CodePanel {
                     if ctx.cursor.is_none() {
                         select_initial(ctx, &mut inner.select);
                     }
-                    if inner.edit.is_some() {
+                    if inner.edit.is_some() || inner.ask {
                         ctx.details_open();
                     }
                 }
@@ -868,10 +869,10 @@ impl Panel for CodePanel {
 
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult {
         let toolbar = self.0.borrow().details_toolbar.clone();
-        if toolbar.borrow().as_ref().and_then(|t| t.toolbar_action(e)).is_some() {
-            return PanelResult::Unused(Action::AiOpenReference);
-        }
-        return PanelResult::Ignored;
+        let Some(action) = toolbar.borrow().as_ref().and_then(|t| t.toolbar_action(e)) else {
+            return PanelResult::Ignored;
+        };
+        return PanelResult::Unused(action);
     }
 
     fn panel_parent(&self) -> Option<String> {
@@ -882,8 +883,16 @@ impl Panel for CodePanel {
         return self.0.borrow().path.clone();
     }
 
-    fn panel_reference(&self) -> Option<String> {
-        return Some(format!("{}{}", self.panel_path(), self.panel_cursor_reference()?));
+    fn panel_reference(&self) -> Option<PanelReference> {
+        let errors = self.0.borrow().details_errors.borrow().clone();
+        return Some(PanelReference {
+            location: Some(format!("{}{}", self.panel_path(), self.panel_cursor_reference()?)),
+            quote: if errors.is_empty() {
+                None
+            } else {
+                Some(errors.join("\n"))
+            },
+        });
     }
 
     fn panel_select(&self, location: &str) {
@@ -945,7 +954,7 @@ struct State {
     context: Option<Context>,
     details_atom: Option<AtomId>,
     details_errors: Rc<RefCell<Vec<String>>>,
-    details_toolbar: Rc<RefCell<Option<Toolbar<()>>>>,
+    details_toolbar: Rc<RefCell<Option<Toolbar<Action>>>>,
     document: Option<Document>,
     edit: Option<EditState>,
     errors: Vec<CompileError>,
@@ -1023,7 +1032,18 @@ impl State {
                 let toolbar =
                     ask.then(
                         || Toolbar::toolbar_new(
-                            vec![((), Icon::ChatBubble, "Ask Claude about the cursor's location")],
+                            vec![
+                                (
+                                    Action::AiOpenReference,
+                                    Icon::CallSplit,
+                                    "New thread about the cursor's location and its errors",
+                                ),
+                                (
+                                    Action::AiReferenceAppend,
+                                    Icon::ChatBubble,
+                                    "Mention the cursor's location and its errors in this thread's chat",
+                                ),
+                            ],
                         ),
                     );
                 let details = presentation_code_details(PresentationCodeDetails {
@@ -1056,7 +1076,7 @@ impl State {
         }, Box::new(display), Box::new(EnvironmentWeb), converse, transverse);
         if self.focused {
             select_initial(&mut ctx, &mut self.select);
-            if self.edit.is_some() {
+            if self.edit.is_some() || self.ask {
                 ctx.details_open();
             }
         }

@@ -7,13 +7,18 @@ use {
         host::{
             Host,
             HostOpen,
+            HostReference,
+            HostReferenceTarget,
             HostWorkspace,
+            host_ai_reference,
             host_changed,
             host_code,
             host_focus_path,
+            host_index,
             host_list,
             host_new,
             host_open,
+            host_open_child,
             host_panel_host,
             host_start,
             host_workspace,
@@ -23,6 +28,7 @@ use {
         lang::lang_plugin_row,
         panels::{
             Panel,
+            PanelReference,
             PanelResult,
             PanelResultJump,
             error::ErrorPanel,
@@ -82,12 +88,15 @@ use {
         RespThreadMerge,
         THREAD_PATH,
         ThreadBase,
+        ThreadBaseLive,
         ThreadBaseMain,
         ThreadBaseTurn,
         ThreadInfo,
         ThreadState,
         TurnKind,
         forge::ReqTrait,
+        forge_rev_decode,
+        forge_rev_encode,
     },
     merman_core::{
         keys::{
@@ -199,6 +208,160 @@ pub fn start_forge() {
                 }
             });
             *forge.socket.borrow_mut() = Some((socket, vec![open, message, close]));
+            return;
+        }
+
+        fn forge_reference(
+            forge: &Rc<Forge>,
+            host: &Rc<Host>,
+            panel: Rc<dyn Panel>,
+            target: HostReferenceTarget,
+            reference: PanelReference,
+        ) {
+            let workspace = host_workspace(host);
+            let mut text = String::new();
+            if let Some(location) = &reference.location {
+                let relative =
+                    workspace
+                        .as_ref()
+                        .and_then(|w| location.strip_prefix(&format!("{}/", w.dir)).map(str::to_string))
+                        .or_else(|| {
+                            let (project, rest) = location.strip_prefix("forge:/project/")?.split_once('/')?;
+                            let (_, file) = rest.strip_prefix("code/")?.split_once('/')?;
+                            return Some(format!("{}/{}", project, file));
+                        })
+                        .unwrap_or_else(|| location.clone());
+                text.push_str(&relative);
+            }
+            match &reference.quote {
+                Some(quote) => {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    for line in quote.lines() {
+                        text.push_str("> ");
+                        text.push_str(line);
+                        text.push('\n');
+                    }
+                },
+                None => text.push(' '),
+            }
+            match target {
+                HostReferenceTarget::Thread => {
+                    let Some(index) = host_index(host, &panel) else {
+                        return;
+                    };
+                    if workspace.is_none() {
+                        host_open_child(
+                            host,
+                            index,
+                            Rc::new(ErrorPanel::error_new(String::new(), false, "Open a thread first")),
+                        );
+                        return;
+                    }
+                    host_ai_reference(host, index, &text);
+                },
+                HostReferenceTarget::ThreadNew => {
+                    let forge = forge.clone();
+                    let host: Weak<Host> = Rc::downgrade(host);
+                    let path = panel.panel_path();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let created: Result<String, String> = async {
+                            let base = if path.is_empty() || path.starts_with('/') {
+                                let current = workspace.ok_or_else(|| "Open a thread first".to_string())?;
+                                let thread =
+                                    forge
+                                        .threads
+                                        .borrow()
+                                        .iter()
+                                        .find(|(_, w)| Rc::ptr_eq(w, &current))
+                                        .map(|(id, _)| id.clone())
+                                        .ok_or_else(|| "Open a thread first".to_string())?;
+                                ThreadBase::Live(ThreadBaseLive { thread: thread })
+                            } else {
+                                let parts =
+                                    path.strip_prefix("forge:/").unwrap_or(&path).split('/').collect::<Vec<_>>();
+                                match parts.as_slice() {
+                                    ["project", project, "code", rev, ..] => {
+                                        let rev = forge_rev_decode(rev);
+                                        match rev.strip_prefix("thread:") {
+                                            Some(turn) => {
+                                                let (thread, turn) =
+                                                    turn
+                                                        .split_once(':')
+                                                        .ok_or_else(|| "Not a thread turn".to_string())?;
+                                                ThreadBase::Turn(ThreadBaseTurn {
+                                                    thread: thread.to_string(),
+                                                    turn: turn.parse::<u64>().map_err(|e| e.to_string())?,
+                                                })
+                                            },
+                                            None => {
+                                                let detail =
+                                                    forge_send(
+                                                        ReqProjectDetail { project: project.to_string() },
+                                                    ).await?;
+                                                if detail.branch != rev {
+                                                    return Err(
+                                                        format!(
+                                                            "A new thread starts from {}'s default branch, {}, not {}",
+                                                            project,
+                                                            detail.branch,
+                                                            rev
+                                                        ),
+                                                    );
+                                                }
+                                                ThreadBase::Main(ThreadBaseMain { project: project.to_string() })
+                                            },
+                                        }
+                                    },
+                                    ["thread", thread, "turns", turn] => ThreadBase::Turn(ThreadBaseTurn {
+                                        thread: thread.to_string(),
+                                        turn: turn.parse::<u64>().map_err(|e| e.to_string())?,
+                                    }),
+                                    _ => return Err("There's no code here to start a thread from".to_string()),
+                                }
+                            };
+                            return Ok(forge_send(ReqThreadCreate { base: base }).await?.id);
+                        }.await;
+                        let Some(host) = host.upgrade() else {
+                            return;
+                        };
+                        let id = match created {
+                            Ok(id) => id,
+                            Err(e) => {
+                                if let Some(index) = host_index(&host, &panel) {
+                                    host_open_child(
+                                        &host,
+                                        index,
+                                        Rc::new(ErrorPanel::error_new(String::new(), false, &e)),
+                                    );
+                                }
+                                return;
+                            },
+                        };
+                        let thread =
+                            forge_open(
+                                forge.clone(),
+                                host.clone(),
+                                true,
+                                format!("forge:/thread/{}", id),
+                                None,
+                            ).await;
+                        let Some(index) = host_index(&host, &panel) else {
+                            return;
+                        };
+                        host_open_child(&host, index, thread.clone());
+                        let opened = forge.threads.borrow().get(&id).cloned();
+                        if opened.is_some_and(
+                            |w| host_workspace(&host).is_some_and(|current| Rc::ptr_eq(&current, &w)),
+                        ) {
+                            if let Some(index) = host_index(&host, &thread) {
+                                host_ai_reference(&host, index, &text);
+                            }
+                        }
+                    });
+                },
+            }
             return;
         }
 
@@ -736,10 +899,6 @@ pub fn start_forge() {
                     toolbar: toolbar,
                     watch: vec!["forge:".to_string(), path],
                 });
-            }
-
-            fn forge_rev_encode(rev: &str) -> String {
-                return rev.replace('%', "%25").replace('/', "%2F");
             }
 
             /// Creates a thread and opens its panel from `panel`.
@@ -1541,12 +1700,7 @@ pub fn start_forge() {
                     });
                 },
                 ["project", project, "code", rev, inner @ ..] => {
-                    let rev = {
-                        let rev: &str = rev;
-                        (|| -> String {
-                            return rev.replace("%2F", "/").replace("%25", "%");
-                        })()
-                    };
+                    let rev = forge_rev_decode(rev);
                     if dir {
                         return {
                             let project: String = project.to_string();
@@ -1585,7 +1739,13 @@ pub fn start_forge() {
                         project: project.to_string(),
                         rev: rev,
                     }).await {
-                        Ok(blob) => return host_code(&host, path, &blob.syntax, &blob.source, select, None),
+                        Ok(blob) => {
+                            let panel = host_code(&host, path.clone(), &blob.syntax, &blob.source, select, None);
+                            if let Some(errors) = blob.errors {
+                                panel.panel_lang_errors(&path, &errors);
+                            }
+                            return panel;
+                        },
                         Err(e) => return Rc::new(ErrorPanel::error_new(path, false, &e)),
                     }
                 },
@@ -1642,7 +1802,7 @@ pub fn start_forge() {
                                 if action != Action::ThreadNew {
                                     return PanelResult::Unused(action);
                                 }
-                                let Some(turn) = selected.filter(|i| *i > 0) else {
+                                let Some(turn) = selected else {
                                     return PanelResult::Open(
                                         forge_error(String::new(), "Select a turn to start the thread from"),
                                     );
@@ -1674,6 +1834,7 @@ pub fn start_forge() {
                     };
                     let mut detail = vec![];
                     let mut projects = vec![];
+                    let mut errors = vec![];
                     if turn == 0 {
                         for name in info.thread.projects.keys() {
                             projects.push(name.clone());
@@ -1691,9 +1852,7 @@ pub fn start_forge() {
                             } else {
                                 "Build failed".to_string()
                             });
-                            for error in &build.errors {
-                                detail.push(error.message.clone());
-                            }
+                            errors = build.errors.clone();
                         }
                         for (name, project) in &info.thread.projects {
                             if project.added_turn > turn {
@@ -1726,30 +1885,53 @@ pub fn start_forge() {
                         ),
                         text: name.clone(),
                     }));
+                    let errors_start = rows.len();
+                    rows.extend(errors.iter().map(|error| MenuRow {
+                        faded: false,
+                        icon: Some(Icon::Error),
+                        target: None,
+                        text: format!("{} {}: {}", error.server, error.source, error.message),
+                    }));
                     let watch = vec!["forge:".to_string(), format!("forge:/thread/{}", id)];
                     return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
                         act: Rc::new({
                             let forge = forge.clone();
                             let path = path.clone();
-                            move |panel, action, _| {
-                                if action == Action::ThreadDiff && turn > 0 {
-                                    return PanelResult::Jump(PanelResultJump {
-                                        location: None,
-                                        path: format!("{}/diff", path),
-                                    });
+                            move |panel, action, selected| {
+                                match action {
+                                    Action::ThreadDiff if turn > 0 => {
+                                        return PanelResult::Jump(PanelResultJump {
+                                            location: None,
+                                            path: format!("{}/diff", path),
+                                        });
+                                    },
+                                    Action::ThreadNew => {
+                                        return forge_thread_create(&forge, panel, ThreadBase::Turn(ThreadBaseTurn {
+                                            thread: id.clone(),
+                                            turn: turn,
+                                        }));
+                                    },
+                                    Action::AiOpenReference | Action::AiReferenceAppend => {
+                                        let Some(error) =
+                                            selected
+                                                .and_then(|i| i.checked_sub(errors_start))
+                                                .and_then(|i| errors.get(i)) else {
+                                                return PanelResult::Unused(action);
+                                            };
+                                        let Some(host) = forge.host.borrow().upgrade() else {
+                                            return PanelResult::Used;
+                                        };
+                                        forge_reference(&forge, &host, panel, match action {
+                                            Action::AiOpenReference => HostReferenceTarget::ThreadNew,
+                                            _ => HostReferenceTarget::Thread,
+                                        }, PanelReference {
+                                            location: Some(error.source.clone()),
+                                            quote: Some(error.message.clone()),
+                                        });
+                                        return PanelResult::Used;
+                                    },
+                                    action => return PanelResult::Unused(action),
                                 }
-                                if action != Action::ThreadNew {
-                                    return PanelResult::Unused(action);
-                                }
-                                if turn == 0 {
-                                    return PanelResult::Open(
-                                        forge_error(String::new(), "A thread starts from a turn, not the start"),
-                                    );
-                                }
-                                return forge_thread_create(&forge, panel, ThreadBase::Turn(ThreadBaseTurn {
-                                    thread: id.clone(),
-                                    turn: turn,
-                                }));
                             }
                         }),
                         detail: detail,
@@ -1816,7 +1998,11 @@ pub fn start_forge() {
                 return Box::pin(forge_open(forge.clone(), host.clone(), dir, path, select));
             }
         });
-        let host = host_new(keys, theme, open);
+        let reference: HostReference = Rc::new({
+            let forge = forge.clone();
+            move |host, panel, target, reference| forge_reference(&forge, host, panel, target, reference)
+        });
+        let host = host_new(keys, theme, open, reference);
         *forge.host.borrow_mut() = Rc::downgrade(&host);
         let root = forge_open(forge.clone(), host.clone(), true, "forge:/projects".to_string(), None).await;
         forge_connect(&forge);

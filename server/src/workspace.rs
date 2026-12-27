@@ -451,8 +451,7 @@ impl Workspace {
                     }
                     if state.session.is_none() {
                         let (id, from) = match ai.sandbox.turns.session() {
-                            Some(ai::AiResume { fork_from: Some(parent), id }) => (id, ai::AiFrom::Fork(parent)),
-                            Some(ai::AiResume { fork_from: None, id }) => (id, ai::AiFrom::Resume),
+                            Some(id) => (id, ai::AiFrom::Resume),
                             None => (uuid::Uuid::new_v4().to_string(), ai::AiFrom::New),
                         };
                         state.session = Some(ai::ai_spawn(ai, id, from)?);

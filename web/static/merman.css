@@ -135,6 +135,9 @@
 .merman_ai_older:hover { opacity: 1; }
 .merman_ai_msg { margin-bottom: var(--merman-spacing-ai_message_gap); }
 .merman_ai_time { opacity: 0.6; margin-right: var(--merman-spacing-inline_gap); }
+/* Acting on a message: shown while the pointer is over it, and kept out of text selections. */
+.merman_ai_msg_toolbar { float: right; visibility: hidden; user-select: none; margin-left: var(--merman-spacing-inline_gap); }
+.merman_ai_msg:hover .merman_ai_msg_toolbar { visibility: visible; }
 .merman_ai_text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .merman_ai_user .merman_ai_text { color: var(--merman-style-ai_user-color); }
 .merman_ai_assistant .merman_ai_text { color: var(--merman-style-ai_assistant-color); }

@@ -4,6 +4,7 @@ use {
         panels::{
             Panel,
             PanelChange,
+            PanelReference,
             PanelResult,
             list::{
                 List,
@@ -225,8 +226,11 @@ impl Panel for FilesystemPanel {
         return self.state.borrow().dir.clone();
     }
 
-    fn panel_reference(&self) -> Option<String> {
-        return self.panel_selection().map(|(_, path)| path);
+    fn panel_reference(&self) -> Option<PanelReference> {
+        return self.panel_selection().map(|(_, path)| PanelReference {
+            location: Some(path),
+            quote: None,
+        });
     }
 
     fn panel_select(&self, location: &str) {

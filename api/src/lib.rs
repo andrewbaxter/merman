@@ -1,6 +1,7 @@
 use {
     merman_langserver::{
         Announce,
+        CompileError,
         Compiled,
         Edit,
         FileState,
@@ -88,6 +89,7 @@ pub const EXPORT_PATH: &str = "/export/";
 pub const FORGE_API_PATH: &str = "/api/forge";
 pub const FORGE_WS_PATH: &str = "/api/forge/ws";
 pub const THREAD_PATH: &str = "/thread/";
+pub const THREAD_VERSION: u64 = 2;
 pub const WS_PATH: &str = "/api/ws";
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -206,6 +208,14 @@ pub struct ExportOpenLocal {
 #[serde(deny_unknown_fields)]
 pub struct ExportOpenPlugin {
     pub id: String,
+}
+
+pub fn forge_rev_decode(segment: &str) -> String {
+    return segment.replace("%2F", "/").replace("%25", "%");
+}
+
+pub fn forge_rev_encode(rev: &str) -> String {
+    return rev.replace('%', "%25").replace('/', "%2F");
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
@@ -731,6 +741,7 @@ pub struct RespAiSend {}
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RespBlobRead {
+    pub errors: Option<Vec<CompileError>>,
     pub source: String,
     pub syntax: String,
 }
@@ -1109,9 +1120,6 @@ pub struct RespUndo {
 #[serde(deny_unknown_fields)]
 pub struct Thread {
     pub ai_context_limit: Option<u64>,
-    /// The claude session of the parent thread, which this thread's own session is
-    /// forked from when it starts; cleared once it has one.
-    pub ai_fork: Option<String>,
     pub ai_session: Option<String>,
     pub created_ms: i64,
     pub id: String,
@@ -1127,8 +1135,15 @@ pub struct Thread {
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ThreadBase {
+    Live(ThreadBaseLive),
     Main(ThreadBaseMain),
     Turn(ThreadBaseTurn),
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadBaseLive {
+    pub thread: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]

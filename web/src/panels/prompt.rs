@@ -3,6 +3,7 @@ use {
         panels::{
             Panel,
             PanelChange,
+            PanelReference,
             PanelResult,
         },
         presentation::{
@@ -220,7 +221,7 @@ impl Panel for PromptPanel {
         return String::new();
     }
 
-    fn panel_reference(&self) -> Option<String> {
+    fn panel_reference(&self) -> Option<PanelReference> {
         return None;
     }
 

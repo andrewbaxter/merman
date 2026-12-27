@@ -8,10 +8,12 @@ use crate::{
         MarkId,
         TextBorderId,
         Vector,
+        VisualId,
     },
     display::{
         DisplayNodeId,
         DrawCommand,
+        DrawCommandArcTo,
         obbox_commands,
     },
     document::AtomId,
@@ -19,6 +21,7 @@ use crate::{
         SpecMark,
         SpecObbox,
     },
+    visual::VisualKind,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -504,12 +507,21 @@ impl Context {
         return self.marks[m].as_ref().unwrap().atom;
     }
 
-    pub fn mark_atom_brick_created(&mut self, atom: AtomId, brick: BrickId) {
-        let Some(marks) = self.atom_marks.get(&atom) else {
+    fn mark_atom_brick(&self, atom_visual: VisualId) -> Option<BrickId> {
+        return self.visual_get_own_first_brick(atom_visual).or_else(|| self.visual_get_first_brick(atom_visual));
+    }
+
+    pub fn mark_atom_refresh(&mut self, atom_visual: VisualId) {
+        let VisualKind::Atom(a) = &self.visuals[atom_visual].kind else {
+            unreachable!();
+        };
+        let Some(marks) = self.atom_marks.get(&a.atom) else {
             return;
         };
-        for m in marks.clone() {
-            self.mark_set_brick(m, Some(brick));
+        let marks = marks.clone();
+        let brick = self.mark_atom_brick(atom_visual);
+        for m in marks {
+            self.mark_set_brick(m, brick);
         }
     }
 
@@ -542,7 +554,7 @@ impl Context {
             transverse_span: 0.,
         }));
         self.atom_marks.entry(atom).or_default().push(id);
-        let brick = self.atom_visual[atom].and_then(|v| self.visual_get_first_brick(v));
+        let brick = self.atom_visual[atom].and_then(|v| self.mark_atom_brick(v));
         self.mark_set_brick(id, brick);
         return id;
     }
@@ -556,23 +568,28 @@ impl Context {
         }
         let (start_converse, start_transverse, transverse_span, style) =
             (mark.start_converse, mark.start_transverse, mark.transverse_span, mark.style.clone());
-        let size = Vector::new(style.length, style.thickness);
-        let position =
-            Vector::new(start_converse.round(), (start_transverse + transverse_span - style.thickness).round());
-        self.display.drawing_resize(node, size);
+        let diameter = style.diameter;
+        let radius = diameter / 2.;
+        let position = Vector::new(start_converse.round(), (start_transverse + transverse_span - diameter).round());
+        self.display.drawing_resize(node, Vector::new(diameter, diameter));
         self.display.node_set_position(node, position.converse, position.transverse, false);
-        let middle = style.thickness / 2.;
+        let arc = |corner: Vector, to: Vector| DrawCommand::ArcTo(DrawCommandArcTo {
+            corner: corner,
+            radius: radius,
+            to: to,
+        });
         self
             .display
             .drawing_draw(
                 node,
                 &[
-                    DrawCommand::SetLineThickness(style.thickness),
-                    DrawCommand::SetLineCapFlat,
-                    DrawCommand::SetLineColor(style.color),
-                    DrawCommand::BeginStrokePath,
-                    DrawCommand::MoveTo(Vector::new(0., middle)),
-                    DrawCommand::LineTo(Vector::new(style.length, middle)),
+                    DrawCommand::BeginFillPath,
+                    DrawCommand::SetFillColor(style.color),
+                    DrawCommand::MoveTo(Vector::new(radius, 0.)),
+                    arc(Vector::new(diameter, 0.), Vector::new(diameter, radius)),
+                    arc(Vector::new(diameter, diameter), Vector::new(radius, diameter)),
+                    arc(Vector::new(0., diameter), Vector::new(0., radius)),
+                    arc(Vector::new(0., 0.), Vector::new(radius, 0.)),
                     DrawCommand::ClosePath,
                 ],
             );

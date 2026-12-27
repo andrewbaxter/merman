@@ -36,7 +36,6 @@ use {
     merman_server::{
         ai::{
             AiCredential,
-            AiResume,
             AiSandbox,
             AiTurns,
             ai_message,
@@ -423,7 +422,6 @@ pub async fn threads_workspace(forge: &Arc<Forge>, id: &str) -> Result<Arc<Works
                 };
                 if thread.ai_session.as_deref() != Some(&session) {
                     thread.ai_session = Some(session.clone());
-                    thread.ai_fork = None;
                     threads_write(&forge, &thread, "Session").await?;
                 }
                 threads_commit(&forge, &mut thread, TurnKind::Manual, vec![], None).await?;
@@ -455,20 +453,10 @@ pub async fn threads_workspace(forge: &Arc<Forge>, id: &str) -> Result<Arc<Works
             });
         }
 
-        fn session(&self) -> Option<AiResume> {
+        fn session(&self) -> Option<String> {
             let forge = self.forge.upgrade()?;
             let threads = forge.threads.lock().unwrap();
-            let thread = &threads.get(&self.id)?.thread;
-            if let Some(id) = &thread.ai_session {
-                return Some(AiResume {
-                    fork_from: None,
-                    id: id.clone(),
-                });
-            }
-            return Some(AiResume {
-                fork_from: Some(thread.ai_fork.clone()?),
-                id: uuid::Uuid::new_v4().to_string(),
-            });
+            return threads.get(&self.id)?.thread.ai_session.clone();
         }
     }
 

@@ -3,6 +3,7 @@ use {
         panels::{
             Panel,
             PanelChange,
+            PanelReference,
             PanelResult,
             list::{
                 List,
@@ -113,7 +114,7 @@ impl Panel for ConflictPanel {
         return String::new();
     }
 
-    fn panel_reference(&self) -> Option<String> {
+    fn panel_reference(&self) -> Option<PanelReference> {
         return None;
     }
 

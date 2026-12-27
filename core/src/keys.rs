@@ -21,7 +21,7 @@ use {
     std::collections::HashMap,
 };
 
-pub const ACTIONS: [(Action, &str); 103] =
+pub const ACTIONS: [(Action, &str); 104] =
     [
         (Action::Undo, "undo"),
         (Action::Redo, "redo"),
@@ -49,6 +49,7 @@ pub const ACTIONS: [(Action, &str); 103] =
         (Action::Copy, "copy"),
         (Action::AiOpen, "ai_open"),
         (Action::AiOpenReference, "ai_open_reference"),
+        (Action::AiReferenceAppend, "ai_reference_append"),
         (Action::ToolsOpen, "tools_open"),
         (Action::EditorOpen, "editor_open"),
         (Action::PluginsOpen, "plugins_open"),
@@ -299,6 +300,7 @@ const NAMED_KEYS: [(&str, KeyName); 164] =
 pub enum Action {
     AiOpen,
     AiOpenReference,
+    AiReferenceAppend,
     ChoiceNext,
     ChoicePrevious,
     Choose,
@@ -575,6 +577,7 @@ impl Keymap {
                     }]]),
                     (Action::AiOpen, &[&[plain(KeyName::Char('o'))]]),
                     (Action::AiOpenReference, &[&[shift(KeyName::Char('o'))]]),
+                    (Action::AiReferenceAppend, &[&[ctrl(KeyName::Char('o'))]]),
                     (Action::ToolsOpen, &[&[alt(KeyName::Char('o'))]]),
                     (Action::EditorOpen, &[&[plain(KeyName::Char('e'))]]),
                     (Action::PluginsOpen, &[&[alt(KeyName::Char('e'))]]),

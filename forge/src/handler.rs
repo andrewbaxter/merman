@@ -134,6 +134,7 @@ use {
         RespThreadUnhalt,
         RespTreeList,
         THREAD_PATH,
+        THREAD_VERSION,
         Thread,
         ThreadBase,
         ThreadDiff,
@@ -157,6 +158,7 @@ use {
         compress::decode_document,
         syntax_load,
     },
+    merman_langserver::Source,
     merman_server::{
         ai::ai_compact,
         static_response,
@@ -602,14 +604,26 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             return Err(loga::err_with("Not a file", ea!(path = req.path)));
                         }
                         let (syntax, compression) = syntax_load(&forge.editor, Path::new(&req.path))?;
-                        let bytes =
-                            git_blob_read(
-                                &forge.git,
-                                &forge.store.store_repo(&req.project),
-                                &threads_rev(forge, &req.project, &req.rev)?,
-                                &req.path,
-                            ).await?;
+                        let repo = forge.store.store_repo(&req.project);
+                        let commit = git_rev(&forge.git, &repo, &threads_rev(forge, &req.project, &req.rev)?).await?;
+                        let bytes = git_blob_read(&forge.git, &repo, &commit, &req.path).await?;
+                        let registry = forge.store.store_registry().join(&req.project);
+                        let errors = if registry.exists() && git_head(&forge.git, &registry).await? == commit {
+                            let path = registry.join(&req.path).to_string_lossy().into_owned();
+                            let mut errors = vec![];
+                            for compiled in forge.registry_compiles.lock().unwrap().values() {
+                                for error in &compiled.errors {
+                                    if matches!(&error.location.source, Source:: Local(local) if local.path == path) {
+                                        errors.push(error.clone());
+                                    }
+                                }
+                            }
+                            Some(errors)
+                        } else {
+                            None
+                        };
                         return Ok(respond(RespBlobRead {
+                            errors: errors,
                             source: decode_document(bytes, compression)?,
                             syntax: syntax,
                         }));
@@ -1061,7 +1075,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         operator()?;
                         let _lock = forge.threads_lock.lock().await;
                         let mut projects = BTreeMap::new();
-                        let (parent, ai_fork, ai_context_limit) = match req.base {
+                        let from = match req.base {
                             ThreadBase::Main(main) => {
                                 let row = good_query_opt!(
                                     dbm,
@@ -1081,11 +1095,26 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                     base_branch: branch,
                                     base_commit: commit,
                                 });
-                                (None, None, None)
+                                None
+                            },
+                            ThreadBase::Live(live) => {
+                                let mut parent = threads_get(forge, &live.thread)?;
+                                if parent.state != ThreadState::Open {
+                                    return Err(loga::err_with("The thread isn't open", ea!(thread = live.thread)));
+                                }
+                                let workspace = forge.workspaces.lock().await.get(live.thread.as_str()).cloned();
+                                if let Some(workspace) = &workspace {
+                                    if workspace.ai.state.lock().await.status == AiStatus::Thinking {
+                                        return Err(loga::err("Claude is working; wait for it or cancel it first"));
+                                    }
+                                }
+                                threads_commit(forge, &mut parent, TurnKind::Manual, vec![], None).await?;
+                                let turn = parent.turns.len() as u64;
+                                Some((parent, turn))
                             },
                             ThreadBase::Turn(base) => {
                                 let parent = threads_get(forge, &base.thread)?;
-                                if base.turn == 0 || base.turn as usize > parent.turns.len() {
+                                if base.turn as usize > parent.turns.len() {
                                     return Err(
                                         loga::err_with(
                                             "There's no such turn",
@@ -1093,28 +1122,39 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                         ),
                                     );
                                 }
-                                let at = &parent.turns[base.turn as usize - 1];
+                                Some((parent, base.turn))
+                            },
+                        };
+                        let (parent, ai_context_limit) = match from {
+                            None => (None, None),
+                            Some((parent, turn)) => {
+                                let at = match turn {
+                                    0 => None,
+                                    turn => Some(&parent.turns[turn as usize - 1]),
+                                };
                                 for (name, project) in &parent.projects {
-                                    if project.added_turn > base.turn {
+                                    if project.added_turn > turn.max(1) {
                                         continue;
                                     }
                                     projects.insert(name.clone(), ThreadProject {
                                         added_turn: 1,
                                         base_branch: project.base_branch.clone(),
-                                        base_commit: at.commits.get(name).unwrap_or(&project.base_commit).clone(),
+                                        base_commit: at
+                                            .and_then(|at| at.commits.get(name))
+                                            .unwrap_or(&project.base_commit)
+                                            .clone(),
                                     });
                                 }
                                 (Some(ThreadParent {
-                                    thread: base.thread,
-                                    turn: base.turn,
-                                }), parent.ai_session.clone(), parent.ai_context_limit)
+                                    thread: parent.id.clone(),
+                                    turn: turn,
+                                }), parent.ai_context_limit)
                             },
                         };
                         let id = uuid::Uuid::new_v4().to_string();
                         let number = forge.threads.lock().unwrap().len() + 1;
                         let thread = Thread {
                             ai_context_limit: ai_context_limit,
-                            ai_fork: ai_fork,
                             ai_session: None,
                             created_ms: now_ms(),
                             id: id.clone(),
@@ -1124,7 +1164,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             title: format!("Change {}", number),
                             title_auto: true,
                             turns: vec![],
-                            version: 1,
+                            version: THREAD_VERSION,
                         };
                         let dir = forge.store.store_thread(&id);
                         std::fs::create_dir_all(

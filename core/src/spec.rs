@@ -68,12 +68,8 @@ fn default_mark_color() -> String {
     return "#ff5555".to_string();
 }
 
-fn default_mark_length() -> f64 {
-    return 8.;
-}
-
-fn default_mark_thickness() -> f64 {
-    return 2.;
+fn default_mark_diameter() -> f64 {
+    return 5.;
 }
 
 fn default_one() -> f64 {
@@ -341,18 +337,15 @@ pub struct SpecGroup {
 pub struct SpecMark {
     #[serde(default = "default_mark_color")]
     pub color: String,
-    #[serde(default = "default_mark_length")]
-    pub length: f64,
-    #[serde(default = "default_mark_thickness")]
-    pub thickness: f64,
+    #[serde(default = "default_mark_diameter")]
+    pub diameter: f64,
 }
 
 impl Default for SpecMark {
     fn default() -> Self {
         return SpecMark {
             color: default_mark_color(),
-            length: default_mark_length(),
-            thickness: default_mark_thickness(),
+            diameter: default_mark_diameter(),
         };
     }
 }

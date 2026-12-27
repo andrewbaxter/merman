@@ -50,8 +50,8 @@ declare type Presentation = {
   panelAi: (args: { toolbar: HTMLElement }) => { root: HTMLElement, log: HTMLElement, older: HTMLElement, messages: HTMLElement, input: HTMLElement };
   /** Toggles whether the AI panel shows older messages. */
   aiOlder: (args: { text: string }) => { root: HTMLElement };
-  /** A message in the AI panel's log. */
-  aiMessage: (args: { kind: AiMessageKind, time: string, segments: AiSegment[] }) => { root: HTMLElement };
+  /** A message in the AI panel's log, with a toolbar for acting on the message when it's from the user or claude. */
+  aiMessage: (args: { kind: AiMessageKind, time: string, toolbar?: HTMLElement, segments: AiSegment[] }) => { root: HTMLElement };
   /** A tool call in the AI panel's log: one line until opened, then the whole input. The root is a `<details>`, whose `toggle` event the caller watches. */
   aiTool: (args: { time: string, name: string, gist: string, body: string, open: boolean }) => { root: HTMLElement };
   /** A panel for an editor plugin: `host` is where the editor builds its interface, `status` is a line of the panel's own status the caller sets the text of. */

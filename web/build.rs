@@ -284,10 +284,12 @@ fn main() {
         returns: vec![("root", el())],
     }, Func {
         name: "aiMessage",
-        doc: "A message in the AI panel's log.",
+        doc: "A message in the AI panel's log, with a toolbar for acting on the message when it's from the user \
+                    or claude.",
         args: vec![
             ("kind", Ty::Enum("AiMessageKind")),
             ("time", string()),
+            ("toolbar", opt(el())),
             ("segments", vec(Ty::Record("AiSegment"))),
         ],
         returns: vec![("root", el())],

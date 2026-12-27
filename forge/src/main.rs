@@ -59,6 +59,7 @@ use {
     },
     merman_api::{
         ForgeEvent,
+        THREAD_VERSION,
         Thread,
         ThreadProject,
         ThreadState,
@@ -119,6 +120,7 @@ pub struct Forge {
     pub log: loga::Log,
     pub public_url: String,
     pub registry: Arc<Plugins>,
+    pub registry_compiles: Mutex<registry::RegistryCompiles>,
     pub registry_lock: tokio::sync::Mutex<()>,
     pub store: store::Store,
     pub threads: Mutex<HashMap<String, ThreadIndex>>,
@@ -462,6 +464,7 @@ fn main() {
             log: log.clone(),
             public_url: spec.public_url.trim_end_matches('/').to_string(),
             registry: registry,
+            registry_compiles: Mutex::new(registry::RegistryCompiles::new()),
             registry_lock: tokio::sync::Mutex::new(()),
             store: store,
             threads: Mutex::new(HashMap::new()),
@@ -491,9 +494,18 @@ fn main() {
                             ).await? else {
                                 continue;
                             };
-                        let thread =
-                            serde_json::from_slice::<Thread>(
+                        let mut value =
+                            serde_json::from_slice::<serde_json::Value>(
                                 &json,
+                            ).context_with("Error parsing a thread record", ea!(project = project, thread = id))?;
+                        if value["version"] == 1 {
+                            let record = value.as_object_mut().unwrap();
+                            record.remove("ai_fork");
+                            record.insert("version".to_string(), THREAD_VERSION.into());
+                        }
+                        let thread =
+                            serde_json::from_value::<Thread>(
+                                value,
                             ).context_with("Error parsing a thread record", ea!(project = project, thread = id))?;
                         forge.threads.lock().unwrap().insert(id, ThreadIndex {
                             updated_ms: threads_updated(&thread),
@@ -550,7 +562,6 @@ fn main() {
                     let number = forge.threads.lock().unwrap().len() + 1;
                     let thread = Thread {
                         ai_context_limit: None,
-                        ai_fork: None,
                         ai_session: None,
                         created_ms: build.created_ms,
                         id: build.id.clone(),
@@ -572,7 +583,7 @@ fn main() {
                         } else {
                             vec![]
                         },
-                        version: 1,
+                        version: THREAD_VERSION,
                     };
                     threads_write(forge, &thread, "Import").await?;
                     _ = std::fs::remove_dir(&old_dir);
@@ -580,6 +591,7 @@ fn main() {
                 }
                 _ = std::fs::remove_dir(forge.store.dir.join("builds"));
                 registry::registry_sync(forge).await?;
+                registry::registry_observe(forge_arc);
                 langservers_start(&forge.registry.langservers);
                 tokio::spawn({
                     let mut rx = forge.registry.tx.subscribe();

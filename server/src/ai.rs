@@ -69,7 +69,7 @@ pub trait AiTurns: Send + Sync {
 
     /// The claude session to start, if the workspace has one to resume or fork; else a
     /// fresh one is started.
-    fn session(&self) -> Option<AiResume>;
+    fn session(&self) -> Option<String>;
 }
 
 pub struct Ai {
@@ -315,9 +315,6 @@ pub fn ai_spawn(ai: &Arc<Ai>, id: String, from: AiFrom) -> Result<AiSession, log
         ],
     );
     match &from {
-        AiFrom::Fork(parent) => {
-            cmd.args(["--resume", parent, "--fork-session", "--session-id", &id]);
-        },
         AiFrom::New => {
             cmd.args(["--session-id", &id]);
         },
@@ -503,15 +500,8 @@ pub struct AiCredential {
 /// Where a claude session starts from: fresh, resuming the session with its id, or
 /// resuming another session as a new one with this id.
 pub enum AiFrom {
-    Fork(String),
     New,
     Resume,
-}
-
-pub struct AiResume {
-    /// Another session to fork into `id` rather than resuming `id` itself.
-    pub fork_from: Option<String>,
-    pub id: String,
 }
 
 pub struct AiSandbox {

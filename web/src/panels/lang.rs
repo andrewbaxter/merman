@@ -1,9 +1,13 @@
 use {
     crate::{
-        lang::Lang,
+        lang::{
+            Lang,
+            lang_source_key,
+        },
         panels::{
             Panel,
             PanelChange,
+            PanelReference,
             PanelResult,
             PanelResultJump,
             PanelResultJumpRemote,
@@ -54,9 +58,11 @@ fn lang_activate(s: &State) -> PanelResult {
 fn lang_fill(s: &mut State) {
     let mut rows = vec![];
     let mut targets = vec![];
+    let mut references = vec![];
     let Some(file) = s.lang.lang_file(&s.path) else {
         s.list.rows = rows;
         s.targets = targets;
+        s.references = references;
         return;
     };
     for ((server, _), compiled) in &file.compiles {
@@ -71,8 +77,22 @@ fn lang_fill(s: &mut State) {
                 text: log.message.clone(),
             });
             targets.push(Target::None);
+            references.push(PanelReference {
+                location: None,
+                quote: Some(log.message.clone()),
+            });
         }
         for error in &compiled.errors {
+            fn lang_reference(location: &Location, quote: &str) -> PanelReference {
+                return PanelReference {
+                    location: Some(match location.expr {
+                        Some(expr) => format!("{}#{}", lang_source_key(&location.source), expr),
+                        None => lang_source_key(&location.source).to_string(),
+                    }),
+                    quote: Some(quote.to_string()),
+                };
+            }
+
             fn lang_target(server: &str, location: &Location) -> Target {
                 let reference = location.expr.map(|expr| format!("#{}", expr));
                 match &location.source {
@@ -89,6 +109,7 @@ fn lang_fill(s: &mut State) {
             }
 
             targets.push(lang_target(server, &error.location));
+            references.push(lang_reference(&error.location, &error.message));
             let mut children = vec![];
             for related in &error.related {
                 children.push(ListRow {
@@ -101,6 +122,7 @@ fn lang_fill(s: &mut State) {
                     text: related.description.clone(),
                 });
                 targets.push(lang_target(server, &related.location));
+                references.push(lang_reference(&related.location, &related.description));
             }
             rows.push(ListRow {
                 children: children,
@@ -115,6 +137,7 @@ fn lang_fill(s: &mut State) {
     }
     s.list.rows = rows;
     s.targets = targets;
+    s.references = references;
     return;
 }
 
@@ -126,6 +149,7 @@ impl LangPanel {
             lang: lang,
             list: List::list_new(keys, vec![], None),
             path: path,
+            references: vec![],
             targets: vec![],
         };
         lang_fill(&mut state);
@@ -197,8 +221,9 @@ impl Panel for LangPanel {
         return self.0.borrow().path.clone();
     }
 
-    fn panel_reference(&self) -> Option<String> {
-        return None;
+    fn panel_reference(&self) -> Option<PanelReference> {
+        let s = self.0.borrow();
+        return s.references.get(s.list.selected?).cloned();
     }
 
     fn panel_select(&self, _location: &str) { }
@@ -216,6 +241,7 @@ struct State {
     lang: Rc<Lang>,
     list: List,
     path: String,
+    references: Vec<PanelReference>,
     targets: Vec<Target>,
 }
 
