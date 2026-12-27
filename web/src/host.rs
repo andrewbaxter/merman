@@ -169,8 +169,11 @@ pub struct Host {
     pub selections: RefCell<HashMap<String, String>>,
     shown: RefCell<Vec<Shown>>,
     pub start_focus: RefCell<Option<String>>,
+    status: El,
     status_ai: El,
+    status_from: Cell<f64>,
     status_panel: El,
+    status_to: Cell<f64>,
     pub theme: Rc<SpecTheme>,
     workspace: RefCell<Option<Rc<HostWorkspace>>>,
 }
@@ -261,7 +264,7 @@ fn host_editors_open(host: &Rc<Host>, index: usize) {
     let choices = host_editor_choices(&workspace.lang, &path);
     let mut rows = vec![MenuRow {
         faded: false,
-        icon: Some(Icon::Code),
+        icon: None,
         target: None,
         text: "Code".to_string(),
     }];
@@ -269,19 +272,19 @@ fn host_editors_open(host: &Rc<Host>, index: usize) {
         rows.push(match choice {
             EditorChoice::Input(editor) => MenuRow {
                 faded: false,
-                icon: Some(Icon::Edit),
+                icon: None,
                 target: None,
                 text: editor.meta.name.clone(),
             },
             EditorChoice::Output(LangEditorOutput::Unique) => MenuRow {
                 faded: false,
-                icon: Some(Icon::Extension),
+                icon: None,
                 target: None,
                 text: "Its own editor".to_string(),
             },
             EditorChoice::Output(LangEditorOutput::Shared(editor)) => MenuRow {
                 faded: false,
-                icon: Some(Icon::Extension),
+                icon: None,
                 target: None,
                 text: editor.meta.name.clone(),
             },
@@ -404,7 +407,7 @@ fn host_editors_open(host: &Rc<Host>, index: usize) {
                 return PanelResult::Used;
             }
         }),
-        detail: vec![format!("Editors for {}", path.rsplit_once('/').map(|(_, name)| name).unwrap_or(&path))],
+        detail: vec!["Choose an editor".to_string()],
         path: path.clone(),
         question: None,
         rows: rows,
@@ -793,14 +796,17 @@ pub fn host_new(keys: Keymap, theme: SpecTheme, open: HostOpen) -> Rc<Host> {
         parent_request: RefCell::new(None),
         reloads: RefCell::new(HashMap::new()),
         root: presentation_app(PresentationApp {
-            status: status.root,
+            status: status.root.clone(),
             panels: element.clone(),
         }).root,
         selections: RefCell::new(HashMap::new()),
         shown: RefCell::new(vec![]),
         start_focus: RefCell::new(None),
+        status: status.root,
         status_ai: status.ai,
+        status_from: Cell::new(0.),
         status_panel: status.panel,
+        status_to: Cell::new(0.),
         theme: Rc::new(theme),
         workspace: RefCell::new(None),
     });
@@ -1482,11 +1488,25 @@ fn host_schedule_reload(host: &Rc<Host>) {
 
 fn host_show(host: &Rc<Host>) {
     fn host_progress(host: &Host, now: f64) -> f64 {
-        return ezing::quad_out(((now - host.animation_start.get()) / 250.).clamp(0., 1.));
+        return ezing::quad_inout(((now - host.animation_start.get()) / 200.).clamp(0., 1.));
     }
 
     fn host_animate(host: &Rc<Host>, now: f64) {
         let progress = host_progress(host, now);
+        _ =
+            host
+                .status
+                .raw()
+                .dyn_into::<HtmlElement>()
+                .unwrap()
+                .style()
+                .set_property(
+                    "left",
+                    &format!(
+                        "{}px",
+                        (host.status_from.get() + (host.status_to.get() - host.status_from.get()) * progress).round()
+                    ),
+                );
         let mut shown = host.shown.borrow_mut();
         for entry in shown.iter() {
             _ =
@@ -1513,6 +1533,7 @@ fn host_show(host: &Rc<Host>) {
             }));
             return;
         }
+        host.status_from.set(host.status_to.get());
         let mut i = 0;
         while i < shown.len() {
             if !shown[i].leaving {
@@ -1529,28 +1550,37 @@ fn host_show(host: &Rc<Host>) {
     let panels = host.panels.borrow();
     let focus = host.focus.get();
     let width = host.element.raw().client_width() as f64;
+    let status_width = host.status.raw().dyn_into::<HtmlElement>().unwrap().offset_width() as f64;
+    let available = width - status_width;
+    let mut status_left = 0.;
     let mut wanted = vec![];
     if focus < panels.len() {
         let min_width = |i: usize| panels[i].panel_size() * 96. / 2.54;
         let mut start = focus;
         let mut end = focus + 1;
         let mut used = min_width(focus);
-        while end < panels.len() && used + min_width(end) <= width {
+        while end < panels.len() && used + min_width(end) <= available {
             used += min_width(end);
             end += 1;
         }
-        while start > 0 && used + min_width(start - 1) <= width {
+        while start > 0 && used + min_width(start - 1) <= available {
             start -= 1;
             used += min_width(start);
         }
-        let mut edge = 0.;
+        let mut edge: f64 = 0.;
         for i in start .. end {
+            if i == focus {
+                status_left = edge.round();
+                edge += status_width;
+            }
             let left = edge;
-            edge += min_width(i) * width / used;
+            edge += min_width(i) * available / used;
             wanted.push((i, left.round(), edge.round() - left.round()));
         }
     }
     let progress = host_progress(host, js_sys::Date::now());
+    host.status_from.set(host.status_from.get() + (host.status_to.get() - host.status_from.get()) * progress);
+    host.status_to.set(status_left);
     let mut shown = host.shown.borrow_mut();
     for entry in shown.iter_mut() {
         entry.from = entry.from + (entry.to - entry.from) * progress;

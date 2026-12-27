@@ -75,18 +75,42 @@ impl List {
         let Some(attached) = self.attached.as_mut() else {
             return;
         };
-        attached.rows.ref_clear();
-        attached.row_els = self.rows.iter().enumerate().map(|(i, row)| {
-            return presentation_list_row(PresentationListRow {
+
+        fn list_row_draw(row: &ListRow, selected: Option<usize>, next: &mut usize, lines: &mut Vec<El>) -> El {
+            let index = *next;
+            *next += 1;
+            let mut child_lines = vec![];
+            let children =
+                row
+                    .children
+                    .iter()
+                    .map(|child| return list_row_draw(child, selected, next, &mut child_lines))
+                    .collect();
+            let ret = presentation_list_row(PresentationListRow {
                 icon: row.icon,
                 spans: row.spans.clone(),
                 text: row.text.clone(),
                 marks: row.marks.clone(),
                 faded: row.faded,
-                selected: self.selected == Some(i),
-            }).root;
-        }).collect();
-        attached.rows.ref_extend(attached.row_els.clone());
+                error: row.error,
+                selected: selected == Some(index),
+                children: children,
+            });
+            lines.push(ret.line);
+            lines.extend(child_lines);
+            return ret.root;
+        }
+
+        attached.rows.ref_clear();
+        attached.row_els = vec![];
+        let mut next = 0;
+        let roots =
+            self
+                .rows
+                .iter()
+                .map(|row| return list_row_draw(row, self.selected, &mut next, &mut attached.row_els))
+                .collect::<Vec<_>>();
+        attached.rows.ref_extend(roots);
         let Some(row) = self.selected.and_then(|i| attached.row_els.get(i)) else {
             return;
         };
@@ -130,7 +154,12 @@ impl List {
             KeyResolve::Pending => return PanelResult::Used,
             KeyResolve::Action(a) => a,
         };
-        let count = self.rows.len();
+
+        fn list_rows_count(rows: &[ListRow]) -> usize {
+            return rows.iter().map(|row| return 1 + list_rows_count(&row.children)).sum();
+        }
+
+        let count = list_rows_count(&self.rows);
         if count == 0 {
             return PanelResult::Unused(action);
         }
@@ -197,6 +226,8 @@ impl List {
 }
 
 pub struct ListRow {
+    pub children: Vec<ListRow>,
+    pub error: bool,
     pub faded: bool,
     pub icon: Option<Icon>,
     pub marks: Vec<ListMark>,

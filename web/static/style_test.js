@@ -11,7 +11,7 @@
   // editor would set them from its config.
   /** @type {{[k: string]: string}} */
   const themeVars = {
-    "--merman-background": "#2b2b2b",
+    "--merman-background": "#222222",
     "--merman-cursor-color": "#ffffff",
     "--merman-details-background": "#19191980",
     "--merman-invalid-color": "#ff8080",
@@ -19,20 +19,19 @@
     "--merman-font-size": "4mm",
     "--merman-error-mark-color": "#ff8080",
     "--merman-hover-color": "#888888",
-    "--merman-icon-color": "#e0c060",
+    "--merman-icon-color": "#7f9cc6",
     "--merman-text-color": "#cacaca",
     "--merman-spacing-ai_input": "1mm",
     "--merman-spacing-ai_message_gap": "2mm",
-    "--merman-spacing-ai_toolbar": "1.5mm",
     "--merman-spacing-details": "2mm",
     "--merman-spacing-error": "4mm",
     "--merman-spacing-inline_gap": "1.5mm",
+    "--merman-spacing-list": "3mm",
+    "--merman-spacing-list_indent": "6mm",
     "--merman-spacing-panel": "3mm",
     "--merman-spacing-row_converse": "0.8mm",
     "--merman-spacing-row_transverse": "0.25mm",
-    "--merman-spacing-status_back_gap": "5mm",
-    "--merman-spacing-status_icon": "2mm",
-    "--merman-spacing-status_top": "2mm",
+    "--merman-spacing-status": "5mm",
     "--merman-spacing-toolbar_gap": "2mm",
     "--merman-style-keyword-color": "#e66ea5",
     "--merman-style-identifier-color": "#d8c3ff",
@@ -44,7 +43,6 @@
     "--merman-style-ai_code-color": "#79bf97",
     "--merman-style-ai_link-color": "#7dd4fb",
     "--merman-style-ai_error-color": "#ff8080",
-    "--merman-style-dialog_title-color": "#ffb86c",
   };
   for (const [name, value] of Object.entries(themeVars)) {
     document.documentElement.style.setProperty(name, value);
@@ -55,7 +53,7 @@
   const width = { list: 10, narrow: 8, prompt: 12, wide: 30 };
 
   /** @typedef {{ el: HTMLElement, size: number, focused: boolean }} CasePanel */
-  /** @typedef {{ kind: "panels", panels: CasePanel[] } | { kind: "page", el: HTMLElement }} CaseView */
+  /** @typedef {{ kind: "panels", panels: CasePanel[] } | { kind: "page", el: HTMLElement } | { kind: "app", el: HTMLElement, row: HTMLElement, status: HTMLElement, panels: CasePanel[] }} CaseView */
   /** @typedef {{ group: string, id: string, title: string, build: () => CaseView }} Case */
 
   /** @type {Case[]} */
@@ -67,7 +65,7 @@
   /** @type {(size: number, focused: boolean, el: HTMLElement) => CaseView} */
   const one = (size, focused, el) => ({ kind: "panels", panels: [{ el: el, size: size, focused: focused }] });
 
-  /** @typedef {{ icon?: Icon, spans?: ListSpan[], text: string, marks?: ListMark[], faded?: boolean }} Row */
+  /** @typedef {{ icon?: Icon, spans?: ListSpan[], text: string, marks?: ListMark[], faded?: boolean, error?: boolean, children?: Row[] }} Row */
   /** @type {(args: { toolbar?: ToolbarButton[], question?: string, details?: string[], rows: Row[], selected?: number }) => HTMLElement} */
   const list = (args) => {
     const panel = p.panelList({
@@ -75,18 +73,24 @@
       question: args.question,
       details: args.details ?? [],
     });
-    args.rows.forEach((row, i) => {
-      panel.rows.append(
-        p.listRow({
-          icon: row.icon,
-          spans: row.spans ?? [],
-          text: row.text,
-          marks: row.marks ?? [],
-          faded: row.faded ?? false,
-          selected: args.selected === i,
-        }).root,
-      );
-    });
+    // Rows are numbered for `selected` as the list numbers them: each row, then the rows nested under it.
+    let next = 0;
+    /** @type {(row: Row) => HTMLElement} */
+    const draw = (row) => {
+      const index = next;
+      next += 1;
+      return p.listRow({
+        icon: row.icon,
+        spans: row.spans ?? [],
+        text: row.text,
+        marks: row.marks ?? [],
+        faded: row.faded ?? false,
+        error: row.error ?? false,
+        selected: args.selected === index,
+        children: (row.children ?? []).map(draw),
+      }).root;
+    };
+    panel.rows.append(...args.rows.map(draw));
     return panel.root;
   };
   /** @type {<T>(count: number, make: (i: number) => T) => T[]} */
@@ -240,7 +244,7 @@
         rows: many(250, (i) => ({
           icon: /** @type {Icon} */ (i % 4 === 3 ? "autorenew" : "blank"),
           faded: i % 4 === 3 || i % 3 === 1,
-          text: `Change ${250 - i} — a thread title that goes on for a while`,
+          text: `Change ${250 - i}: a thread title that goes on for a while`,
         })),
         selected: 0,
       }),
@@ -321,19 +325,20 @@
   add("Compile logs", "lang-empty", "Before any compile", () =>
     one(width.wide, true, list({ rows: [] })),
   );
-  add("Compile logs", "lang-errors", "Compiling, with logs, errors and related locations", () =>
+  add("Compile logs", "lang-errors", "Logs, errors, and an error with a related location", () =>
     one(
       width.wide,
       true,
       list({
         rows: [
-          { icon: "autorenew", text: "Compiling" },
-          { text: "alligatorus" },
-          { icon: "list_alt", text: "Resolved 41 imports" },
-          { icon: "error", text: "Type mismatch: expected `int`, got `string`" },
-          { text: "Declared here" },
-          { icon: "error", text: "Unknown name `respnse`" },
-          { icon: "error", text: "A very long error message that wraps past the width of the panel ".repeat(3) },
+          { text: "Listening on port 8080" },
+          { error: true, text: "Type mismatch: expected `int`, got `string`" },
+          {
+            error: true,
+            text: "the module has compile errors",
+            children: [{ text: "the imported module" }],
+          },
+          { error: true, text: "A very long error message that wraps past the width of the panel ".repeat(3) },
         ],
         selected: 3,
       }),
@@ -344,7 +349,7 @@
       width.wide,
       true,
       list({
-        rows: many(1000, (i) => ({ icon: "error", text: `Unknown name \`x${i}\`` })),
+        rows: many(1000, (i) => ({ error: true, text: `Unknown name \`x${i}\`` })),
       }),
     ),
   );
@@ -365,10 +370,10 @@
       false,
       list({
         rows: [
-          { spans: preview("if"), text: " — if" },
-          { spans: preview("loop"), text: " — loop" },
+          { spans: preview("if"), text: "if" },
+          { spans: preview("loop"), text: "loop" },
           { text: "number" },
-          { spans: preview("match"), text: " — match" },
+          { spans: preview("match"), text: "match" },
         ],
         selected: 1,
       }),
@@ -379,7 +384,7 @@
       width.narrow,
       false,
       list({
-        rows: many(80, (i) => ({ spans: preview(`kw${i}`), text: ` — keyword ${i}` })),
+        rows: many(80, (i) => ({ spans: preview(`kw${i}`), text: `keyword ${i}` })),
         selected: 0,
       }),
     ),
@@ -398,19 +403,35 @@
       }),
     ),
   );
-  add("Editor choice", "editors", "Editors, outputs and a disabled plugin", () =>
+  add("Editor choice", "editors", "The code panel, an editor for the file, an editor for its output", () =>
+    one(
+      width.list,
+      true,
+      list({
+        details: ["Choose an editor"],
+        rows: [
+          { text: "Code" },
+          { text: "Calligraphy" },
+          { text: "Rendered page" },
+        ],
+        selected: 1,
+      }),
+    ),
+  );
+
+  // Plugins pane //////////////////////////////////////////////////////////////////
+
+  add("Plugins", "plugins", "Editor plugins, one disabled", () =>
     one(
       width.list,
       true,
       list({
         toolbar: [{ icon: "visibility_off", title: "Enable or disable the selected plugin" }],
         rows: [
-          { icon: "code", text: "Code" },
-          { icon: "edit", text: "Calligraphy" },
-          { icon: "extension", text: "Rendered page" },
-          { icon: "visibility_off", text: "Old", faded: true },
+          { text: "Calligraphy" },
+          { text: "Rendered page", faded: true },
         ],
-        selected: 1,
+        selected: 0,
       }),
     ),
   );
@@ -422,7 +443,7 @@
     const panel = p.panelPrompt({ title: args.title, initial: args.initial, secret: args.secret });
     args.suggestions.forEach((suggestion, i) => {
       panel.suggestions.append(
-        p.listRow({ spans: [], text: suggestion, marks: [], faded: false, selected: args.selected === i }).root,
+        p.listRow({ spans: [], text: suggestion, marks: [], faded: false, error: false, selected: args.selected === i, children: [] }).root,
       );
     });
     return panel.root;
@@ -623,9 +644,8 @@
       }).root,
     );
     status.panel.append(...args.buttons);
-    const panels = p.panels().root;
-    placePanels(panels, args.panels);
-    return { kind: "page", el: p.app({ status: status.root, panels: panels }).root };
+    const row = p.panels().root;
+    return { kind: "app", el: p.app({ status: status.root, panels: row }).root, row: row, status: status.root, panels: args.panels };
   };
   const statusAll = () => [
     p.statusButton({ icon: "lock", title: "Read only", spin: false, off: false }).root,
@@ -689,10 +709,7 @@
           size: width.wide,
           focused: false,
           el: list({
-            rows: [
-              { text: "alligatorus" },
-              { icon: "error", text: "Type mismatch" },
-            ],
+            rows: [{ error: true, text: "Type mismatch" }],
           }),
         },
       ],
@@ -706,16 +723,26 @@
 
   // The index and the case view /////////////////////////////////////////////////
 
-  /** @type {(container: HTMLElement, panels: CasePanel[]) => void} */
-  const placePanels = (container, panels) => {
-    let left = 0;
+  /** @type {(container: HTMLElement, panels: CasePanel[], status: HTMLElement | undefined) => void} */
+  const placePanels = (container, panels, status) => {
+    // As the editor places them (host.rs): each panel's asked-for width is scaled so the
+    // row is filled exactly, so a panel wider than the row shrinks to it, and the status
+    // column takes its own width just before the focused panel.
+    const statusWidth = status === undefined ? 0 : status.offsetWidth;
+    const width = container.clientWidth - statusWidth;
+    const used = panels.reduce((sum, panel) => sum + (panel.size * 96) / 2.54, 0);
+    let edge = 0;
     for (const panel of panels) {
-      const px = Math.round((panel.size * 96) / 2.54);
+      if (status !== undefined && panel.focused) {
+        status.style.left = `${Math.round(edge)}px`;
+        edge += statusWidth;
+      }
+      const left = Math.round(edge);
+      edge += (((panel.size * 96) / 2.54) * width) / used;
       panel.el.style.left = `${left}px`;
-      panel.el.style.width = `${px}px`;
+      panel.el.style.width = `${Math.round(edge) - left}px`;
       p.panelFocusSet({ root: panel.el, focused: panel.focused });
       container.append(panel.el);
-      left += px;
     }
   };
 
@@ -724,14 +751,12 @@
   addEventListener("DOMContentLoaded", () => {
     const index = document.createElement("nav");
     index.classList.add("test_index");
-    const title = document.createElement("div");
-    title.classList.add("test_title");
     const view = document.createElement("div");
     view.classList.add("test_case");
     view.id = "case";
     const right = document.createElement("div");
     right.classList.add("test_view");
-    right.append(title, view);
+    right.append(view);
     const root = document.createElement("div");
     root.classList.add("test_root");
     root.append(index, right);
@@ -767,26 +792,32 @@
       view.replaceChildren();
       const c = cases.find((c) => c.id === id);
       if (c === undefined) {
-        title.textContent = id === "" ? "Choose a case" : `No case ${id}`;
         return;
       }
-      title.textContent = `${c.group}: ${c.title} (#${c.id})`;
       const built = c.build();
       const holder = document.createElement("div");
       switch (built.kind) {
         case "panels":
           holder.classList.add("test_case_panels");
-          holder.style.width = `${built.panels.reduce((sum, panel) => sum + Math.round((panel.size * 96) / 2.54), 0)}px`;
-          placePanels(holder, built.panels);
+          view.append(holder);
+          placePanels(holder, built.panels, undefined);
           break;
         case "page":
           holder.classList.add("test_case_page");
           holder.append(built.el);
+          view.append(holder);
+          break;
+        case "app":
+          // The row is sized by the page around it, so its panels are placed once it's shown.
+          holder.classList.add("test_case_page");
+          holder.append(built.el);
+          view.append(holder);
+          placePanels(built.row, built.panels, built.status);
           break;
       }
-      view.append(holder);
     };
     addEventListener("popstate", show);
+    addEventListener("resize", show);
     show();
   });
 }

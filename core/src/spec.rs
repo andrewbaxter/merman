@@ -448,16 +448,15 @@ pub enum SpecScope {
 pub struct SpecSpacing {
     pub ai_input: f64,
     pub ai_message_gap: f64,
-    pub ai_toolbar: f64,
     pub details: f64,
     pub error: f64,
     pub inline_gap: f64,
+    pub list: f64,
+    pub list_indent: f64,
     pub panel: f64,
     pub row_converse: f64,
     pub row_transverse: f64,
-    pub status_back_gap: f64,
-    pub status_icon: f64,
-    pub status_top: f64,
+    pub status: f64,
     pub toolbar_gap: f64,
 }
 
@@ -466,16 +465,15 @@ impl Default for SpecSpacing {
         return SpecSpacing {
             ai_input: 1.,
             ai_message_gap: 2.,
-            ai_toolbar: 1.5,
             details: 2.,
             error: 4.,
             inline_gap: 1.5,
+            list: 3.,
+            list_indent: 6.,
             panel: 3.,
             row_converse: 0.8,
             row_transverse: 0.25,
-            status_back_gap: 5.,
-            status_icon: 2.,
-            status_top: 2.,
+            status: 5.,
             toolbar_gap: 2.,
         };
     }
@@ -612,14 +610,14 @@ impl Default for SpecTheme {
             ..SpecObbox::default()
         };
         return SpecTheme {
-            background: "#2b2b2b".to_string(),
+            background: "#222222".to_string(),
             cursor: obbox("#ffffff"),
             details_background: "#19191980".to_string(),
             error_mark: SpecMark::default(),
             font_family: "monospace".to_string(),
             font_size: 4.,
             hover: obbox("#888888"),
-            icon_color: "#e0c060".to_string(),
+            icon_color: "#7f9cc6".to_string(),
             line_gap: 0.,
             spacing: SpecSpacing::default(),
             text_color: "#cacaca".to_string(),
@@ -631,7 +629,6 @@ impl Default for SpecTheme {
                     ("ai_heading", "#8fb4ff"),
                     ("ai_link", "#7dd4fb"),
                     ("ai_user", "#e6d3a3"),
-                    ("dialog_title", "#e0c060"),
                 ].map(|(name, color)| (name.to_string(), SpecTextStyle {
                     color: color.to_string(),
                     ..default_invalid_style()

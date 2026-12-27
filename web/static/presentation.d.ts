@@ -36,8 +36,8 @@ declare type Presentation = {
   panelFocusSet: (args: { root: HTMLElement, focused: boolean }) => void;
   /** A panel holding a list of rows, with an optional toolbar, the question the rows answer when the panel is a dialog, and lines of explanation above it. */
   panelList: (args: { toolbar?: HTMLElement, question?: string, details: string[] }) => { root: HTMLElement, rows: HTMLElement };
-  /** A row of a list. A faded row is one that's there but not in effect. */
-  listRow: (args: { icon?: Icon, spans: ListSpan[], text: string, marks: ListMark[], faded: boolean, selected: boolean }) => { root: HTMLElement };
+  /** A row of a list, with the rows nested under it. A faded row is one that's there but not in effect, an error row is drawn in the error style. `line` is the row's own line, without the nested rows. */
+  listRow: (args: { icon?: Icon, spans: ListSpan[], text: string, marks: ListMark[], faded: boolean, error: boolean, selected: boolean, children: HTMLElement[] }) => { root: HTMLElement, line: HTMLElement };
   /** A row of icon buttons, returned in the order given. */
   toolbar: (args: { buttons: ToolbarButton[] }) => { root: HTMLElement, buttons: HTMLElement[] };
   /** A panel asking for a line of text, with suggestions under the input to choose from. The title is the question, styled like a list panel's question. */

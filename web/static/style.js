@@ -88,7 +88,7 @@
     }),
     status: () => {
       const back = titled(
-        e("span", ["merman_status_icon", "merman_status_back"], [icons.arrow_back]),
+        e("span", ["merman_status_icon"], [icons.arrow_back]),
         "Back",
       );
       const ai = e("span", []);
@@ -143,27 +143,31 @@
       };
     },
     listRow: (args) => {
-      const root = e("div", ["merman_row"]);
+      const line = e("div", ["merman_row"]);
       if (args.selected) {
-        root.classList.add("merman_row_select");
+        line.classList.add("merman_row_select");
       }
-      if (args.faded) {
-        root.classList.add("merman_row_faded");
+      if (args.error) {
+        line.classList.add("merman_row_error");
       }
       if (args.icon !== undefined) {
-        root.append(iconEl(args.icon, []));
+        line.append(iconEl(args.icon, []));
       }
       for (const span of args.spans) {
         const out = e("span", ["merman_span"], [span.text]);
         out.style.color = span.color;
         out.style.fontFamily = span.font;
-        root.append(out);
+        line.append(out);
       }
-      root.append(e("span", ["merman_name"], [args.text]));
+      line.append(e("span", ["merman_name"], [args.text]));
       for (const mark of args.marks) {
-        root.append(titled(iconEl(mark.icon, ["merman_mark"]), mark.title));
+        line.append(titled(iconEl(mark.icon, ["merman_mark"]), mark.title));
       }
-      return { root: root };
+      const root = e("div", ["merman_row_item"], [line, e("div", ["merman_row_children"], args.children)]);
+      if (args.faded) {
+        root.classList.add("merman_row_faded");
+      }
+      return { root: root, line: line };
     },
     toolbar: (args) => {
       const buttons = args.buttons.map((button) =>
@@ -195,9 +199,7 @@
       const input = e("div", ["merman_ai_input"]);
       input.contentEditable = "true";
       return {
-        root: e("div", ["merman_panel", "merman_panel_ai"], [
-          e("div", ["merman_ai"], [args.toolbar, log, input]),
-        ]),
+        root: e("div", ["merman_panel", "merman_panel_ai"], [args.toolbar, log, input]),
         log: log,
         older: older,
         messages: messages,

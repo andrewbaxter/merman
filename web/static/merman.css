@@ -17,7 +17,7 @@
 /* An embedded code panel fills the element it's put in, which the page sizes. */
 .merman_embed { position: relative; overflow: hidden; }
 
-.merman_root { display: flex; align-items: stretch; height: 100vh; }
+.merman_root { position: relative; display: flex; align-items: stretch; height: 100vh; }
 .merman_panels { position: relative; overflow: hidden; flex: 1 1 0; min-width: 0; }
 
 /* Each panel shows the selection of the one to its left. The editor places them
@@ -62,14 +62,14 @@
 
 /* A row of icon buttons, used by the AI panel and the details area. What each
    does is in its tooltip. */
-.merman_toolbar { display: flex; gap: var(--merman-spacing-toolbar_gap); }
+.merman_toolbar { flex: none; display: flex; flex-wrap: wrap; gap: var(--merman-spacing-toolbar_gap); }
 .merman_toolbar[hidden] { display: none; }
 .merman_toolbar_button { font-size: 1.4em; cursor: pointer; user-select: none; }
 
 /* Every button, in the status column and in toolbars, fades under the mouse. */
 .merman_status_icon:hover, .merman_toolbar_button:hover { opacity: 0.6; }
 
-.merman_rows { padding: var(--merman-spacing-panel); }
+.merman_rows { display: flex; flex-direction: column; gap: var(--merman-spacing-list); }
 /* A panel never scrolls sideways: a row's text wraps at the panel's edge, breaking
    inside a word if it has to, and its icons stay with the first line. */
 .merman_row {
@@ -85,6 +85,11 @@
 .merman_span, .merman_name { min-width: 0; }
 .merman_row:hover { border-color: var(--merman-hover-color); }
 .merman_row_select { border-color: var(--merman-cursor-color); }
+/* A row's nested rows sit under its line, indented past where its text starts. */
+.merman_row_item, .merman_row_children { display: flex; flex-direction: column; gap: var(--merman-spacing-list); }
+.merman_row_children { padding-left: var(--merman-spacing-list_indent); }
+.merman_row_children:empty { display: none; }
+.merman_row_error { color: var(--merman-invalid-color); }
 
 /* A source file no root of its language server reaches: it's not built. */
 .merman_row_faded { opacity: 0.45; }
@@ -101,12 +106,13 @@
   white-space: pre-wrap;
 }
 
-/* A column of status icons at the left edge, as in merman2. It stays put while the
-   panels beside it come and go. The back button is set apart from the rest. */
-.merman_status { flex: none; padding-top: var(--merman-spacing-status_top); display: flex; flex-direction: column; align-items: center; }
-.merman_status_icon { padding: var(--merman-spacing-status_icon); font-family: "Material Symbols Outlined"; font-size: 1.4em; line-height: 1; color: var(--merman-icon-color); cursor: pointer; user-select: none; }
-.merman_status_back { margin-bottom: var(--merman-spacing-status_back_gap); }
-.merman_status_panel { display: flex; flex-direction: column; align-items: center; }
+/* A column of status icons, as in merman2, at the left edge of the focused panel. The
+   editor leaves room for it there and slides it along with the panels. */
+.merman_status { position: absolute; top: 0; bottom: 0; left: 0; z-index: 1; box-sizing: border-box; padding: var(--merman-spacing-status); display: flex; flex-direction: column; align-items: center; gap: var(--merman-spacing-status); }
+/* The Claude button's holder and the panel's buttons take no room when they hold nothing. */
+.merman_status > :empty { display: none; }
+.merman_status_icon { font-family: "Material Symbols Outlined"; font-size: 1.4em; line-height: 1; color: var(--merman-icon-color); cursor: pointer; user-select: none; }
+.merman_status_panel { display: flex; flex-direction: column; align-items: center; gap: var(--merman-spacing-status); }
 .merman_status_off { opacity: 0.5; }
 .merman_status_off:hover { opacity: 0.3; }
 /* The focused file's language server icons: a turning "compiling" icon while a
@@ -124,8 +130,6 @@
 /* The errors at the cursor's atom, under the details toolbar. */
 .merman_details_errors { white-space: pre-wrap; max-width: 60em; }
 
-.merman_ai { height: 100%; display: flex; flex-direction: column; padding: 0 var(--merman-spacing-panel) var(--merman-spacing-panel); box-sizing: border-box; }
-.merman_ai > .merman_toolbar { flex: none; flex-wrap: wrap; padding: var(--merman-spacing-ai_toolbar) 0; margin-bottom: var(--merman-spacing-ai_toolbar); border-bottom: 1px solid var(--merman-hover-color); }
 .merman_ai_log { flex: 1 1 0; overflow: auto; }
 .merman_ai_older { opacity: 0.6; cursor: pointer; margin-bottom: var(--merman-spacing-ai_message_gap); }
 .merman_ai_older:hover { opacity: 1; }
@@ -144,8 +148,8 @@
 .merman_ai_tool summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .merman_ai_tool summary .merman_ai_text { white-space: nowrap; }
 .merman_ai_system .merman_ai_text { color: var(--merman-style-ai_error-color); }
-.merman_ai_input { flex: none; max-height: 12em; overflow: auto; padding: var(--merman-spacing-ai_input); border: 1px solid var(--merman-hover-color); border-radius: 3px; white-space: pre-wrap; overflow-wrap: anywhere; outline: none; }
-.merman_ai_input:focus { border-color: var(--merman-cursor-color); }
+.merman_ai_input { flex: none; max-height: 12em; overflow: auto; padding: var(--merman-spacing-ai_input); border: 1px solid color-mix(in srgb, var(--merman-icon-color) 40%, transparent); border-radius: 3px; white-space: pre-wrap; overflow-wrap: anywhere; outline: none; }
+.merman_ai_input:focus { border-color: var(--merman-icon-color); }
 
 /* The editor pane: an element the editor builds its own interface in, filling the pane, and a
    line of the pane's own status (loading, errors). */
@@ -155,11 +159,12 @@
 .merman_editor_status { flex: none; padding: var(--merman-spacing-row_transverse) var(--merman-spacing-panel); opacity: 0.6; white-space: pre-wrap; }
 .merman_editor_status:empty { display: none; }
 
-.merman_panel_list > .merman_toolbar { padding: var(--merman-spacing-panel) var(--merman-spacing-panel) 0; }
-.merman_list_detail { padding: var(--merman-spacing-row_transverse) var(--merman-spacing-panel); white-space: pre-wrap; opacity: 0.8; }
-.merman_panel_prompt { padding: var(--merman-spacing-panel); }
+/* Every panel built from parts (toolbar, title, details, rows, log, input) lays them
+   out the same way: set apart by the panel spacing, with that much room around them. */
+.merman_panel_list, .merman_panel_prompt, .merman_panel_ai { display: flex; flex-direction: column; gap: var(--merman-spacing-panel); padding: var(--merman-spacing-panel); }
+.merman_list_detail { white-space: pre-wrap; opacity: 0.8; }
 /* What a dialog asks: a prompt's title, or the question a list panel's rows answer. */
-.merman_dialog_title { color: var(--merman-style-dialog_title-color); font-weight: bold; margin-bottom: var(--merman-spacing-panel); white-space: pre-wrap; }
-.merman_panel_list > .merman_dialog_title { margin: 0; padding: var(--merman-spacing-panel) var(--merman-spacing-panel) var(--merman-spacing-row_transverse); }
-.merman_prompt_input { width: 100%; box-sizing: border-box; font: inherit; color: var(--merman-text-color); background: var(--merman-details-background); border: 1px solid var(--merman-cursor-color); padding: var(--merman-spacing-row_transverse) var(--merman-spacing-row_converse); }
-.merman_prompt_suggestions { margin-top: var(--merman-spacing-panel); }
+.merman_dialog_title { font-weight: 600; white-space: pre-wrap; }
+.merman_prompt_input { width: 100%; box-sizing: border-box; font: inherit; color: var(--merman-text-color); background: var(--merman-details-background); border: 1px solid color-mix(in srgb, var(--merman-icon-color) 40%, transparent); outline: none; padding: var(--merman-spacing-row_transverse) var(--merman-spacing-row_converse); }
+.merman_prompt_input:focus { border-color: var(--merman-icon-color); }
+.merman_prompt_suggestions:empty { display: none; }

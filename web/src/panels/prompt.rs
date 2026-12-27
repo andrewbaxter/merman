@@ -55,7 +55,9 @@ impl PromptPanel {
                 text: suggestion.clone(),
                 marks: vec![],
                 faded: false,
+                error: false,
                 selected: state.1 == Some(i),
+                children: vec![],
             }).root;
         }).collect::<Vec<_>>();
         self.suggestions_el.ref_clear();

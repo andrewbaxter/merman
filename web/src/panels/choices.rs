@@ -37,6 +37,8 @@ impl ChoicesPanel {
     pub fn choices_set(&self, choices: &GapChoices) {
         let mut list = self.0.borrow_mut();
         list.rows = choices.choices.iter().map(|c| ListRow {
+            children: vec![],
+            error: false,
             faded: false,
             marks: vec![],
             icon: None,
@@ -48,11 +50,7 @@ impl ChoicesPanel {
                     font: style.font.family.clone(),
                 };
             }).collect(),
-            text: if c.preview.is_empty() {
-                c.name.clone()
-            } else {
-                format!(" \u{2014} {}", c.name)
-            },
+            text: c.name.clone(),
         }).collect();
         list.selected = (!list.rows.is_empty()).then_some(choices.index);
         list.list_draw();

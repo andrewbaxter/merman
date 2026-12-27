@@ -32,12 +32,16 @@ impl ConflictPanel {
     pub fn conflict_new(keys: Keymap, resolve: Box<dyn Fn(bool)>) -> ConflictPanel {
         return ConflictPanel {
             list: RefCell::new(List::list_new(keys, vec![ListRow {
+                children: vec![],
+                error: false,
                 faded: false,
                 marks: vec![],
                 spans: vec![],
                 icon: Some(Icon::Save),
                 text: "Keep my changes (overwrite the file)".to_string(),
             }, ListRow {
+                children: vec![],
+                error: false,
                 faded: false,
                 marks: vec![],
                 spans: vec![],

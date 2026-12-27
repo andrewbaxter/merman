@@ -237,16 +237,20 @@ fn main() {
         returns: vec![("root", el()), ("rows", el())],
     }, Func {
         name: "listRow",
-        doc: "A row of a list. A faded row is one that's there but not in effect.",
+        doc: "A row of a list, with the rows nested under it. A faded row is one that's there but not in \
+                    effect, an error row is drawn in the error style. `line` is the row's own line, without the \
+                    nested rows.",
         args: vec![
             ("icon", opt(icon())),
             ("spans", vec(Ty::Record("ListSpan"))),
             ("text", string()),
             ("marks", vec(Ty::Record("ListMark"))),
             ("faded", Ty::Bool),
+            ("error", Ty::Bool),
             ("selected", Ty::Bool),
+            ("children", vec(el())),
         ],
-        returns: vec![("root", el())],
+        returns: vec![("root", el()), ("line", el())],
     }, Func {
         name: "toolbar",
         doc: "A row of icon buttons, returned in the order given.",

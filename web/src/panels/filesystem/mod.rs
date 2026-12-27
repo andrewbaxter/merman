@@ -56,6 +56,8 @@ fn filesystem_rows(entries: &[ListEntry], lang: Option<&Lang>) -> Vec<ListRow> {
             faded = !entry.dir && !lang.lang_reachable(&entry.path);
         }
         return ListRow {
+            children: vec![],
+            error: false,
             faded: faded,
             spans: vec![],
             icon: Some(if entry.dir {

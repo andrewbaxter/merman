@@ -12,7 +12,6 @@ use {
                 ListRow,
             },
         },
-        presentation::Icon,
     },
     merman_core::keys::{
         Action,
@@ -60,30 +59,14 @@ fn lang_fill(s: &mut State) {
         s.targets = targets;
         return;
     };
-    if !file.dirty.is_empty() {
-        rows.push(ListRow {
-            faded: false,
-            marks: vec![],
-            icon: Some(Icon::Autorenew),
-            spans: vec![],
-            text: "Compiling".to_string(),
-        });
-        targets.push(Target::None);
-    }
     for ((server, _), compiled) in &file.compiles {
-        rows.push(ListRow {
-            faded: false,
-            marks: vec![],
-            icon: None,
-            spans: vec![],
-            text: server.clone(),
-        });
-        targets.push(Target::None);
         for log in &compiled.logs {
             rows.push(ListRow {
+                children: vec![],
+                error: false,
                 faded: false,
                 marks: vec![],
-                icon: Some(Icon::ListAlt),
+                icon: None,
                 spans: vec![],
                 text: log.message.clone(),
             });
@@ -105,16 +88,12 @@ fn lang_fill(s: &mut State) {
                 }
             }
 
-            rows.push(ListRow {
-                faded: false,
-                marks: vec![],
-                icon: Some(Icon::Error),
-                spans: vec![],
-                text: error.message.clone(),
-            });
             targets.push(lang_target(server, &error.location));
+            let mut children = vec![];
             for related in &error.related {
-                rows.push(ListRow {
+                children.push(ListRow {
+                    children: vec![],
+                    error: false,
                     faded: false,
                     marks: vec![],
                     icon: None,
@@ -123,6 +102,15 @@ fn lang_fill(s: &mut State) {
                 });
                 targets.push(lang_target(server, &related.location));
             }
+            rows.push(ListRow {
+                children: children,
+                error: true,
+                faded: false,
+                marks: vec![],
+                icon: None,
+                spans: vec![],
+                text: error.message.clone(),
+            });
         }
     }
     s.list.rows = rows;

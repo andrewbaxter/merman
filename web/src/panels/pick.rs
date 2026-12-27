@@ -43,6 +43,8 @@ impl PickPanel {
         choose: Box<dyn Fn(usize)>,
     ) -> PickPanel {
         let rows = names.into_iter().map(|name| ListRow {
+            children: vec![],
+            error: false,
             faded: false,
             marks: vec![],
             icon: None,
