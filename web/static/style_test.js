@@ -403,16 +403,17 @@
       }),
     ),
   );
-  add("Editor choice", "editors", "The code panel, an editor for the file, an editor for its output", () =>
+  add("Editor choice", "editors", "The code panel, an editor for the file, an editor for its output, its webpage", () =>
     one(
       width.list,
       true,
       list({
-        details: ["Choose an editor"],
+        details: ["Open as"],
         rows: [
           { text: "Code" },
           { text: "Calligraphy" },
           { text: "Rendered page" },
+          { text: "Webpage" },
         ],
         selected: 1,
       }),
@@ -619,6 +620,19 @@
     return one(width.wide, true, panel.root);
   });
 
+  // Webpage pane //////////////////////////////////////////////////////////////////
+
+  add("Webpage", "webpage-loading", "A webpage export loading", () => {
+    const panel = p.panelWebpage();
+    panel.status.textContent = "Loading";
+    return one(width.wide, true, panel.root);
+  });
+  add("Webpage", "webpage-shown", "A webpage export shown", () => {
+    const panel = p.panelWebpage();
+    /** @type {HTMLIFrameElement} */ (panel.frame).srcdoc = "<h1>Hello</h1><p>A page the module built.</p>";
+    return one(width.wide, true, panel.root);
+  });
+
   // Code pane /////////////////////////////////////////////////////////////////////
 
   /** @type {(toolbar: boolean, errors: string[]) => CaseView} */
@@ -673,7 +687,7 @@
     p.statusButton({ icon: "star", title: "A root", spin: false, off: false }).root,
     p.statusButton({ icon: "autorenew", title: "Compiling", spin: true, off: false }).root,
     p.statusButton({ icon: "list_alt", title: "Compile logs and errors", spin: false, off: false, badge: "12" }).root,
-    p.statusButton({ icon: "extension", title: "Choose the file's editor", spin: false, off: false }).root,
+    p.statusButton({ icon: "extension", title: "Open the file as", spin: false, off: false }).root,
   ];
   add("Page", "status-all", "Every status button, Claude thinking", () =>
     app({ ai: "thinking", buttons: statusAll(), panels: [] }),

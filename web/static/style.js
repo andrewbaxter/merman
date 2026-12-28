@@ -248,6 +248,17 @@
         status: status,
       };
     },
+    panelWebpage: () => {
+      const frame = e("iframe", ["merman_webpage_frame"]);
+      const status = e("div", ["merman_editor_status"]);
+      return {
+        root: e("div", ["merman_panel", "merman_panel_editor"], [
+          e("div", ["merman_editor"], [frame, status]),
+        ]),
+        frame: frame,
+        status: status,
+      };
+    },
     codeDetails: (args) => {
       const children = [];
       if (args.toolbar !== undefined) {

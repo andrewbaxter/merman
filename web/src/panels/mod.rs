@@ -10,6 +10,7 @@ pub mod menu;
 pub mod pick;
 pub mod prompt;
 pub mod toolbar;
+pub mod webpage;
 
 use {
     crate::presentation::{

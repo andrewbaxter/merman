@@ -56,6 +56,8 @@ declare type Presentation = {
   aiTool: (args: { time: string, name: string, gist: string, body: string, open: boolean }) => { root: HTMLElement };
   /** A panel for an editor plugin: `host` is where the editor builds its interface, `status` is a line of the panel's own status the caller sets the text of. */
   panelEditor: () => { root: HTMLElement, host: HTMLElement, status: HTMLElement };
+  /** A panel showing a web page an export builds: `frame` is an `<iframe>` the caller points at the page, `status` is a line of the panel's own status the caller sets the text of. */
+  panelWebpage: () => { root: HTMLElement, frame: HTMLElement, status: HTMLElement };
   /** The details area under the cursor's line in a code panel: a toolbar and the errors at the cursor. */
   codeDetails: (args: { toolbar?: HTMLElement, errors: string[] }) => { root: HTMLElement };
 };

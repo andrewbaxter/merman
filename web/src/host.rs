@@ -36,6 +36,7 @@ use {
                 MenuSpec,
             },
             prompt::PromptPanel,
+            webpage::WebpagePanel,
         },
         presentation::{
             Icon,
@@ -177,6 +178,7 @@ pub struct Host {
     status_panel: El,
     status_to: Cell<f64>,
     pub theme: Rc<SpecTheme>,
+    webpage_panels: RefCell<Vec<(String, Rc<WebpagePanel>)>>,
     workspace: RefCell<Option<Rc<HostWorkspace>>>,
 }
 
@@ -299,6 +301,12 @@ fn host_editors_open(host: &Rc<Host>, index: usize) {
                 target: None,
                 text: editor.meta.name.clone(),
             },
+            EditorChoice::Output(LangEditorOutput::Webpage) => MenuRow {
+                faded: false,
+                icon: None,
+                target: None,
+                text: "Webpage".to_string(),
+            },
         });
     }
     let menu: Rc<dyn Panel> = MenuPanel::menu_new(host.keys.clone(), MenuSpec {
@@ -404,21 +412,54 @@ fn host_editors_open(host: &Rc<Host>, index: usize) {
                             false,
                         );
                     },
-                    EditorChoice::Output(editor) => {
-                        let (program, target) = match editor {
-                            LangEditorOutput::Unique => (EditorProgram::Module(path.clone()), EditorTarget::Module),
-                            LangEditorOutput::Shared(editor) => (
-                                EditorProgram::Plugin(editor.id.clone()),
-                                EditorTarget::Export,
-                            ),
-                        };
-                        host_editor_show(&host, index, path.clone(), program, target, true);
+                    EditorChoice::Output(LangEditorOutput::Unique) => {
+                        host_editor_show(
+                            &host,
+                            index,
+                            path.clone(),
+                            EditorProgram::Module(path.clone()),
+                            EditorTarget::Module,
+                            true,
+                        );
+                    },
+                    EditorChoice::Output(LangEditorOutput::Shared(editor)) => {
+                        host_editor_show(
+                            &host,
+                            index,
+                            path.clone(),
+                            EditorProgram::Plugin(editor.id.clone()),
+                            EditorTarget::Export,
+                            true,
+                        );
+                    },
+                    EditorChoice::Output(LangEditorOutput::Webpage) => {
+                        host
+                            .webpage_panels
+                            .borrow_mut()
+                            .retain(|(_, panel)| host_index(&host, &(panel.clone() as Rc<dyn Panel>)).is_some());
+                        let existing =
+                            host
+                                .webpage_panels
+                                .borrow()
+                                .iter()
+                                .find(|(p, _)| *p == path)
+                                .and_then(|(_, panel)| host_index(&host, &(panel.clone() as Rc<dyn Panel>)));
+                        if let Some(existing) = existing {
+                            host_focus(&host, existing);
+                            return PanelResult::Used;
+                        }
+                        let webpage =
+                            Rc::new(
+                                WebpagePanel::webpage_new(host.keys.clone(), workspace.lang.clone(), path.clone()),
+                            );
+                        host.webpage_panels.borrow_mut().push((path.clone(), webpage.clone()));
+                        host_open_child(&host, index, webpage);
                     },
                 }
                 return PanelResult::Used;
             }
         }),
-        detail: vec!["Choose an editor".to_string()],
+        detail: vec!["Open as".to_string()],
         path: path.clone(),
         question: None,
         rows: rows,
@@ -820,6 +861,7 @@ pub fn host_new(keys: Keymap, theme: SpecTheme, open: HostOpen, reference: HostR
         status_panel: status.panel,
         status_to: Cell::new(0.),
         theme: Rc::new(theme),
+        webpage_panels: RefCell::new(vec![]),
         workspace: RefCell::new(None),
     });
     host
@@ -1787,7 +1829,7 @@ fn host_status_refresh(host: &Rc<Host>) {
     });
     host.status_panel.ref_push(logs);
     if !host_editor_choices(&workspace.lang, &path).is_empty() {
-        let button = host_status_button(Icon::Extension, "Choose the file's editor");
+        let button = host_status_button(Icon::Extension, "Open the file as");
         button.ref_on("click", {
             let host: Weak<Host> = Rc::downgrade(host);
             move |_| {

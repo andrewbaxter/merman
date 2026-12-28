@@ -31,6 +31,8 @@ use {
     },
 };
 
+pub const EXPORTER_DIR_HTML: &str = "dir_html";
+
 pub struct Lang {
     pub changed: RefCell<Option<Rc<dyn Fn(&str)>>>,
     pub client: Client,
@@ -126,11 +128,14 @@ impl Lang {
     }
 
     pub fn lang_editors_output(&self, export: &LangExport) -> Vec<LangEditorOutput> {
+        let mut out = vec![];
+        if export.exporter == EXPORTER_DIR_HTML {
+            out.push(LangEditorOutput::Webpage);
+        }
         let Some(type_name) = &export.type_name else {
-            return vec![];
+            return out;
         };
         let type_source = export.type_source.as_ref().map(|s| lang_source_key(s).to_string());
-        let mut out = vec![];
         if type_name == "editor" {
             out.push(LangEditorOutput::Unique);
         }
@@ -145,7 +150,7 @@ impl Lang {
         if let Some(default) = self.defaults.output.get(type_name) {
             if let Some(index) = out.iter().position(|e| match e {
                 LangEditorOutput::Shared(editor) => editor.id == *default,
-                LangEditorOutput::Unique => false,
+                LangEditorOutput::Unique | LangEditorOutput::Webpage => false,
             }) {
                 out[..index + 1].rotate_right(1);
             }
@@ -177,6 +182,7 @@ impl Lang {
             return Some(LangExport {
                 ended_ms: compiled.ended_ms,
                 import_state: *import_state,
+                exporter: export.exporter.clone(),
                 server: server.clone(),
                 source: compiled.source.clone(),
                 type_name: export.type_name.clone(),
@@ -382,11 +388,13 @@ pub struct LangEditor {
 pub enum LangEditorOutput {
     Shared(LangEditor),
     Unique,
+    Webpage,
 }
 
 #[derive(Clone)]
 pub struct LangExport {
     pub ended_ms: i64,
+    pub exporter: String,
     pub import_state: i64,
     pub server: String,
     pub source: Source,

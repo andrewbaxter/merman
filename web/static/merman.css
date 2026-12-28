@@ -159,6 +159,7 @@
 .merman_panel_editor { overflow: hidden; }
 .merman_editor { display: flex; flex-direction: column; height: 100%; }
 .merman_editor_root { flex: 1 1 0; min-height: 0; position: relative; display: flex; overflow: hidden; }
+.merman_webpage_frame { flex: 1 1 0; min-height: 0; border: none; background: white; }
 .merman_editor_status { flex: none; padding: var(--merman-spacing-row_transverse) var(--merman-spacing-panel); opacity: 0.6; white-space: pre-wrap; }
 .merman_editor_status:empty { display: none; }
 

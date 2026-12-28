@@ -312,6 +312,12 @@ fn main() {
         args: vec![],
         returns: vec![("root", el()), ("host", el()), ("status", el())],
     }, Func {
+        name: "panelWebpage",
+        doc: "A panel showing a web page an export builds: `frame` is an `<iframe>` the caller points at the \
+                    page, `status` is a line of the panel's own status the caller sets the text of.",
+        args: vec![],
+        returns: vec![("root", el()), ("frame", el()), ("status", el())],
+    }, Func {
         name: "codeDetails",
         doc: "The details area under the cursor's line in a code panel: a toolbar and the errors at the \
                     cursor.",

@@ -700,7 +700,8 @@ impl Panel for EditorPanel {
         let redo = match action {
             Action::Undo => false,
             Action::Redo => true,
-            action => return PanelResult::Unused(action),
+            Action::PanelExit => return PanelResult::Unused(Action::PanelExit),
+            _ => return PanelResult::Ignored,
         };
         let Some(request) = state.doc.borrow().as_ref().map(|doc| ReqDocStep {
             client: state.lang.client.id.to_string(),
@@ -709,7 +710,7 @@ impl Panel for EditorPanel {
             redo: redo,
             revision: doc.revision,
         }) else {
-            return PanelResult::Unused(action);
+            return PanelResult::Ignored;
         };
         wasm_bindgen_futures::spawn_local({
             let client = state.lang.client.clone();
