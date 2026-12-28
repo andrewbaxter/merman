@@ -5,9 +5,9 @@ use {
         alligatorus_types,
         load,
         pattern::{
+            PatternKeys,
             pattern_match,
             pattern_validate,
-            strip_ids,
             template_fill,
             template_validate,
         },
@@ -16,6 +16,7 @@ use {
         reference_path,
         root_serialize,
         unmatched_lines,
+        value_at,
         value_walk,
     },
     loga::ea,
@@ -35,30 +36,44 @@ use {
     },
 };
 
+pub struct Match {
+    pub bindings: HashMap<String, Value>,
+    pub path: Vec<Segment>,
+    pub through: bool,
+}
+
 pub fn matches_collect(
-    id_key: Option<&str>,
+    keys: &PatternKeys,
     pattern: &Value,
     value: &Value,
     path: &mut Vec<Segment>,
-    out: &mut Vec<(Vec<Segment>, HashMap<String, Value>)>,
+    out: &mut Vec<Match>,
 ) {
+    if keys.opaque.contains(&(value as *const Value as usize)) {
+        return;
+    }
     let mut bindings = HashMap::new();
-    if pattern_match(id_key, pattern, value, false, &mut bindings) {
-        out.push((path.clone(), bindings));
+    let mut through = false;
+    if pattern_match(keys, pattern, value, false, &mut bindings, &mut through) {
+        out.push(Match {
+            bindings: bindings,
+            path: path.clone(),
+            through: through,
+        });
         return;
     }
     match value {
         Value::Object(o) => {
             for (k, v) in o {
                 path.push(Segment::Key(k.clone()));
-                matches_collect(id_key, pattern, v, path, out);
+                matches_collect(keys, pattern, v, path, out);
                 path.pop();
             }
         },
         Value::Array(a) => {
             for (i, v) in a.iter().enumerate() {
                 path.push(Segment::Index(i));
-                matches_collect(id_key, pattern, v, path, out);
+                matches_collect(keys, pattern, v, path, out);
                 path.pop();
             }
         },
@@ -92,27 +107,24 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
         pattern: &Value,
         within: &Option<String>,
         all: bool,
-    ) -> Result<Vec<(Vec<Segment>, HashMap<String, Value>)>, loga::Error> {
+    ) -> Result<Vec<Match>, loga::Error> {
         pattern_validate(pattern, false)?;
         let mut path = match within {
             Some(w) => reference_path(loaded, &reference_parse(w)?)?.0,
             None => vec![],
         };
-        let mut at = root;
-        for segment in &path {
-            at = match segment {
-                Segment::Key(k) => &at[k.as_str()],
-                Segment::Index(i) => &at[*i],
-            };
-        }
+        let at = value_at(root, &path);
         let mut out = vec![];
-        matches_collect(loaded.id_key.as_deref(), pattern, at, &mut path, &mut out);
+        matches_collect(&PatternKeys {
+            keys: &loaded.keys,
+            opaque: &loaded.keys.element_keys_opaque(root),
+        }, pattern, at, &mut path, &mut out);
         if out.is_empty() {
             return Err(loga::err_with("The pattern matches nothing", ea!(pattern = pattern)));
         }
         if out.len() > 1 && !all {
             let references =
-                out.iter().map(|(p, _)| reference_at(loaded, p, None).0).collect::<Vec<_>>().join(", ");
+                out.iter().map(|m| reference_at(loaded, &m.path, None).0).collect::<Vec<_>>().join(", ");
             return Err(
                 loga::err_with(
                     "The pattern matches more than once; pass `all` to edit every match",
@@ -136,14 +148,7 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
         }
         match place {
             Place::Into => {
-                let mut at = root;
-                for segment in &path {
-                    at = match segment {
-                        Segment::Key(k) => &at[k.as_str()],
-                        Segment::Index(i) => &at[*i],
-                    };
-                }
-                let Value::Array(elements) = at else {
+                let Value::Array(elements) = value_at(root, &path) else {
                     return Err(
                         loga::err_with(
                             "`into` needs a reference to an array (e.g. `#12.variant.seq`)",
@@ -274,10 +279,18 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
         Op::Replace(replace) => {
             template_validate(&replace.template)?;
             let found = matches_find(loaded, &root, &replace.pattern, &replace.within, replace.all)?;
-            for (path, bindings) in found {
-                *value_walk(&mut root, &path) = template_fill(&replace.template, &bindings)?;
+            if let Some(m) = found.iter().find(|m| m.through) {
+                return Err(
+                    loga::err_with(
+                        "The pattern matches through annotations the replacement would drop; match the annotated element itself",
+                        ea!(reference = reference_at(loaded, &m.path, None).0),
+                    ),
+                );
+            }
+            for m in found {
+                *value_walk(&mut root, &m.path) = template_fill(&replace.template, &m.bindings)?;
                 regions.push(Region {
-                    path: path,
+                    path: m.path,
                     slice: None,
                     fresh: false,
                 });
@@ -286,17 +299,29 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
         Op::DeleteMatching(delete) => {
             let found = matches_find(loaded, &root, &delete.pattern, &delete.within, delete.all)?;
             let mut deleted = vec![];
-            for (path, _) in found.iter().rev() {
+            for m in found.iter().rev() {
+                let mut path = m.path.clone();
+                let mut depth = path.len();
+                while depth > 0 {
+                    depth -= 1;
+                    let holder = value_at(&root, &path[..depth]);
+                    if loaded
+                        .keys
+                        .element_keys_child(holder)
+                        .is_some_and(|child| std::ptr::eq(child, value_at(&root, &path))) {
+                        path.truncate(depth);
+                    }
+                }
                 let mut parent = path.clone();
                 let Some(Segment::Index(i)) = parent.pop() else {
                     return Err(
                         loga::err_with(
                             "A match isn't an array element, so it can't be deleted",
-                            ea!(reference = reference_at(loaded, path, None).0),
+                            ea!(reference = reference_at(loaded, &path, None).0),
                         ),
                     );
                 };
-                deleted.push(Value::String(reference_at(loaded, path, None).0));
+                deleted.push(Value::String(reference_at(loaded, &path, None).0));
                 array_at(&mut root, &parent).remove(i);
             }
             deleted.reverse();
@@ -362,7 +387,7 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
         },
         Op::Extract(extract) => {
             alligatorus_types(loaded, "extract", ["bind_literal", "scope_use_literal", "literal_str", "seq"])?;
-            let Some(id_key) = loaded.id_key.clone() else {
+            let Some(id_key) = loaded.keys.id.clone() else {
                 return Err(
                     loga::err_with(
                         "`extract` is an alligatorus-only command, and this file's syntax has no ids",
@@ -415,8 +440,17 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
             let Segment::Index(position) = path[statement] else {
                 unreachable!();
             };
-            let expression = value_walk(&mut root.clone(), &path).take();
-            let shape = strip_ids(Some(&id_key), &expression);
+            let opaque = loaded.keys.element_keys_opaque(&root);
+            if opaque.contains(&(value_at(&root, &path) as *const Value as usize)) {
+                return Err(
+                    loga::err_with(
+                        "`extract` takes an expression, and this is inside an annotation",
+                        ea!(reference = extract.reference),
+                    ),
+                );
+            }
+            let expression = value_at(&root, &path).clone();
+            let shape = loaded.keys.element_keys_shape(&expression);
             let literal = |name: &str| element(serde_json::json!({
                 "literal": {
                     "str": name
@@ -427,13 +461,19 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
             }));
             let mut replaced = vec![path.clone()];
             if extract.all {
-                let elements = array_at(&mut root, &list).clone();
+                let Value::Array(elements) = value_at(&root, &list) else {
+                    unreachable!();
+                };
                 for (offset, element) in elements.iter().enumerate().skip(position) {
                     let mut element_path = list.clone();
                     element_path.push(Segment::Index(offset));
                     let mut stack = vec![(element_path, element)];
                     while let Some((at, value)) = stack.pop() {
-                        if at != path && strip_ids(Some(&id_key), value) == shape {
+                        if at == path || opaque.contains(&(value as *const Value as usize)) {
+                            continue;
+                        }
+                        if loaded.keys.element_keys_child(value).is_none() &&
+                            loaded.keys.element_keys_shape(value) == shape {
                             replaced.push(at);
                             continue;
                         }

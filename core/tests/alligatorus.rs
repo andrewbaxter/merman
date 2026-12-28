@@ -138,7 +138,9 @@ fn annotations_and_comments_match_their_types() {
             "   ```",
             "   [elsewhere](@lib/other.atz#5)[here](@#3)",
             "{kind: \"lint\", allow: [\"unused\"], weight: 1.5, on: true, none: null}",
-            "1; // Note; {todo: \"later\"}; ",
+            "1; // Note",
+            "; {todo: \"later\"}",
+            "; ",
         ]
     );
     let rows = display.display_test_rows();
@@ -153,6 +155,18 @@ fn annotations_and_comments_match_their_types() {
     assert_ne!(plain.color, "#7dd4fb");
     assert!(brick("Heading").font.bold);
     assert!(brick("Heading").font.size > plain.font.size);
+}
+
+#[test]
+fn annotations_standalone_end_their_line() {
+    let syntax = load_syntax(include_str!("../../syntaxes/alligatorus.json"));
+    let note = expr(2, "annotation_standalone", r#"{"comment":[{"paragraph":[{"text":"Note"}]}]}"#);
+    let source = format!(r#"{{"v1":[{},{},{}]}}"#, number(1, 1.), note, number(3, 2.));
+    let document = load_document(&syntax, &source);
+    let unit = syntax.syntax_style(0).font.size * 0.6;
+    let (mut ctx, display, _environment) = build(syntax, document, 2000., 800.);
+    settle(&mut ctx);
+    assert_eq!(render_text(&display, unit), vec!["1; // Note", "; 2; "]);
 }
 
 fn bind(id: u64, name: &str, value: &str) -> String {

@@ -6559,6 +6559,14 @@
           "atom": {
             "field": "annotation"
           }
+        },
+        {
+          "symbol": {
+            "space": {
+              "split": "always",
+              "split_alignment": "indent"
+            }
+          }
         }
       ]
     },

@@ -9,8 +9,12 @@
 //! operator.
 use {
     loga::ea,
+    merman_core::elements::ElementKeys,
     serde_json::Value,
-    std::collections::HashMap,
+    std::collections::{
+        HashMap,
+        HashSet,
+    },
 };
 
 pub enum Node<'a> {
@@ -56,30 +60,71 @@ pub fn node<'a>(value: &'a Value, what: &str) -> Result<Node<'a>, loga::Error> {
 }
 
 pub fn pattern_match(
-    id_key: Option<&str>,
+    keys: &PatternKeys,
     pattern: &Value,
     value: &Value,
     regex: bool,
     bindings: &mut HashMap<String, Value>,
+    through: &mut bool,
 ) -> bool {
+    fn nested(
+        keys: &PatternKeys,
+        pattern: &Value,
+        value: &Value,
+        regex: bool,
+        bindings: &mut HashMap<String, Value>,
+        through: &mut bool,
+    ) -> bool {
+        let saved = (bindings.clone(), *through);
+        if pattern_match(keys, pattern, value, regex, bindings, through) {
+            return true;
+        }
+        let Some(child) = keys.keys.element_keys_child(value) else {
+            return false;
+        };
+        (*bindings, *through) = saved;
+        if nested(keys, pattern, child, regex, bindings, through) {
+            *through = true;
+            return true;
+        }
+        return false;
+    }
+
+    let opaque = keys.opaque.contains(&(value as *const Value as usize));
     match node(pattern, "pattern").unwrap() {
         Node::Hole(name) => match bindings.get(name) {
-            Some(bound) => return strip_ids(id_key, bound) == strip_ids(id_key, value),
+            Some(bound) if opaque => return bound == value,
+            Some(bound) => return keys.keys.element_keys_shape(bound) == keys.keys.element_keys_shape(value),
             None => {
                 bindings.insert(name.to_string(), value.clone());
                 return true;
             },
         },
         Node::Literal(literal) => return literal == value,
+        Node::Plain(pattern) if opaque => return pattern == value,
         Node::Plain(pattern) => match (pattern, value) {
             (Value::Object(p), Value::Object(v)) => {
                 return p
                     .iter()
-                    .all(|(k, pv)| v.get(k).is_some_and(|vv| pattern_match(id_key, pv, vv, regex, bindings)));
+                    .all(|(k, pv)| v.get(k).is_some_and(|vv| nested(keys, pv, vv, regex, bindings, through)));
             },
             (Value::Array(p), Value::Array(v)) => {
-                return p.len() == v.len() &&
-                    p.iter().zip(v).all(|(pv, vv)| pattern_match(id_key, pv, vv, regex, bindings));
+                let saved = (bindings.clone(), *through);
+                if p.len() == v.len() &&
+                    p.iter().zip(v).all(|(pv, vv)| nested(keys, pv, vv, regex, bindings, through)) {
+                    return true;
+                }
+                let code = v.iter().filter(|vv| !keys.keys.element_keys_standalone(vv)).collect::<Vec<_>>();
+                if code.len() == v.len() {
+                    return false;
+                }
+                (*bindings, *through) = saved;
+                if p.len() == code.len() &&
+                    p.iter().zip(code).all(|(pv, vv)| nested(keys, pv, vv, regex, bindings, through)) {
+                    *through = true;
+                    return true;
+                }
+                return false;
             },
             (Value::String(p), Value::String(v)) if regex => return regex::Regex::new(p).unwrap().is_match(v),
             _ => return pattern == value,
@@ -112,18 +157,9 @@ pub fn pattern_validate(pattern: &Value, regex: bool) -> Result<(), loga::Error>
     return Ok(());
 }
 
-pub fn strip_ids(id_key: Option<&str>, value: &Value) -> Value {
-    match value {
-        Value::Object(o) => return Value::Object(
-            o
-                .iter()
-                .filter(|(k, _)| id_key != Some(k.as_str()))
-                .map(|(k, v)| (k.clone(), strip_ids(id_key, v)))
-                .collect(),
-        ),
-        Value::Array(a) => return Value::Array(a.iter().map(|v| strip_ids(id_key, v)).collect()),
-        other => return other.clone(),
-    }
+pub struct PatternKeys<'a> {
+    pub keys: &'a ElementKeys,
+    pub opaque: &'a HashSet<usize>,
 }
 
 pub fn template_fill(template: &Value, bindings: &HashMap<String, Value>) -> Result<Value, loga::Error> {

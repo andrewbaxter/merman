@@ -7,7 +7,10 @@ use {
     merman_core::reference::Segment,
     serde_json::Value,
     std::{
-        collections::HashMap,
+        collections::{
+            HashMap,
+            HashSet,
+        },
         hash::{
             BuildHasher,
             Hash,
@@ -21,13 +24,17 @@ pub fn diff_documents<'v>(la: &Loaded, a: &'v Value, lb: &Loaded, b: &'v Value) 
         hasher: std::hash::RandomState,
         hashes: HashMap<usize, u64>,
         id_key: Option<&'k str>,
+        opaque: HashSet<usize>,
     }
 
-    fn is_id(shapes: &Shapes, key: &str) -> bool {
-        return shapes.id_key == Some(key);
+    fn is_id(shapes: &Shapes, holder: &Value, key: &str) -> bool {
+        return shapes.id_key == Some(key) && !shapes.opaque.contains(&(holder as *const Value as usize));
     }
 
     fn node_id(shapes: &Shapes, value: &Value) -> Option<i64> {
+        if shapes.opaque.contains(&(value as *const Value as usize)) {
+            return None;
+        }
         return value.as_object()?.get(shapes.id_key?)?.as_i64();
     }
 
@@ -37,7 +44,7 @@ pub fn diff_documents<'v>(la: &Loaded, a: &'v Value, lb: &Loaded, b: &'v Value) 
             Value::Object(o) => {
                 0u8.hash(&mut hasher);
                 for (k, v) in o {
-                    if is_id(shapes, k) {
+                    if is_id(shapes, value, k) {
                         continue;
                     }
                     k.hash(&mut hasher);
@@ -106,7 +113,7 @@ pub fn diff_documents<'v>(la: &Loaded, a: &'v Value, lb: &Loaded, b: &'v Value) 
         nested: Vec<usize>,
     }
 
-    if la.id_key != lb.id_key {
+    if la.keys.id != lb.keys.id {
         return Err(
             loga::err_with(
                 "The files' syntaxes keep ids under different keys, so their elements can't be compared",
@@ -117,7 +124,8 @@ pub fn diff_documents<'v>(la: &Loaded, a: &'v Value, lb: &Loaded, b: &'v Value) 
     let mut shapes = Shapes {
         hasher: std::hash::RandomState::new(),
         hashes: HashMap::new(),
-        id_key: la.id_key.as_deref(),
+        id_key: la.keys.id.as_deref(),
+        opaque: la.keys.element_keys_opaque(a).into_iter().chain(lb.keys.element_keys_opaque(b)).collect(),
     };
     shape_hash(&mut shapes, a);
     shape_hash(&mut shapes, b);
@@ -139,13 +147,13 @@ pub fn diff_documents<'v>(la: &Loaded, a: &'v Value, lb: &Loaded, b: &'v Value) 
             }
             match (a, b) {
                 (Value::Object(oa), Value::Object(ob)) if {
-                    let keys = |o: &serde_json::Map<String, Value>| {
-                        return o.keys().filter(|k| !is_id(shapes, k)).cloned().collect::<Vec<_>>();
+                    let keys = |holder: &Value, o: &serde_json::Map<String, Value>| {
+                        return o.keys().filter(|k| !is_id(shapes, holder, k)).cloned().collect::<Vec<_>>();
                     };
-                    keys(oa) == keys(ob)
+                    keys(a, oa) == keys(b, ob)
                 } => {
                     for (k, va) in oa {
-                        if is_id(shapes, k) {
+                        if is_id(shapes, a, k) {
                             continue;
                         }
                         pa.push(Segment::Key(k.clone()));
@@ -235,7 +243,7 @@ pub fn diff_documents<'v>(la: &Loaded, a: &'v Value, lb: &Loaded, b: &'v Value) 
                                     Value::Object(o) => {
                                         0u8.hash(&mut hasher);
                                         for (k, v) in o {
-                                            if is_id(shapes, k) {
+                                            if is_id(shapes, value, k) {
                                                 continue;
                                             }
                                             k.hash(&mut hasher);
