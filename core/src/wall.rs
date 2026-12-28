@@ -23,7 +23,10 @@ use {
             TaskKindWallExpand,
         },
         spec::SpecSplit,
-        syntax::StyleId,
+        syntax::{
+            StyleId,
+            TextOverlayId,
+        },
         visual::VisualKind,
     },
     std::collections::HashSet,
@@ -98,7 +101,7 @@ impl BrickKind {
         }
     }
 
-    fn brick_kind_text_mut(&mut self) -> Option<&mut BrickText> {
+    pub(crate) fn brick_kind_text_mut(&mut self) -> Option<&mut BrickText> {
         match self {
             BrickKind::Text(t) => return Some(t),
             BrickKind::Line(line) => return Some(&mut line.text),
@@ -113,6 +116,7 @@ pub struct BrickKindLine {
 }
 
 pub struct BrickText {
+    pub overlays: Vec<TextOverlayId>,
     pub style: StyleId,
     pub text: String,
 }
@@ -374,7 +378,7 @@ impl Context {
         return Some(self.courses[c].children[index - 1]);
     }
 
-    fn brick_recalculate_size(&mut self, b: BrickId) {
+    pub(crate) fn brick_recalculate_size(&mut self, b: BrickId) {
         let unprintable = self.syntax.spec_root.unprintable.clone();
         let node = self.bricks[b].node;
         let style_id = match self.bricks[b].kind.brick_kind_text_mut() {
@@ -388,14 +392,14 @@ impl Context {
                     }
                 }
                 t.text = shown;
-                Some(t.style)
+                Some((t.style, t.overlays.clone()))
             },
             None => None,
         };
         match style_id {
-            Some(style_id) => {
+            Some((style_id, overlays)) => {
                 let stylist = self.stylist.clone();
-                let style = stylist.style_text(style_id);
+                let style = stylist.style_text(style_id, &overlays);
                 let text = self.brick_text(b).to_string();
                 let font = self.display.display_font_metrics(&style.font);
                 let width = self.display.display_font_width(&style.font, &text);
@@ -451,21 +455,23 @@ impl Context {
     }
 
     pub fn brick_text_get_converse_offset(&mut self, b: BrickId, index: usize) -> f64 {
-        let (text, style, pad) = match self.bricks[b].kind.brick_kind_text() {
-            Some(t) => (t.text.clone(), t.style, self.bricks[b].pad_before),
+        let (text, font, pad) = match self.bricks[b].kind.brick_kind_text() {
+            Some(t) => (
+                t.text.clone(),
+                self.syntax.syntax_style_overlaid(t.style, &t.overlays).font,
+                self.bricks[b].pad_before,
+            ),
             None => return 0.,
         };
-        let font = self.syntax.syntax_style(style).font.clone();
         let index = index.min(text.len());
         return pad + self.display.display_font_width(&font, &text[..index]);
     }
 
     pub fn brick_text_get_under(&mut self, b: BrickId, point: Vector) -> usize {
-        let (text, style) = match self.bricks[b].kind.brick_kind_text() {
-            Some(t) => (t.text.clone(), t.style),
+        let (text, font) = match self.bricks[b].kind.brick_kind_text() {
+            Some(t) => (t.text.clone(), self.syntax.syntax_style_overlaid(t.style, &t.overlays).font),
             None => return 0,
         };
-        let font = self.syntax.syntax_style(style).font.clone();
         let converse = point.converse - self.bricks[b].converse - self.bricks[b].pad_before;
         return self.display.display_index_at_converse(&font, &text, converse);
     }

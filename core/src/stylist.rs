@@ -8,6 +8,7 @@ use {
             Style,
             StyleId,
             Syntax,
+            TextOverlayId,
         },
     },
     std::rc::Rc,
@@ -17,7 +18,7 @@ pub trait Stylist {
     fn style_empty(&self, style: StyleId) -> Style;
     fn style_mark(&self) -> SpecMark;
     fn style_obbox(&self, type_: ObboxType) -> SpecObbox;
-    fn style_text(&self, style: StyleId) -> Style;
+    fn style_text(&self, style: StyleId, overlays: &[TextOverlayId]) -> Style;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -46,7 +47,7 @@ impl Stylist for StylistDirect {
         }
     }
 
-    fn style_text(&self, style: StyleId) -> Style {
-        return self.syntax.syntax_style(style).clone();
+    fn style_text(&self, style: StyleId, overlays: &[TextOverlayId]) -> Style {
+        return self.syntax.syntax_style_overlaid(style, overlays);
     }
 }

@@ -28,6 +28,7 @@ use {
             Symbol,
             SymbolKind,
             Syntax,
+            TextOverlayId,
             TypeId,
         },
         wall::{
@@ -211,6 +212,7 @@ impl Context {
         let split_align = self.leaf_find_alignment(v, &empty.split_alignment);
         let kind = match &empty.kind {
             SymbolKind::Text(text) => BrickKind::Text(BrickText {
+                overlays: self.visual_text_overlays(v),
                 text: text.text.clone(),
                 style: text.style,
             }),
@@ -389,6 +391,7 @@ impl Context {
         let split_align = self.leaf_find_alignment(v, &spec.split_alignment);
         let kind = match &spec.kind {
             SymbolKind::Text(text) => BrickKind::Text(BrickText {
+                overlays: self.visual_text_overlays(v),
                 text: text.text.clone(),
                 style: text.style,
             }),
@@ -480,6 +483,7 @@ impl Context {
         let line_count = p.lines.len();
         let brick = self.brick_new(BrickKind::Line(BrickKindLine {
             text: BrickText {
+                overlays: self.visual_text_overlays(v),
                 text: text,
                 style: style,
             },
@@ -834,7 +838,7 @@ impl Context {
                     let Front::Primitive(spec) = &syntax.syntax_type(type_).front[front] else {
                         unreachable!();
                     };
-                    let font = syntax.syntax_style(spec.style).font.clone();
+                    let font = syntax.syntax_style_overlaid(spec.style, &self.visual_text_overlays(v)).font;
                     let modified_offset_start = self.visual_primitive(v).lines[i].offset;
                     let mut offset = modified_offset_start;
                     let mut text = String::new();
@@ -1107,6 +1111,7 @@ impl Context {
         let split_align = self.leaf_find_alignment(v, &spec.split_alignment);
         let kind = match &spec.kind {
             SymbolKind::Text(text) => BrickKind::Text(BrickText {
+                overlays: self.visual_text_overlays(v),
                 text: text.text.clone(),
                 style: text.style,
             }),
@@ -1733,6 +1738,19 @@ impl Context {
         return p;
     }
 
+    fn visual_restyle_brick(&mut self, v: VisualId, b: BrickId) {
+        let overlays = self.visual_text_overlays(v);
+        let Some(t) = self.bricks[b].kind.brick_kind_text_mut() else {
+            return;
+        };
+        if t.overlays == overlays {
+            return;
+        }
+        t.overlays = overlays;
+        self.brick_recalculate_size(b);
+        self.brick_layout_properties_changed(b);
+    }
+
     pub fn visual_root(&mut self, v: VisualId, parent: Option<VisualParent>, depth: usize, depth_score: i64) {
         self.visuals[v].parent = parent;
         self.visuals[v].depth = depth;
@@ -1753,6 +1771,9 @@ impl Context {
                 }
             },
             VisualKind::Group(_) | VisualKind::FieldArray(_) => {
+                if let VisualKind::FieldArray(VisualFieldArray { empty: Some(b), .. }) = self.visuals[v].kind {
+                    self.visual_restyle_brick(v, b);
+                }
                 for child in self.visual_children(v) {
                     let child_parent = self.visuals[child].parent;
                     self.visual_root(child, child_parent, depth + 1, depth_score);
@@ -1761,6 +1782,9 @@ impl Context {
             VisualKind::FieldAtom(fa) => {
                 let (body, ellipsis) = (fa.body, fa.ellipsis);
                 if self.visual_field_atom_ellipsize(v) {
+                    if let Some(b) = ellipsis {
+                        self.visual_restyle_brick(v, b);
+                    }
                     if body != usize::MAX {
                         self.visual_uproot(body, None);
                         let VisualKind::FieldAtom(fa) = &mut self.visuals[v].kind else {
@@ -1808,12 +1832,36 @@ impl Context {
                     }
                 }
             },
-            VisualKind::Symbol(_) | VisualKind::Primitive(_) => { },
+            VisualKind::Symbol(s) => {
+                if let Some(b) = s.brick {
+                    self.visual_restyle_brick(v, b);
+                }
+            },
+            VisualKind::Primitive(p) => {
+                for b in p.lines.iter().filter_map(|l| l.brick).collect::<Vec<_>>() {
+                    self.visual_restyle_brick(v, b);
+                }
+            },
         }
     }
 
     pub fn visual_selectable_index(&self, atom: VisualId, child: VisualId) -> Option<usize> {
         return self.visual_atom(atom).selectable.iter().position(|(_, v)| *v == child);
+    }
+
+    pub fn visual_text_overlays(&self, v: VisualId) -> Vec<TextOverlayId> {
+        let mut out = vec![];
+        let mut at = Some(v);
+        while let Some(visual) = at {
+            if let VisualKind::Atom(a) = &self.visuals[visual].kind {
+                if let Some(overlay) = self.syntax.syntax_type(a.type_).text_overlay {
+                    out.push(overlay);
+                }
+            }
+            at = self.visuals[visual].parent.map(|p| p.visual);
+        }
+        out.reverse();
+        return out;
     }
 
     pub fn visual_uproot(&mut self, v: VisualId, root: Option<VisualId>) {

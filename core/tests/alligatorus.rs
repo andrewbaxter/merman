@@ -30,6 +30,131 @@ fn a_selected_expression_is_referenced_by_its_own_id() {
     assert_eq!(ctx.cursor_reference().unwrap().reference_format(), "#6");
 }
 
+fn annotated_module() -> String {
+    let text = |s: &str| format!(r#"{{"text":{}}}"#, serde_json::to_string(s).unwrap());
+    let paragraph = |inlines: &[String]| format!(r#"{{"paragraph":[{}]}}"#, inlines.join(","));
+    let comment = |blocks: &[String]| format!(r#"{{"comment":[{}]}}"#, blocks.join(","));
+    let blocks =
+        [
+            paragraph(
+                &[
+                    text("Plain "),
+                    format!(r#"{{"emphasis":[{},{{"strong":[{}]}}]}}"#, text("em"), text("both")),
+                    format!(r#"{{"strong":[{}]}}"#, text("strong")),
+                    r#"{"code":"x + 1"}"#.to_string(),
+                    format!(r#"{{"link":{{"target":{{"url":"https://example.com"}},"inlines":[{}]}}}}"#, text("site")),
+                    r#"{"image":{"source":"a.png","alt":"A"}}"#.to_string(),
+                ],
+            ),
+            format!(r#"{{"heading":{{"level":2,"inlines":[{}]}}}}"#, text("Heading")),
+            format!(
+                r#"{{"list":{{"ordered":true,"items":[[{}],[{{"list":{{"ordered":false,"items":[[{}]]}}}}]]}}}}"#,
+                paragraph(&[text("one")]),
+                paragraph(&[text("nested")])
+            ),
+            r#"{"code_block":{"language":{"some":"rust"},"text":"fn f() {}\nf()"}}"#.to_string(),
+            r#"{"code_block":{"language":{"none":null},"text":"plain"}}"#.to_string(),
+            paragraph(
+                &[
+                    format!(
+                        r#"{{"link":{{"target":{{"code":{{"module":{{"some":"lib/other.atz"}},"element":5}}}},"inlines":[{}]}}}}"#,
+                        text("elsewhere")
+                    ),
+                    format!(
+                        r#"{{"link":{{"target":{{"code":{{"module":{{"none":null}},"element":3}}}},"inlines":[{}]}}}}"#,
+                        text("here")
+                    ),
+                ],
+            ),
+        ];
+    let attached =
+        expr(
+            1,
+            "annotation_attached",
+            &format!(
+                r#"{{"annotations":[{},{{"kind":"lint","allow":["unused"],"weight":1.5,"on":true,"none":null}}],"child":{}}}"#,
+                comment(&blocks),
+                number(2, 1.)
+            ),
+        );
+    let standalone_comment = expr(3, "annotation_standalone", &comment(&[paragraph(&[text("Note")])]));
+    let standalone_json = expr(4, "annotation_standalone", r#"{"todo":"later"}"#);
+    return format!(r#"{{"v1":[{},{},{}]}}"#, attached, standalone_comment, standalone_json);
+}
+
+#[test]
+fn annotations_and_comments_match_their_types() {
+    let syntax = load_syntax(include_str!("../../syntaxes/alligatorus.json"));
+    let source = annotated_module();
+    let document = load_document(&syntax, &source);
+    let mut used = std::collections::BTreeSet::new();
+    for atom in &document.atoms {
+        used.insert(syntax.syntax_type(atom.type_).id.clone());
+    }
+    for want in [
+        "annotation_attached",
+        "annotation_standalone",
+        "annotation_comment",
+        "comment_paragraph",
+        "comment_heading",
+        "comment_list_ordered",
+        "comment_list_unordered",
+        "comment_list_item_ordered",
+        "comment_list_item_unordered",
+        "comment_code_block",
+        "comment_code_language",
+        "comment_text",
+        "comment_emphasis",
+        "comment_strong",
+        "comment_code",
+        "comment_link",
+        "comment_image",
+        "comment_link_target_url",
+        "comment_link_target_code",
+        "comment_link_module",
+    ] {
+        assert!(used.contains(want), "no atom of type {}", want);
+    }
+    assert!(document.document_unmatched(&syntax).is_empty());
+    let written = merman_core::serialize::serialize_atom(&syntax, &document, document.root);
+    let want: serde_json::Value = serde_json::from_str(&source).unwrap();
+    assert_eq!(written, want);
+    let unit = syntax.syntax_style(0).font.size * 0.6;
+    let (mut ctx, display, _environment) = build(syntax, document, 2000., 800.);
+    settle(&mut ctx);
+    assert_eq!(
+        render_text(&display, unit),
+        vec![
+            "// Plain *em**both*****strong**`x + 1`[site](<https://example.com>)![A](a.png)",
+            "   #2  Heading",
+            "   1. one",
+            "   1. • nested",
+            "   ```rust",
+            "   fn f() {}",
+            "   f()",
+            "   ```",
+            "   ```",
+            "   plain",
+            "   ```",
+            "   [elsewhere](@lib/other.atz#5)[here](@#3)",
+            "{kind: \"lint\", allow: [\"unused\"], weight: 1.5, on: true, none: null}",
+            "1; // Note; {todo: \"later\"}; ",
+        ]
+    );
+    let rows = display.display_test_rows();
+    let brick =
+        |text: &str| rows.iter().flat_map(|r| r.bricks.iter()).find(|b| b.text == text).expect("brick shown");
+    let plain = brick("Plain ");
+    assert!(!plain.font.bold && !plain.font.italic);
+    assert!(brick("em").font.italic && !brick("em").font.bold);
+    assert!(brick("both").font.italic && brick("both").font.bold, "overlays of nested atoms compose");
+    assert!(brick("strong").font.bold && !brick("strong").font.italic);
+    assert_eq!(brick("site").color, "#7dd4fb");
+    assert_ne!(plain.color, "#7dd4fb");
+    assert!(brick("Heading").font.bold);
+    assert!(brick("Heading").font.size > plain.font.size);
+}
+
 fn bind(id: u64, name: &str, value: &str) -> String {
     return expr(id, "bind", &format!(r#"{{"name":{},"value":{}}}"#, name, value));
 }
@@ -266,4 +391,31 @@ fn string(id: u64, s: &str) -> String {
 
 fn sub(id: u64, base: &str, reference: &str) -> String {
     return expr(id, "operator_binary", &format!(r#"{{"op":"sub","base":{},"reference":{}}}"#, base, reference));
+}
+
+#[test]
+fn text_overlays_follow_atoms_into_and_out_of_windows() {
+    let syntax = load_syntax(include_str!("../../syntaxes/alligatorus.json"));
+    let document = load_document(&syntax, &annotated_module());
+    let strong_type = syntax.groups["comment_strong"][0];
+    let emphasis_type = syntax.groups["comment_emphasis"][0];
+    let nested_strong = (0 .. document.atoms.len()).find(|a| {
+        let atom = &document.atoms[*a];
+        return atom.type_ == strong_type &&
+            atom.parent.as_ref().is_some_and(|p| document.atoms[p.atom].type_ == emphasis_type);
+    }).expect("strong inside emphasis");
+    let (mut ctx, display, _environment) = build(syntax, document, 2000., 800.);
+    settle(&mut ctx);
+    let both = |display: &merman_core::display::DisplayTest| {
+        let rows = display.display_test_rows();
+        let brick = rows.iter().flat_map(|r| r.bricks.iter()).find(|b| b.text == "both").expect("brick shown");
+        return (brick.font.bold, brick.font.italic);
+    };
+    assert_eq!(both(&display), (true, true));
+    ctx.window_exact(nested_strong);
+    settle(&mut ctx);
+    assert_eq!(both(&display), (true, false), "the emphasis is outside the window");
+    ctx.window_clear();
+    settle(&mut ctx);
+    assert_eq!(both(&display), (true, true), "the window's atom is back inside the emphasis");
 }

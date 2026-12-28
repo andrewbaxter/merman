@@ -537,6 +537,16 @@ impl Display for DisplayWeb {
             .inner
             .ref_attr("font-family", &font.family)
             .ref_attr("font-size", &format!("{}", font.size))
+            .ref_attr("font-weight", if font.bold {
+                "bold"
+            } else {
+                "normal"
+            })
+            .ref_attr("font-style", if font.italic {
+                "italic"
+            } else {
+                "normal"
+            })
             .ref_attr("fill", color)
             .ref_text(text);
     }

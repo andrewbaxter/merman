@@ -10,11 +10,15 @@ use {
         matcher::match_document,
         spec::{
             SpecSyntax,
+            SpecTextStyle,
             SpecTheme,
         },
         syntax::Syntax,
     },
-    std::rc::Rc,
+    std::{
+        collections::BTreeMap,
+        rc::Rc,
+    },
 };
 
 pub fn build(
@@ -40,25 +44,6 @@ pub fn load_document(syntax: &Syntax, text: &str) -> Document {
 pub fn load_syntax(json: &str) -> Rc<Syntax> {
     let spec: SpecSyntax = serde_json::from_str(json).expect("syntax json");
     return Rc::new(Syntax::syntax_resolve(spec, &theme()).unwrap_or_else(|e| panic!("{}", e)));
-}
-
-pub fn theme() -> SpecTheme {
-    return SpecTheme {
-        text_styles: serde_json::from_str(r##"{
-          "keyword": {"color": "#e66ea5"},
-          "identifier": {"color": "#d8c3ff"},
-          "binding": {"color": "#ffb86c"},
-          "literal": {"color": "#79bf97"},
-          "literal_symbol": {"color": "#79bf97"},
-          "label": {"color": "#557fde"},
-          "symbol": {"color": "#a27878"},
-          "symbol_fade": {"color": "#67556e"},
-          "string": {"color": "#f79578"},
-          "number": {"color": "#95fa94"},
-          "special": {"color": "#7dd4fb"}
-        }"##).unwrap(),
-        ..SpecTheme::default()
-    };
 }
 
 pub fn render_text(display: &DisplayTest, unit: f64) -> Vec<String> {
@@ -88,4 +73,22 @@ pub fn settle(ctx: &mut Context) {
         guard += 1;
         assert!(guard < 100_000, "layout didn't settle");
     }
+}
+
+pub fn theme() -> SpecTheme {
+    let mut theme = SpecTheme::default();
+    theme.text_styles.extend(serde_json::from_str::<BTreeMap<String, SpecTextStyle>>(r##"{
+          "keyword": {"color": "#e66ea5"},
+          "identifier": {"color": "#d8c3ff"},
+          "binding": {"color": "#ffb86c"},
+          "literal": {"color": "#79bf97"},
+          "literal_symbol": {"color": "#79bf97"},
+          "label": {"color": "#557fde"},
+          "symbol": {"color": "#a27878"},
+          "symbol_fade": {"color": "#67556e"},
+          "string": {"color": "#f79578"},
+          "number": {"color": "#95fa94"},
+          "special": {"color": "#7dd4fb"}
+        }"##).unwrap());
+    return theme;
 }

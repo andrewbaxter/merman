@@ -8,7 +8,7 @@
   },
   "groups": [
     {
-      "id": "expr",
+      "id": "expr_unannotated",
       "members": [
         "scope_use_literal",
         "scope_use_expr",
@@ -60,6 +60,49 @@
         "op_ge",
         "op_neg",
         "op_bitnot"
+      ]
+    },
+    {
+      "id": "expr",
+      "members": [
+        "expr_unannotated",
+        "annotation_attached",
+        "annotation_standalone"
+      ]
+    },
+    {
+      "id": "annotation",
+      "members": [
+        "annotation_comment",
+        "__json"
+      ]
+    },
+    {
+      "id": "comment_block",
+      "members": [
+        "comment_paragraph",
+        "comment_heading",
+        "comment_list_ordered",
+        "comment_list_unordered",
+        "comment_code_block"
+      ]
+    },
+    {
+      "id": "comment_inline",
+      "members": [
+        "comment_emphasis",
+        "comment_strong",
+        "comment_code",
+        "comment_link",
+        "comment_image",
+        "comment_text"
+      ]
+    },
+    {
+      "id": "comment_link_target",
+      "members": [
+        "comment_link_target_url",
+        "comment_link_target_code"
       ]
     },
     {
@@ -6383,6 +6426,1008 @@
           "primitive": {
             "field": "text",
             "style": "label"
+          }
+        }
+      ]
+    },
+    {
+      "id": "annotation_attached",
+      "name": "Annotated",
+      "precedence": -1,
+      "annotation": "annotations",
+      "transparent": "child",
+      "back": {
+        "fixed_record": [
+          {
+            "key": "id",
+            "value": {
+              "id": {
+                "unique": true
+              }
+            }
+          },
+          {
+            "key": "variant",
+            "value": {
+              "fixed_record": [
+                {
+                  "key": "annotation_attached",
+                  "value": {
+                    "fixed_record": [
+                      {
+                        "key": "annotations",
+                        "value": {
+                          "array": {
+                            "id": "annotations",
+                            "element": "annotation"
+                          }
+                        }
+                      },
+                      {
+                        "key": "child",
+                        "value": {
+                          "atom": {
+                            "id": "child",
+                            "type": "expr_unannotated"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "front": [
+        {
+          "symbol": {
+            "text": {
+              "text": "",
+              "style": "comment_symbol",
+              "gap_key": "@"
+            }
+          }
+        },
+        {
+          "array": {
+            "field": "annotations",
+            "suffix": [
+              {
+                "space": {
+                  "split": "always",
+                  "split_alignment": "indent"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "atom": {
+            "field": "child",
+            "forward_alignments": [
+              "indent"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "annotation_standalone",
+      "name": "Annotation",
+      "annotation": "annotation",
+      "back": {
+        "fixed_record": [
+          {
+            "key": "id",
+            "value": {
+              "id": {
+                "unique": true
+              }
+            }
+          },
+          {
+            "key": "variant",
+            "value": {
+              "fixed_record": [
+                {
+                  "key": "annotation_standalone",
+                  "value": {
+                    "atom": {
+                      "id": "annotation",
+                      "type": "annotation"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "front": [
+        {
+          "symbol": {
+            "text": {
+              "text": "",
+              "style": "comment_symbol",
+              "gap_key": "@@"
+            }
+          }
+        },
+        {
+          "atom": {
+            "field": "annotation"
+          }
+        }
+      ]
+    },
+    {
+      "id": "annotation_comment",
+      "name": "Comment",
+      "alignments": {
+        "body": {
+          "concensus": {}
+        }
+      },
+      "back": {
+        "fixed_record": [
+          {
+            "key": "comment",
+            "value": {
+              "array": {
+                "id": "blocks",
+                "element": "comment_block"
+              }
+            }
+          }
+        ]
+      },
+      "front": [
+        {
+          "symbol": {
+            "text": {
+              "text": "// ",
+              "style": "comment_symbol"
+            }
+          }
+        },
+        {
+          "symbol": {
+            "space": {
+              "alignment": "body"
+            }
+          }
+        },
+        {
+          "array": {
+            "field": "blocks",
+            "separator": [
+              {
+                "space": {
+                  "split": "always",
+                  "split_alignment": "body"
+                }
+              }
+            ],
+            "forward_alignments": [
+              "body"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment_paragraph",
+      "name": "Paragraph",
+      "back": {
+        "fixed_record": [
+          {
+            "key": "paragraph",
+            "value": {
+              "array": {
+                "id": "inlines",
+                "element": "comment_inline"
+              }
+            }
+          }
+        ]
+      },
+      "front": [
+        {
+          "symbol": {
+            "text": {
+              "text": "",
+              "style": "comment_symbol",
+              "gap_key": "p"
+            }
+          }
+        },
+        {
+          "array": {
+            "field": "inlines"
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment_heading",
+      "name": "Heading",
+      "text_overlay": "comment_heading",
+      "back": {
+        "fixed_record": [
+          {
+            "key": "heading",
+            "value": {
+              "fixed_record": [
+                {
+                  "key": "level",
+                  "value": {
+                    "number": {
+                      "id": "level",
+                      "pattern": {
+                        "character_class": [
+                          [
+                            "1",
+                            "6"
+                          ]
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "key": "inlines",
+                  "value": {
+                    "array": {
+                      "id": "inlines",
+                      "element": "comment_inline"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "front": [
+        {
+          "symbol": {
+            "text": {
+              "text": "#",
+              "style": "comment_symbol"
+            }
+          }
+        },
+        {
+          "primitive": {
+            "field": "level",
+            "style": "comment_symbol"
+          }
+        },
+        {
+          "symbol": {
+            "text": {
+              "text": " ",
+              "style": "comment_symbol"
+            }
+          }
+        },
+        {
+          "array": {
+            "field": "inlines"
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment_list_ordered",
+      "name": "Ordered list",
+      "back": {
+        "fixed_record": [
+          {
+            "key": "list",
+            "value": {
+              "fixed_record": [
+                {
+                  "key": "ordered",
+                  "value": {
+                    "fixed_literal": "true"
+                  }
+                },
+                {
+                  "key": "items",
+                  "value": {
+                    "array": {
+                      "id": "items",
+                      "element": "comment_list_item_ordered"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "front": [
+        {
+          "symbol": {
+            "text": {
+              "text": "",
+              "style": "comment_symbol",
+              "gap_key": "1."
+            }
+          }
+        },
+        {
+          "array": {
+            "field": "items",
+            "separator": [
+              {
+                "space": {
+                  "split": "always",
+                  "split_alignment": "body"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment_list_unordered",
+      "name": "Unordered list",
+      "back": {
+        "fixed_record": [
+          {
+            "key": "list",
+            "value": {
+              "fixed_record": [
+                {
+                  "key": "ordered",
+                  "value": {
+                    "fixed_literal": "false"
+                  }
+                },
+                {
+                  "key": "items",
+                  "value": {
+                    "array": {
+                      "id": "items",
+                      "element": "comment_list_item_unordered"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "front": [
+        {
+          "symbol": {
+            "text": {
+              "text": "",
+              "style": "comment_symbol",
+              "gap_key": "-"
+            }
+          }
+        },
+        {
+          "array": {
+            "field": "items",
+            "separator": [
+              {
+                "space": {
+                  "split": "always",
+                  "split_alignment": "body"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment_list_item_ordered",
+      "name": "List item",
+      "alignments": {
+        "body": {
+          "concensus": {}
+        }
+      },
+      "back": {
+        "array": {
+          "id": "blocks",
+          "element": "comment_block"
+        }
+      },
+      "front": [
+        {
+          "symbol": {
+            "text": {
+              "text": "1. ",
+              "style": "comment_symbol"
+            }
+          }
+        },
+        {
+          "symbol": {
+            "space": {
+              "alignment": "body"
+            }
+          }
+        },
+        {
+          "array": {
+            "field": "blocks",
+            "separator": [
+              {
+                "space": {
+                  "split": "always",
+                  "split_alignment": "body"
+                }
+              }
+            ],
+            "forward_alignments": [
+              "body"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment_list_item_unordered",
+      "name": "List item",
+      "alignments": {
+        "body": {
+          "concensus": {}
+        }
+      },
+      "back": {
+        "array": {
+          "id": "blocks",
+          "element": "comment_block"
+        }
+      },
+      "front": [
+        {
+          "symbol": {
+            "text": {
+              "text": "• ",
+              "style": "comment_symbol"
+            }
+          }
+        },
+        {
+          "symbol": {
+            "space": {
+              "alignment": "body"
+            }
+          }
+        },
+        {
+          "array": {
+            "field": "blocks",
+            "separator": [
+              {
+                "space": {
+                  "split": "always",
+                  "split_alignment": "body"
+                }
+              }
+            ],
+            "forward_alignments": [
+              "body"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment_code_block",
+      "name": "Code block",
+      "back": {
+        "fixed_record": [
+          {
+            "key": "code_block",
+            "value": {
+              "fixed_record": [
+                {
+                  "key": "language",
+                  "value": {
+                    "optional": {
+                      "id": "language",
+                      "element": "comment_code_language",
+                      "some_key": "some",
+                      "none_key": "none"
+                    }
+                  }
+                },
+                {
+                  "key": "text",
+                  "value": {
+                    "string": {
+                      "id": "text"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "front": [
+        {
+          "symbol": {
+            "text": {
+              "text": "```",
+              "style": "comment_symbol"
+            }
+          }
+        },
+        {
+          "array": {
+            "field": "language"
+          }
+        },
+        {
+          "symbol": {
+            "space": {
+              "split": "always",
+              "split_alignment": "body"
+            }
+          }
+        },
+        {
+          "primitive": {
+            "field": "text",
+            "style": "comment_code",
+            "hard_split_alignment": "body"
+          }
+        },
+        {
+          "symbol": {
+            "text": {
+              "text": "```",
+              "style": "comment_symbol",
+              "split": "always",
+              "split_alignment": "body"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment_code_language",
+      "name": "Code language",
+      "back": {
+        "string": {
+          "id": "language"
+        }
+      },
+      "front": [
+        {
+          "primitive": {
+            "field": "language",
+            "style": "comment_symbol"
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment_emphasis",
+      "name": "Emphasis",
+      "text_overlay": "comment_emphasis",
+      "back": {
+        "fixed_record": [
+          {
+            "key": "emphasis",
+            "value": {
+              "array": {
+                "id": "inlines",
+                "element": "comment_inline"
+              }
+            }
+          }
+        ]
+      },
+      "front": [
+        {
+          "symbol": {
+            "text": {
+              "text": "*",
+              "style": "comment_symbol"
+            }
+          }
+        },
+        {
+          "array": {
+            "field": "inlines"
+          }
+        },
+        {
+          "symbol": {
+            "text": {
+              "text": "*",
+              "style": "comment_symbol"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment_strong",
+      "name": "Strong",
+      "text_overlay": "comment_strong",
+      "back": {
+        "fixed_record": [
+          {
+            "key": "strong",
+            "value": {
+              "array": {
+                "id": "inlines",
+                "element": "comment_inline"
+              }
+            }
+          }
+        ]
+      },
+      "front": [
+        {
+          "symbol": {
+            "text": {
+              "text": "**",
+              "style": "comment_symbol"
+            }
+          }
+        },
+        {
+          "array": {
+            "field": "inlines"
+          }
+        },
+        {
+          "symbol": {
+            "text": {
+              "text": "**",
+              "style": "comment_symbol"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment_code",
+      "name": "Inline code",
+      "back": {
+        "fixed_record": [
+          {
+            "key": "code",
+            "value": {
+              "string": {
+                "id": "text"
+              }
+            }
+          }
+        ]
+      },
+      "front": [
+        {
+          "symbol": {
+            "text": {
+              "text": "`",
+              "style": "comment_symbol"
+            }
+          }
+        },
+        {
+          "primitive": {
+            "field": "text",
+            "style": "comment_code"
+          }
+        },
+        {
+          "symbol": {
+            "text": {
+              "text": "`",
+              "style": "comment_symbol"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment_link",
+      "name": "Link",
+      "text_overlay": "comment_link",
+      "back": {
+        "fixed_record": [
+          {
+            "key": "link",
+            "value": {
+              "fixed_record": [
+                {
+                  "key": "target",
+                  "value": {
+                    "atom": {
+                      "id": "target",
+                      "type": "comment_link_target"
+                    }
+                  }
+                },
+                {
+                  "key": "inlines",
+                  "value": {
+                    "array": {
+                      "id": "inlines",
+                      "element": "comment_inline"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "front": [
+        {
+          "symbol": {
+            "text": {
+              "text": "[",
+              "style": "comment_symbol"
+            }
+          }
+        },
+        {
+          "array": {
+            "field": "inlines"
+          }
+        },
+        {
+          "symbol": {
+            "text": {
+              "text": "](",
+              "style": "comment_symbol"
+            }
+          }
+        },
+        {
+          "atom": {
+            "field": "target"
+          }
+        },
+        {
+          "symbol": {
+            "text": {
+              "text": ")",
+              "style": "comment_symbol"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment_image",
+      "name": "Image",
+      "back": {
+        "fixed_record": [
+          {
+            "key": "image",
+            "value": {
+              "fixed_record": [
+                {
+                  "key": "source",
+                  "value": {
+                    "string": {
+                      "id": "source"
+                    }
+                  }
+                },
+                {
+                  "key": "alt",
+                  "value": {
+                    "string": {
+                      "id": "alt"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "front": [
+        {
+          "symbol": {
+            "text": {
+              "text": "![",
+              "style": "comment_symbol"
+            }
+          }
+        },
+        {
+          "primitive": {
+            "field": "alt",
+            "style": "comment"
+          }
+        },
+        {
+          "symbol": {
+            "text": {
+              "text": "](",
+              "style": "comment_symbol"
+            }
+          }
+        },
+        {
+          "primitive": {
+            "field": "source",
+            "style": "comment_symbol"
+          }
+        },
+        {
+          "symbol": {
+            "text": {
+              "text": ")",
+              "style": "comment_symbol"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment_text",
+      "name": "Text",
+      "back": {
+        "fixed_record": [
+          {
+            "key": "text",
+            "value": {
+              "string": {
+                "id": "text"
+              }
+            }
+          }
+        ]
+      },
+      "front": [
+        {
+          "primitive": {
+            "field": "text",
+            "style": "comment",
+            "soft_split_alignment": "body"
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment_link_target_url",
+      "name": "URL",
+      "link": {
+        "url": {
+          "url": "url"
+        }
+      },
+      "back": {
+        "fixed_record": [
+          {
+            "key": "url",
+            "value": {
+              "string": {
+                "id": "url"
+              }
+            }
+          }
+        ]
+      },
+      "front": [
+        {
+          "symbol": {
+            "text": {
+              "text": "<",
+              "style": "comment_symbol"
+            }
+          }
+        },
+        {
+          "primitive": {
+            "field": "url",
+            "style": "comment_symbol"
+          }
+        },
+        {
+          "symbol": {
+            "text": {
+              "text": ">",
+              "style": "comment_symbol"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment_link_target_code",
+      "name": "Code reference",
+      "link": {
+        "element": {
+          "element": "element",
+          "module": "module"
+        }
+      },
+      "back": {
+        "fixed_record": [
+          {
+            "key": "code",
+            "value": {
+              "fixed_record": [
+                {
+                  "key": "module",
+                  "value": {
+                    "optional": {
+                      "id": "module",
+                      "element": "comment_link_module",
+                      "some_key": "some",
+                      "none_key": "none"
+                    }
+                  }
+                },
+                {
+                  "key": "element",
+                  "value": {
+                    "number": {
+                      "id": "element"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "front": [
+        {
+          "symbol": {
+            "text": {
+              "text": "@",
+              "style": "comment_symbol"
+            }
+          }
+        },
+        {
+          "array": {
+            "field": "module"
+          }
+        },
+        {
+          "symbol": {
+            "text": {
+              "text": "#",
+              "style": "comment_symbol"
+            }
+          }
+        },
+        {
+          "primitive": {
+            "field": "element",
+            "style": "comment_symbol"
+          }
+        }
+      ]
+    },
+    {
+      "id": "comment_link_module",
+      "name": "Module",
+      "back": {
+        "string": {
+          "id": "module"
+        }
+      },
+      "front": [
+        {
+          "primitive": {
+            "field": "module",
+            "style": "comment_symbol"
           }
         }
       ]

@@ -56,10 +56,12 @@ fn default_gap_suffix() -> Vec<SpecSymbol> {
 pub fn default_invalid_style() -> SpecTextStyle {
     return SpecTextStyle {
         ascent: None,
+        bold: false,
         color: "#ff8080".to_string(),
         descent: None,
         font_family: None,
         font_size: None,
+        italic: false,
         padding: SpecPadding::default(),
     };
 }
@@ -333,6 +335,27 @@ pub struct SpecGroup {
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SpecLink {
+    Element(SpecLinkElement),
+    Url(SpecLinkUrl),
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct SpecLinkElement {
+    pub element: String,
+    #[serde(default)]
+    pub module: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct SpecLinkUrl {
+    pub url: String,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct SpecMark {
     #[serde(default = "default_mark_color")]
@@ -557,12 +580,31 @@ pub struct SpecSyntax {
 
 #[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
+pub struct SpecTextOverlay {
+    #[serde(default)]
+    pub bold: Option<bool>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub font_family: Option<String>,
+    #[serde(default)]
+    pub font_size: Option<f64>,
+    #[serde(default)]
+    pub italic: Option<bool>,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct SpecTextStyle {
     pub ascent: Option<f64>,
+    #[serde(default)]
+    pub bold: bool,
     pub color: String,
     pub descent: Option<f64>,
     pub font_family: Option<String>,
     pub font_size: Option<f64>,
+    #[serde(default)]
+    pub italic: bool,
     #[serde(default)]
     pub padding: SpecPadding,
 }
@@ -583,6 +625,8 @@ pub struct SpecTheme {
     #[serde(default)]
     pub spacing: SpecSpacing,
     pub text_color: String,
+    #[serde(default)]
+    pub text_overlays: BTreeMap<String, SpecTextOverlay>,
     pub text_styles: BTreeMap<String, SpecTextStyle>,
 }
 
@@ -614,7 +658,32 @@ impl Default for SpecTheme {
             line_gap: 0.,
             spacing: SpecSpacing::default(),
             text_color: "#cacaca".to_string(),
-            text_styles: BTreeMap::from(
+            text_overlays: BTreeMap::from([("comment_emphasis", SpecTextOverlay {
+                bold: None,
+                color: None,
+                font_family: None,
+                font_size: None,
+                italic: Some(true),
+            }), ("comment_heading", SpecTextOverlay {
+                bold: Some(true),
+                color: Some("#c8d6b4".to_string()),
+                font_family: None,
+                font_size: Some(5.),
+                italic: None,
+            }), ("comment_link", SpecTextOverlay {
+                bold: None,
+                color: Some("#7dd4fb".to_string()),
+                font_family: None,
+                font_size: None,
+                italic: None,
+            }), ("comment_strong", SpecTextOverlay {
+                bold: Some(true),
+                color: None,
+                font_family: None,
+                font_size: None,
+                italic: None,
+            })].map(|(name, overlay)| (name.to_string(), overlay))),
+            text_styles: BTreeMap::from_iter(
                 [
                     ("ai_assistant", "#b4c6ec"),
                     ("ai_code", "#79bf97"),
@@ -622,10 +691,19 @@ impl Default for SpecTheme {
                     ("ai_heading", "#8fb4ff"),
                     ("ai_link", "#7dd4fb"),
                     ("ai_user", "#e6d3a3"),
-                ].map(|(name, color)| (name.to_string(), SpecTextStyle {
-                    color: color.to_string(),
-                    ..default_invalid_style()
-                })),
+                    ("comment", "#8f9a86"),
+                    ("comment_symbol", "#5d6658"),
+                ]
+                    .map(|(name, color)| (name.to_string(), SpecTextStyle {
+                        color: color.to_string(),
+                        ..default_invalid_style()
+                    }))
+                    .into_iter()
+                    .chain([("comment_code".to_string(), SpecTextStyle {
+                        color: "#b5c99a".to_string(),
+                        font_family: Some("monospace".to_string()),
+                        ..default_invalid_style()
+                    })]),
             ),
         };
     }
@@ -636,6 +714,8 @@ impl Default for SpecTheme {
 pub struct SpecType {
     #[serde(default)]
     pub alignments: BTreeMap<String, SpecAlignment>,
+    #[serde(default)]
+    pub annotation: Option<String>,
     #[serde(default)]
     pub associate_forward: bool,
     #[serde(default = "default_true")]
@@ -650,6 +730,8 @@ pub struct SpecType {
     #[serde(default)]
     pub import: Option<String>,
     #[serde(default)]
+    pub link: Option<SpecLink>,
+    #[serde(default)]
     pub name: Option<String>,
     #[serde(default = "default_precedence")]
     pub precedence: i64,
@@ -657,6 +739,10 @@ pub struct SpecType {
     pub scope: Option<SpecScope>,
     #[serde(default)]
     pub suffix_on_pattern_mismatch: bool,
+    #[serde(default)]
+    pub text_overlay: Option<String>,
+    #[serde(default)]
+    pub transparent: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone)]

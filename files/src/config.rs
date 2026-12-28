@@ -8,6 +8,7 @@ use {
         SpecMark,
         SpecObbox,
         SpecSpacing,
+        SpecTextOverlay,
         SpecTextStyle,
         SpecTheme,
     },
@@ -100,6 +101,7 @@ fn config_load_files(files: Vec<PathBuf>) -> Result<Config, loga::Error> {
     let mut line_gap = None;
     let mut spacing = None;
     let mut text_color = None;
+    let mut text_overlays = BTreeMap::new();
     let mut text_styles = BTreeMap::new();
     for path in files {
         let dir = path.parent().unwrap().to_path_buf();
@@ -152,6 +154,9 @@ fn config_load_files(files: Vec<PathBuf>) -> Result<Config, loga::Error> {
         line_gap = line_gap.or(spec.line_gap);
         spacing = spacing.or(spec.spacing);
         text_color = text_color.or(spec.text_color);
+        for (name, overlay) in spec.text_overlays {
+            text_overlays.entry(name).or_insert(overlay);
+        }
         for (name, style) in spec.text_styles {
             text_styles.entry(name).or_insert(style);
         }
@@ -177,6 +182,13 @@ fn config_load_files(files: Vec<PathBuf>) -> Result<Config, loga::Error> {
                 line_gap: line_gap.unwrap_or(default.line_gap),
                 spacing: spacing.unwrap_or(default.spacing),
                 text_color: text_color.unwrap_or(default.text_color),
+                text_overlays: {
+                    let mut text_overlays = text_overlays;
+                    for (name, overlay) in default.text_overlays {
+                        text_overlays.entry(name).or_insert(overlay);
+                    }
+                    text_overlays
+                },
                 text_styles: {
                     let mut text_styles = text_styles;
                     for (name, style) in default.text_styles {
@@ -231,6 +243,8 @@ pub struct SpecConfig {
     pub line_gap: Option<f64>,
     pub spacing: Option<SpecSpacing>,
     pub text_color: Option<String>,
+    #[serde(default)]
+    pub text_overlays: BTreeMap<String, SpecTextOverlay>,
     #[serde(default)]
     pub text_styles: BTreeMap<String, SpecTextStyle>,
 }

@@ -9,8 +9,6 @@ use {
         spec::SpecBack,
         syntax::{
             FieldKind,
-            GROUP_JSON,
-            GROUP_JSON_PAIRS,
             Syntax,
             TypeId,
         },
@@ -256,20 +254,41 @@ impl Document {
         if self.atoms[self.root].type_ == syntax.type_json_root {
             return vec![];
         }
-        let mut fallback: Vec<TypeId> = vec![syntax.type_gap, syntax.type_suffix_gap, syntax.type_gap_pair];
-        fallback.extend(&syntax.groups[GROUP_JSON]);
-        fallback.extend(&syntax.groups[GROUP_JSON_PAIRS]);
-        let unmatched = |atom: &Atom| fallback.contains(&atom.type_);
-        return self
-            .atoms
-            .iter()
-            .enumerate()
-            .filter(
-                |(_, atom)| unmatched(atom) &&
-                    !atom.parent.as_ref().is_some_and(|p| unmatched(&self.atoms[p.atom])),
-            )
-            .map(|(index, _)| index)
-            .collect();
+        let gaps = [syntax.type_gap, syntax.type_suffix_gap, syntax.type_gap_pair];
+        let mut out = vec![];
+        let mut stack = vec![self.root];
+        while let Some(at) = stack.pop() {
+            let atom = &self.atoms[at];
+            let matched = !gaps.contains(&atom.type_) && match &atom.parent {
+                None => true,
+                Some(parent) => {
+                    let group =
+                        match back_of_field(
+                            &syntax.syntax_type(self.atoms[parent.atom].type_).back,
+                            &parent.field,
+                        ) {
+                            Some(SpecBack::Atom(a)) => &a.type_,
+                            Some(SpecBack::Array(a) | SpecBack::Record(a) | SpecBack::SubArray(a)) => &a.element,
+                            Some(SpecBack::Optional(a)) => &a.element,
+                            _ => panic!("field `{}` holds no atoms", parent.field),
+                        };
+                    syntax.groups[group].contains(&atom.type_)
+                },
+            };
+            if !matched {
+                out.push(at);
+                continue;
+            }
+            for field in atom.fields.values() {
+                match field {
+                    Field::Array(children) => stack.extend(children.iter().copied()),
+                    Field::Atom(child) => stack.push(*child),
+                    Field::Primitive(_) => { },
+                }
+            }
+        }
+        out.sort();
+        return out;
     }
 }
 
