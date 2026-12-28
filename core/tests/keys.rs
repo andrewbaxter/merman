@@ -13,6 +13,7 @@ use {
             Context,
             Vector,
         },
+        cursor::CursorKind,
         direction::{
             DirectionConvert,
             DirectionKey,
@@ -224,6 +225,17 @@ fn first_press_selects_the_root() {
     assert!(ctx.cursor.is_none());
     assert!(press(&mut ctx, KeyName::Next, false));
     assert_eq!(path(&ctx), vec!["named", "value"]);
+}
+
+#[test]
+fn follow_is_bound_on_atoms_and_arrays_and_typed_in_text() {
+    let keys = Keymap::default();
+    let f = KeyStroke::key_stroke_new(KeyName::Char('f'));
+    for cursor in [CursorKind::Atom, CursorKind::Array] {
+        assert!(matches!(keys.keymap_read(&mut vec![], f, Some(cursor), false), KeyResolve::Action(Action::Follow)));
+    }
+    assert!(matches!(keys.keymap_read(&mut vec![], f, Some(CursorKind::Primitive), true), KeyResolve::Type));
+    assert_eq!(Action::Follow.action_id(), "follow");
 }
 
 #[test]

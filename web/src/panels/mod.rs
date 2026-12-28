@@ -9,6 +9,20 @@ pub mod list;
 pub mod menu;
 pub mod pick;
 pub mod prompt;
+
+#[cfg(test)]
+mod tests {
+    use super::panel_path_relative;
+
+    #[test]
+    fn link_modules_resolve_against_the_linking_file() {
+        assert_eq!(panel_path_relative("/p/src/a.atz", "b.atz"), "/p/src/b.atz");
+        assert_eq!(panel_path_relative("/p/src/a.atz", "lib/other.atz"), "/p/src/lib/other.atz");
+        assert_eq!(panel_path_relative("/p/src/a.atz", "./lib/../c.atz"), "/p/src/c.atz");
+        assert_eq!(panel_path_relative("/p/src/a.atz", "../../top.atz"), "/top.atz");
+        assert_eq!(panel_path_relative("/p/src/a.atz", "/abs/x.atz"), "/abs/x.atz");
+    }
+}
 pub mod toolbar;
 pub mod webpage;
 
@@ -192,6 +206,25 @@ pub fn panel_path_parent(path: &str) -> Option<&str> {
         return Some("/");
     }
     return Some(parent);
+}
+
+pub fn panel_path_relative(file: &str, relative: &str) -> String {
+    let mut segments: Vec<&str> = vec![];
+    let base = if relative.starts_with('/') {
+        ""
+    } else {
+        panel_path_parent(file).unwrap_or("")
+    };
+    for segment in base.split('/').chain(relative.split('/')) {
+        match segment {
+            "" | "." => { },
+            ".." => {
+                segments.pop();
+            },
+            segment => segments.push(segment),
+        }
+    }
+    return format!("/{}", segments.join("/"));
 }
 
 pub fn panel_theme_apply(target: &HtmlElement, theme: &SpecTheme, embed: bool) {

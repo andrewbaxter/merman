@@ -26,10 +26,14 @@ use {
         },
         spec::{
             SpecBack,
+            SpecLink,
             SpecObbox,
         },
         stylist::ObboxType,
-        syntax::FieldKind,
+        syntax::{
+            FieldKind,
+            Front,
+        },
         visual::VisualKind,
     },
     serde_json::{
@@ -111,6 +115,18 @@ pub enum CursorKind {
     Atom,
     Gap,
     Primitive,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CursorLink {
+    Element(CursorLinkElement),
+    Url(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CursorLinkElement {
+    pub element: i64,
+    pub module: Option<String>,
 }
 
 pub struct CursorPrimitive {
@@ -763,6 +779,69 @@ impl Context {
 
     fn cursor_get_mut(&mut self, id: CursorId) -> &mut Cursor {
         return self.cursors[id].as_mut().expect("cursor destroyed");
+    }
+
+    pub fn cursor_link(&self) -> Result<CursorLink, String> {
+        let Some(mut atom) = self.cursor_atom() else {
+            return Err("The cursor is not in a link".to_string());
+        };
+        loop {
+            fn atom_link(context: &Context, atom: AtomId) -> Option<Result<CursorLink, String>> {
+                let a = context.document.document_atom(atom);
+                match context.syntax.syntax_type(a.type_).link.as_ref()? {
+                    SpecLink::Url(link) => {
+                        return Some(
+                            Ok(CursorLink::Url(context.document.document_primitive(atom, &link.url).to_string())),
+                        );
+                    },
+                    SpecLink::Element(link) => {
+                        let element = context.document.document_primitive(atom, &link.element);
+                        let Ok(element) = element.parse::<i64>() else {
+                            return Some(Err(format!("The link's element `{}` is not an element id", element)));
+                        };
+                        let module = match &link.module {
+                            Some(field) => {
+                                let Some(Field::Array(children)) = a.fields.get(field) else {
+                                    panic!("a link's module field is an array field");
+                                };
+                                match children.first() {
+                                    Some(child) => match serialize_atom(&context.syntax, &context.document, *child) {
+                                        Value::String(module) => Some(module),
+                                        _ => return Some(Err("The link's module is incomplete".to_string())),
+                                    },
+                                    None => None,
+                                }
+                            },
+                            None => None,
+                        };
+                        return Some(Ok(CursorLink::Element(CursorLinkElement {
+                            element: element,
+                            module: module,
+                        })));
+                    },
+                }
+            }
+
+            if let Some(link) = atom_link(self, atom) {
+                return link;
+            }
+            let a = self.document.document_atom(atom);
+            for front in &self.syntax.syntax_type(a.type_).front {
+                let Front::Atom(front) = front else {
+                    continue;
+                };
+                let Some(Field::Atom(child)) = a.fields.get(&front.field) else {
+                    continue;
+                };
+                if let Some(link) = atom_link(self, *child) {
+                    return link;
+                }
+            }
+            let Some(parent) = &a.parent else {
+                return Err("The cursor is not in a link".to_string());
+            };
+            atom = parent.atom;
+        }
     }
 
     fn cursor_located(&self) -> Option<(Located, Option<(usize, usize)>)> {

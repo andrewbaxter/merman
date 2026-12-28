@@ -9,6 +9,7 @@ use {
             PanelHost,
             PanelReference,
             PanelResult,
+            PanelResultJump,
             choices::ChoicesPanel,
             code::display::{
                 DisplayWeb,
@@ -17,6 +18,7 @@ use {
             conflict::ConflictPanel,
             error::ErrorPanel,
             panel_key_stroke,
+            panel_path_relative,
             toolbar::Toolbar,
         },
         presentation::{
@@ -50,7 +52,10 @@ use {
             MarkId,
             Vector,
         },
-        cursor::Located,
+        cursor::{
+            CursorLink,
+            Located,
+        },
         direction::DirectionConvert,
         document::{
             AtomId,
@@ -805,6 +810,32 @@ impl Panel for CodePanel {
                 state.borrow_mut().edit.as_mut().unwrap().busy = true;
                 code_queue(state, Request::Step(action == Action::Redo));
                 return PanelResult::Used;
+            },
+            KeyResolve::Action(Action::Follow) => {
+                let s = state.borrow();
+                let link = s.context.as_ref().unwrap().cursor_link();
+                match link {
+                    Err(e) => return PanelResult::Open(Rc::new(ErrorPanel::error_new(String::new(), false, &e))),
+                    Ok(CursorLink::Url(url)) => match window().open_with_url_and_target(&url, "_blank") {
+                        Ok(Some(_)) => return PanelResult::Used,
+                        Ok(None) | Err(_) => return PanelResult::Open(
+                            Rc::new(
+                                ErrorPanel::error_new(
+                                    String::new(),
+                                    false,
+                                    &format!("The browser didn't open {}", url),
+                                ),
+                            ),
+                        ),
+                    },
+                    Ok(CursorLink::Element(link)) => return PanelResult::Jump(PanelResultJump {
+                        location: Some(format!("#{}", link.element)),
+                        path: match &link.module {
+                            Some(module) => panel_path_relative(&s.path, module),
+                            None => s.path.clone(),
+                        },
+                    }),
+                }
             },
             KeyResolve::Action(Action::Paste) if editable => {
                 let weak = Rc::downgrade(state);

@@ -21,7 +21,7 @@ use {
     std::collections::HashMap,
 };
 
-pub const ACTIONS: [(Action, &str); 104] =
+pub const ACTIONS: [(Action, &str); 105] =
     [
         (Action::Undo, "undo"),
         (Action::Redo, "redo"),
@@ -46,6 +46,7 @@ pub const ACTIONS: [(Action, &str); 104] =
         (Action::PanelExit, "panel_exit"),
         (Action::HistoryBack, "history_back"),
         (Action::HistoryForward, "history_forward"),
+        (Action::Follow, "follow"),
         (Action::Copy, "copy"),
         (Action::AiOpen, "ai_open"),
         (Action::AiOpenReference, "ai_open_reference"),
@@ -319,6 +320,7 @@ pub enum Action {
     FirstElement,
     FirstGlyph,
     FolderNew,
+    Follow,
     GatherFirst,
     GatherLast,
     GatherNext,
@@ -619,6 +621,7 @@ impl Keymap {
                     (Action::NextElement, &[&[plain(KeyName::Next)], &[plain(KeyName::Char('j'))]]),
                     (Action::PreviousElement, &[&[plain(KeyName::Previous)], &[plain(KeyName::Char('k'))]]),
                     (Action::Copy, &[&[plain(KeyName::Char('c'))]]),
+                    (Action::Follow, &[&[plain(KeyName::Char('f'))]]),
                     (Action::Delete, &[&[plain(KeyName::Delete)], &[plain(KeyName::Char('x'))]]),
                     (Action::Cut, &[&[ctrl(KeyName::Char('x'))], &[ctrl(KeyName::Delete)]]),
                     (Action::Paste, &[&[plain(KeyName::Char('v'))], &[ctrl(KeyName::Char('v'))]]),
@@ -643,6 +646,7 @@ impl Keymap {
                     (Action::FirstElement, &[&[plain(KeyName::Char('i'))]]),
                     (Action::LastElement, &[&[plain(KeyName::Char('u'))]]),
                     (Action::Copy, &[&[plain(KeyName::Char('c'))]]),
+                    (Action::Follow, &[&[plain(KeyName::Char('f'))]]),
                     (Action::Delete, &[&[plain(KeyName::Delete)], &[plain(KeyName::Char('x'))]]),
                     (Action::Cut, &[&[ctrl(KeyName::Char('x'))], &[ctrl(KeyName::Delete)]]),
                     (Action::Paste, &[&[plain(KeyName::Char('v'))], &[ctrl(KeyName::Char('v'))]]),

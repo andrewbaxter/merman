@@ -10,6 +10,10 @@ use {
     },
     merman_core::{
         context::Vector,
+        cursor::{
+            CursorLink,
+            CursorLinkElement,
+        },
         keys::Action,
         reference::Reference,
     },
@@ -155,6 +159,39 @@ fn annotations_and_comments_match_their_types() {
     assert_ne!(plain.color, "#7dd4fb");
     assert!(brick("Heading").font.bold);
     assert!(brick("Heading").font.size > plain.font.size);
+}
+
+#[test]
+fn annotations_links_resolve_from_the_cursor() {
+    let syntax = load_syntax(include_str!("../../syntaxes/alligatorus.json"));
+    let document = load_document(&syntax, &annotated_module());
+    let (mut ctx, _display, _environment) = build(syntax, document, 2000., 800.);
+    settle(&mut ctx);
+    let mut follow = |reference: &str| {
+        assert!(ctx.cursor_select_reference(&Reference::reference_parse(reference).unwrap()), "{}", reference);
+        settle(&mut ctx);
+        return ctx.cursor_link();
+    };
+    let comment = "#1.variant.annotation_attached.annotations[0].comment";
+    let url = Ok(CursorLink::Url("https://example.com".to_string()));
+    assert_eq!(follow(&format!("{}[0].paragraph[4]", comment)), url, "on the link");
+    assert_eq!(follow(&format!("{}[0].paragraph[4].link.inlines[0]", comment)), url, "on the link's text");
+    assert_eq!(follow(&format!("{}[0].paragraph[4].link.target", comment)), url, "on the link's target");
+    assert_eq!(
+        follow(&format!("{}[5].paragraph[0].link.inlines[0]", comment)),
+        Ok(CursorLink::Element(CursorLinkElement {
+            element: 5,
+            module: Some("lib/other.atz".to_string()),
+        })),
+        "a code link into another module"
+    );
+    assert_eq!(follow(&format!("{}[5].paragraph[1]", comment)), Ok(CursorLink::Element(CursorLinkElement {
+        element: 3,
+        module: None,
+    })), "a code link into this module");
+    let outside = Err("The cursor is not in a link".to_string());
+    assert_eq!(follow(&format!("{}[0].paragraph[0]", comment)), outside, "beside a link");
+    assert_eq!(follow("#2"), outside, "outside the comment");
 }
 
 #[test]
