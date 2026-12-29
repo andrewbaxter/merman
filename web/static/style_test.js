@@ -523,6 +523,15 @@
       }).root,
     ),
   );
+  add("Errors", "error-follow", "Following with the cursor outside a link", () =>
+    one(width.narrow, false, p.panelError({ text: "The cursor is not in a link" }).root),
+  );
+  add("Errors", "error-follow-incomplete", "Following a link whose target isn't filled in", () =>
+    one(width.narrow, false, p.panelError({ text: "The link's element `1x` is not an element id" }).root),
+  );
+  add("Errors", "error-follow-url", "The browser refused to open a link's URL", () =>
+    one(width.narrow, false, p.panelError({ text: "The browser didn't open https://example.com/a/long/path?q=1" }).root),
+  );
 
   // AI pane ///////////////////////////////////////////////////////////////////////
 

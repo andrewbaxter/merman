@@ -387,8 +387,10 @@ impl<'a> Matcher<'a> {
                 .get(group)
                 .unwrap_or_else(|| panic!("unknown group `{}`; syntax validation should have caught this", group)),
         );
-        if group != GROUP_JSON {
-            candidates.extend(&self.syntax.groups[GROUP_JSON]);
+        for t in &self.syntax.groups[GROUP_JSON] {
+            if !candidates.contains(t) {
+                candidates.push(*t);
+            }
         }
         let mut tried = vec![];
         for t in candidates {

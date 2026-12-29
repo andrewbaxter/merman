@@ -95,8 +95,10 @@ impl DisplayTest {
                 let node = s.nodes[b].as_ref().unwrap();
                 if let TestKind::Text(text) = &node.kind {
                     bricks.push(TestBrick {
+                        color: text.color.clone(),
                         converse: node.converse,
-                        text: text.clone(),
+                        font: text.font.clone(),
+                        text: text.text.clone(),
                     });
                 }
             }
@@ -163,7 +165,16 @@ impl Display for DisplayTest {
     fn display_set_background(&mut self, _color: &str) { }
 
     fn display_text(&mut self) -> DisplayNodeId {
-        return self.0.borrow_mut().new_node(TestKind::Text(String::new()));
+        return self.0.borrow_mut().new_node(TestKind::Text(TestText {
+            color: String::new(),
+            font: FontSpec {
+                bold: false,
+                family: String::new(),
+                italic: false,
+                size: 0.,
+            },
+            text: String::new(),
+        }));
     }
 
     fn drawing_clear(&mut self, node: DisplayNodeId) {
@@ -258,9 +269,13 @@ impl Display for DisplayTest {
         self.0.borrow_mut().nodes[node].as_mut().unwrap().transverse = transverse;
     }
 
-    fn text_set(&mut self, node: DisplayNodeId, text: &str, _font: &FontSpec, _color: &str) {
+    fn text_set(&mut self, node: DisplayNodeId, text: &str, font: &FontSpec, color: &str) {
         let mut s = self.0.borrow_mut();
-        s.nodes[node].as_mut().unwrap().kind = TestKind::Text(text.to_string());
+        s.nodes[node].as_mut().unwrap().kind = TestKind::Text(TestText {
+            color: color.to_string(),
+            font: font.clone(),
+            text: text.to_string(),
+        });
     }
 }
 
@@ -390,7 +405,9 @@ pub fn obbox_path(points: &[(Vector, bool)], style: &SpecObbox, out: &mut Vec<Dr
 }
 
 pub struct TestBrick {
+    pub color: String,
     pub converse: f64,
+    pub font: FontSpec,
     pub text: String,
 }
 
@@ -404,7 +421,7 @@ enum TestKind {
     Blank,
     Drawing(bool),
     Group(Vec<DisplayNodeId>),
-    Text(String),
+    Text(TestText),
 }
 
 struct TestNode {
@@ -418,4 +435,10 @@ struct TestNode {
 pub struct TestRow {
     pub bricks: Vec<TestBrick>,
     pub transverse: f64,
+}
+
+struct TestText {
+    color: String,
+    font: FontSpec,
+    text: String,
 }

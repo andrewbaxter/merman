@@ -15,6 +15,7 @@ use {
             ErrorKindEmptyGroup,
             ErrorKindGroupChildDoesntExist,
             ErrorKindKeyInvalidForGroupMember,
+            ErrorKindLinkModuleNotString,
             ErrorKindMissingBack,
             ErrorKindNonKeyInvalidAtLocation,
             ErrorKindNonexistentDefaultSelection,
@@ -23,6 +24,7 @@ use {
             ErrorKindReservedAtomTypeId,
             ErrorKindTypeCircularReference,
             ErrorKindUnknownStyle,
+            ErrorKindUnknownTextOverlay,
             ErrorKindUnusedBackData,
             MultiError,
         },
@@ -40,6 +42,7 @@ use {
             SpecFront,
             SpecFrontArray,
             SpecFrontPrimitive,
+            SpecLink,
             SpecMark,
             SpecObbox,
             SpecPadding,
@@ -48,6 +51,7 @@ use {
             SpecSplit,
             SpecSymbol,
             SpecSyntax,
+            SpecTextOverlay,
             SpecTheme,
             SpecType,
             default_invalid_style,
@@ -220,6 +224,7 @@ pub struct Syntax {
     pub groups: HashMap<String, Vec<TypeId>>,
     pub spec_root: SpecSyntaxSettings,
     pub styles: Vec<Style>,
+    pub text_overlays: Vec<SpecTextOverlay>,
     pub type_gap: TypeId,
     pub type_gap_pair: TypeId,
     pub type_json_root: TypeId,
@@ -263,6 +268,7 @@ impl Syntax {
         struct StyleTable {
             ids: HashMap<String, StyleId>,
             invalid: StyleId,
+            overlays: HashMap<String, TextOverlayId>,
         }
 
         impl StyleTable {
@@ -541,6 +547,38 @@ impl Syntax {
             if let Some(field) = &t.import {
                 check_field(errors, &format!("{}.import", path), field, FieldKind::Atom);
             }
+            if let Some(field) = &t.transparent {
+                check_field(errors, &format!("{}.transparent", path), field, FieldKind::Atom);
+            }
+            if let Some(field) = &t.annotation {
+                let want = match fields.get(field) {
+                    Some(FieldKind::Array) => FieldKind::Array,
+                    _ => FieldKind::Atom,
+                };
+                check_field(errors, &format!("{}.annotation", path), field, want);
+            }
+            match &t.link {
+                None => { },
+                Some(SpecLink::Url(link)) => {
+                    check_field(errors, &format!("{}.link.url", path), &link.url, FieldKind::Primitive);
+                },
+                Some(SpecLink::Element(link)) => {
+                    check_field(errors, &format!("{}.link.element", path), &link.element, FieldKind::Primitive);
+                    if let Some(module) = &link.module {
+                        check_field(errors, &format!("{}.link.module", path), module, FieldKind::Array);
+                    }
+                },
+            }
+            let text_overlay = t.text_overlay.as_ref().map(|name| match styles.overlays.get(name) {
+                Some(id) => *id,
+                None => {
+                    errors.multi_error_add(
+                        format!("{}.text_overlay", path),
+                        ErrorKind::UnknownTextOverlay(ErrorKindUnknownTextOverlay { overlay: name.clone() }),
+                    );
+                    return 0;
+                },
+            });
             for (id, _) in &fields {
                 if !used.contains(id) {
                     errors.multi_error_add(
@@ -606,6 +644,10 @@ impl Syntax {
                 depth_score: t.depth_score,
                 scope: t.scope,
                 import: t.import,
+                annotation: t.annotation,
+                link: t.link,
+                text_overlay: text_overlay,
+                transparent: t.transparent,
                 alignments: t.alignments.into_iter().collect(),
                 back: t.back,
                 front: front,
@@ -648,7 +690,9 @@ impl Syntax {
         // Styles
         let mut styles = vec![Style {
             font: FontSpec {
+                bold: false,
                 family: theme.font_family.clone(),
+                italic: false,
                 size: theme.font_size * to_pixels,
             },
             color: theme.text_color.clone(),
@@ -663,7 +707,9 @@ impl Syntax {
             style_ids.insert(name.clone(), styles.len());
             styles.push(Style {
                 font: FontSpec {
+                    bold: s.bold,
                     family: s.font_family.clone().unwrap_or_else(|| theme.font_family.clone()),
+                    italic: s.italic,
                     size: s.font_size.unwrap_or(theme.font_size) * to_pixels,
                 },
                 color: s.color.clone(),
@@ -673,9 +719,21 @@ impl Syntax {
             });
         }
         let invalid = style_ids[STYLE_INVALID];
+        let mut text_overlays = vec![];
+        let mut overlay_ids = HashMap::new();
+        {
+            for (name, o) in theme.text_overlays.clone() {
+                overlay_ids.insert(name, text_overlays.len());
+                text_overlays.push(SpecTextOverlay {
+                    font_size: o.font_size.map(|size| size * to_pixels),
+                    ..o
+                });
+            }
+        }
         let style_table = StyleTable {
             ids: style_ids,
             invalid: invalid,
+            overlays: overlay_ids,
         };
 
         // Types
@@ -694,6 +752,10 @@ impl Syntax {
                 depth_score: 0,
                 scope: None,
                 import: None,
+                annotation: None,
+                link: None,
+                text_overlay: None,
+                transparent: None,
                 alignments: root.alignments,
                 back: root.back,
                 front: root.front,
@@ -745,6 +807,10 @@ impl Syntax {
             depth_score: 0,
             scope: None,
             import: None,
+            annotation: None,
+            link: None,
+            text_overlay: None,
+            transparent: None,
             alignments: BTreeMap::new(),
             back: back,
             front: front,
@@ -1047,6 +1113,7 @@ impl Syntax {
                         path: &str,
                         spec_groups: &HashMap<&String, &Vec<String>>,
                         type_ids: &HashMap<String, TypeId>,
+                        json_group: &[TypeId],
                         stack: &mut Vec<String>,
                         seen: &mut HashSet<TypeId>,
                         out: &mut Vec<TypeId>,
@@ -1055,6 +1122,14 @@ impl Syntax {
                         if let Some(t) = type_ids.get(member) {
                             if seen.insert(*t) {
                                 out.push(*t);
+                            }
+                            return;
+                        }
+                        if member == GROUP_JSON {
+                            for t in json_group {
+                                if seen.insert(*t) {
+                                    out.push(*t);
+                                }
                             }
                             return;
                         }
@@ -1071,7 +1146,7 @@ impl Syntax {
                             }
                             stack.push(member.to_string());
                             for m in members.iter() {
-                                walk(errors, path, spec_groups, type_ids, stack, seen, out, m);
+                                walk(errors, path, spec_groups, type_ids, json_group, stack, seen, out, m);
                             }
                             stack.pop();
                             return;
@@ -1084,7 +1159,17 @@ impl Syntax {
                         );
                     }
 
-                    walk(&mut errors, &path, &spec_groups, &type_ids, &mut stack, &mut seen, &mut out, m);
+                    walk(
+                        &mut errors,
+                        &path,
+                        &spec_groups,
+                        &type_ids,
+                        &json_group,
+                        &mut stack,
+                        &mut seen,
+                        &mut out,
+                        m,
+                    );
                 }
                 if out.is_empty() {
                     errors.multi_error_add(
@@ -1187,6 +1272,25 @@ impl Syntax {
                 errors.multi_error_add(&path, ErrorKind::RootBackIsKey);
             }
             check_back_refs(&mut errors, &format!("{}.back", path), &groups, &types, &t.back);
+            if let Some(SpecLink::Element(link)) = &t.link {
+                if let Some(module) = &link.module {
+                    let element = match crate::cursor::back_of_field(&t.back, module) {
+                        Some(SpecBack::Array(a) | SpecBack::SubArray(a)) => Some(&a.element),
+                        Some(SpecBack::Optional(a)) => Some(&a.element),
+                        _ => None,
+                    };
+                    for m in element.and_then(|e| groups.get(e)).into_iter().flatten() {
+                        if !matches!(types[*m].back, SpecBack::String(_)) {
+                            errors.multi_error_add(
+                                format!("{}.link.module", path),
+                                ErrorKind::LinkModuleNotString(
+                                    ErrorKindLinkModuleNotString { atom_type: types[*m].id.clone() },
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
         }
         if !errors.multi_error_is_empty() {
             return Err(errors);
@@ -1207,6 +1311,7 @@ impl Syntax {
             types: types,
             groups: groups,
             styles: styles,
+            text_overlays: text_overlays,
             type_gap: type_gap,
             type_json_root: type_json_root,
             type_gap_pair: type_gap_pair,
@@ -1218,13 +1323,39 @@ impl Syntax {
         return &self.styles[id];
     }
 
+    pub fn syntax_style_overlaid(&self, id: StyleId, overlays: &[TextOverlayId]) -> Style {
+        let mut out = self.styles[id].clone();
+        for overlay in overlays {
+            let overlay = &self.text_overlays[*overlay];
+            if let Some(bold) = overlay.bold {
+                out.font.bold = bold;
+            }
+            if let Some(color) = &overlay.color {
+                out.color = color.clone();
+            }
+            if let Some(family) = &overlay.font_family {
+                out.font.family = family.clone();
+            }
+            if let Some(size) = overlay.font_size {
+                out.font.size = size;
+            }
+            if let Some(italic) = overlay.italic {
+                out.font.italic = italic;
+            }
+        }
+        return out;
+    }
+
     pub fn syntax_type(&self, id: TypeId) -> &TypeDef {
         return &self.types[id];
     }
 }
 
+pub type TextOverlayId = usize;
+
 pub struct TypeDef {
     pub alignments: Vec<(String, SpecAlignment)>,
+    pub annotation: Option<String>,
     pub associate_forward: bool,
     pub auto_choose_unambiguous: bool,
     pub back: SpecBack,
@@ -1236,11 +1367,14 @@ pub struct TypeDef {
     pub id: String,
     pub import: Option<String>,
     pub is_pair: bool,
+    pub link: Option<SpecLink>,
     pub name: String,
     pub patterns: HashMap<String, Rc<PatternMatcher>>,
     pub precedence: i64,
     pub scope: Option<SpecScope>,
     pub suffix_on_pattern_mismatch: bool,
+    pub text_overlay: Option<TextOverlayId>,
+    pub transparent: Option<String>,
 }
 
 pub type TypeId = usize;

@@ -485,6 +485,44 @@ fn patterns_decide_types_when_reading_but_never_stop_a_file_loading() {
 }
 
 #[test]
+fn text_overlays_follow_an_atom_into_and_out_of_its_container() {
+    let syntax =
+        r##"{
+  "groups": [{"id": "expr", "members": ["num", "bang"]}],
+  "root": {
+    "back": {"fixed_record": [{"key": "body", "value": {"array": {"id": "body", "element": "expr"}}}]},
+    "front": [{"array": {"field": "body", "suffix": [{"text": {"text": ";"}}]}}]
+  },
+  "types": [
+    {"id": "num", "back": {"fixed_record": [{"key": "num", "value": {"number": {"id": "value"}}}]}, "front": [{"primitive": {"field": "value"}}]},
+    {"id": "bang", "text_overlay": "comment_strong", "back": {"fixed_record": [{"key": "bang", "value": {"atom": {"id": "a", "type": "expr"}}}]}, "front": [{"atom": {"field": "a"}}, {"symbol": {"text": {"text": "!"}}}]}
+  ]
+}"##;
+    let bold = |e: &Editor, text: &str| {
+        let rows = e.display.display_test_rows();
+        let brick = rows.iter().flat_map(|r| r.bricks.iter()).find(|b| b.text == text).expect("brick shown");
+        return brick.font.bold;
+    };
+    let mut e = Editor::new(syntax, r#"{"body": [{"num": 1}]}"#);
+    assert!(!bold(&e, "1"));
+    e.press('j');
+    assert!(e.press('s'));
+    e.type_text("!");
+    assert_eq!(e.json_text(), r#"{"body":[{"__suffix_gap":{"text":"","preceding":[{"bang":{"num":1}}]}}]}"#);
+    settle(&mut e.ctx);
+    assert!(bold(&e, "1"), "the moved number takes its new container's overlay");
+    assert!(bold(&e, "!"));
+    e.undo();
+    assert_eq!(e.json_text(), r#"{"body":[{"__suffix_gap":{"text":"","preceding":[{"num":1}]}}]}"#);
+    settle(&mut e.ctx);
+    assert!(!bold(&e, "1"), "and loses it when moved back out");
+    e.undo();
+    assert_eq!(e.json_text(), r#"{"body":[{"num":1}]}"#);
+    settle(&mut e.ctx);
+    assert!(!bold(&e, "1"));
+}
+
+#[test]
 fn typing_a_newline_splits_the_line() {
     let mut e = Editor::new(JSON_SYNTAX, r#"{"a": "hi"}"#);
     for key in ['l', 'l', 'l', 'j', 'l'] {

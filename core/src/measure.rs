@@ -10,14 +10,24 @@ pub struct FontMetrics {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FontSpec {
+    pub bold: bool,
     pub family: String,
+    pub italic: bool,
     pub size: f64,
 }
 
 impl FontSpec {
     /// CSS shorthand as used by canvas and the renderer.
     pub fn font_css(&self) -> String {
-        return format!("{}px {}", self.size, self.family);
+        return format!("{}{}{}px {}", if self.italic {
+            "italic "
+        } else {
+            ""
+        }, if self.bold {
+            "bold "
+        } else {
+            ""
+        }, self.size, self.family);
     }
 }
 

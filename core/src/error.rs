@@ -42,9 +42,13 @@ impl Display for Error {
             ErrorKind::UnknownAction(_) => "action doesn't exist",
             ErrorKind::AmbiguousKeyBinding(_) => "key binding runs two actions on one cursor",
             ErrorKind::ShadowedKeyBinding(_) => "key binding can never fire",
+            ErrorKind::UnknownTextOverlay(_) => "text overlay doesn't exist",
+            ErrorKind::LinkModuleNotString(_) => "a link's module field holds atoms that aren't a single string",
         };
         let values: Vec<(&'static str, String)> = match &self.kind {
             ErrorKind::UnknownStyle(e) => vec![("style", e.style.clone())],
+            ErrorKind::UnknownTextOverlay(e) => vec![("overlay", e.overlay.clone())],
+            ErrorKind::LinkModuleNotString(e) => vec![("atomType", e.atom_type.clone())],
             ErrorKind::NotTransverse(e) => vec![
                 ("converse", format!("{:?}", e.converse)),
                 ("transverse", format!("{:?}", e.transverse)),
@@ -118,6 +122,7 @@ pub enum ErrorKind {
     GroupChildDoesntExist(ErrorKindGroupChildDoesntExist),
     KeyInvalidAtLocation,
     KeyInvalidForGroupMember(ErrorKindKeyInvalidForGroupMember),
+    LinkModuleNotString(ErrorKindLinkModuleNotString),
     MissingBack(ErrorKindMissingBack),
     NonexistentDefaultSelection(ErrorKindNonexistentDefaultSelection),
     NonKeyInvalidAtLocation(ErrorKindNonKeyInvalidAtLocation),
@@ -129,6 +134,7 @@ pub enum ErrorKind {
     TypeCircularReference(ErrorKindTypeCircularReference),
     UnknownAction(ErrorKindUnknownAction),
     UnknownStyle(ErrorKindUnknownStyle),
+    UnknownTextOverlay(ErrorKindUnknownTextOverlay),
     UnusedBackData(ErrorKindUnusedBackData),
 }
 
@@ -192,6 +198,11 @@ pub struct ErrorKindKeyInvalidForGroupMember {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindLinkModuleNotString {
+    pub atom_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ErrorKindMissingBack {
     pub field: String,
 }
@@ -245,6 +256,11 @@ pub struct ErrorKindUnknownAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ErrorKindUnknownStyle {
     pub style: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorKindUnknownTextOverlay {
+    pub overlay: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

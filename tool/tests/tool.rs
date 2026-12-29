@@ -22,6 +22,233 @@ use {
 };
 
 #[test]
+fn annotations_are_transparent_to_patterns() {
+    let dir = workspace("annotations_patterns");
+    let mut ids = Ids(0);
+    let plain = {
+        let f = ids.name("f");
+        let x = ids.name("x");
+        ids.call(f, x)
+    };
+    let commented = {
+        let f = ids.name("f");
+        let y = ids.name("y");
+        let call = ids.call(f, y);
+        ids.attached(vec![comment("about the call")], call)
+    };
+    let sequence = {
+        let a = ids.name("a");
+        let note = ids.standalone(comment("between"));
+        let b = ids.name("b");
+        ids.seq(vec![a, note, b])
+    };
+    let module = json!({
+        "v1":[ids.bind("p", plain), ids.bind("q", commented), ids.bind("s", sequence)]
+    });
+    file_write(&dir, "m.atz", &module);
+    let bind_of_call = r#"{"variant": {"bind": {"value": {"variant": {"call": {"$hole": "c"}}}}}}"#;
+    let found = json_out(&run(&dir, &["find", "m.atz", bind_of_call], ""));
+    assert_eq!(found.as_array().unwrap().len(), 2, "{}", found);
+    let pair = r#"{"variant": {"seq": [{"$hole": "a"}, {"$hole": "b"}]}}"#;
+    assert_eq!(json_out(&run(&dir, &["find", "m.atz", pair], "")).as_array().unwrap().len(), 1);
+    for pattern in [bind_of_call, pair] {
+        let out = run(&dir, &["replace", "m.atz", pattern, r#"{"$hole": "a"}"#, "--all"], "");
+        assert_ne!(out.code, 0, "{}", pattern);
+        assert!(out.stderr.contains("annotations"), "{}", out.stderr);
+        assert_eq!(show(&dir, "m.atz"), module);
+    }
+    let out =
+        run(
+            &dir,
+            &[
+                "replace",
+                "m.atz",
+                r#"{"id": {"$hole": "i"}, "variant": {"call": {"func": {"$hole": "f"}, "arg": {"$hole": "a"}}}}"#,
+                r#"{"id": {"$hole": "i"}, "variant": {"call": {"func": {"$hole": "a"}, "arg": {"$hole": "f"}}}}"#,
+                "--all",
+            ],
+            "",
+        );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let edited = show(&dir, "m.atz");
+    let kept = &edited["v1"][1]["variant"]["bind"]["value"];
+    assert_eq!(kept["id"], module["v1"][1]["variant"]["bind"]["value"]["id"]);
+    assert_eq!(kept["variant"]["annotation_attached"]["annotations"], json!([comment("about the call")]));
+    assert_eq!(
+        kept["variant"]["annotation_attached"]["child"]["variant"]["call"]["func"]["variant"]["scope_use"]["variant"]["literal"]["str"],
+        "y"
+    );
+    file_write(&dir, "m.atz", &module);
+    let out =
+        run(
+            &dir,
+            &[
+                "delete-matching",
+                "m.atz",
+                r#"{"variant": {"call": {"arg": {"variant": {"scope_use": {"variant": {"literal": {"str": "y"}}}}}}}}"#,
+            ],
+            "",
+        );
+    assert_ne!(out.code, 0, "the wrapper of the match is a bind value, not an array element");
+    let out =
+        run(
+            &dir,
+            &["delete-matching", "m.atz", r#"{"variant": {"scope_use": {"variant": {"literal": {"str": "b"}}}}}"#],
+            "",
+        );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let mut commented_b = module.clone();
+    let seq = commented_b["v1"][2]["variant"]["bind"]["value"]["variant"]["seq"].as_array_mut().unwrap();
+    seq[2] = ids.attached(vec![comment("the b")], seq[2].clone());
+    file_write(&dir, "m.atz", &commented_b);
+    let out =
+        run(
+            &dir,
+            &["delete-matching", "m.atz", r#"{"variant": {"scope_use": {"variant": {"literal": {"str": "b"}}}}}"#],
+            "",
+        );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let seq = show(&dir, "m.atz")["v1"][2]["variant"]["bind"]["value"]["variant"]["seq"].clone();
+    assert_eq!(seq.as_array().unwrap().len(), 2, "{}", seq);
+    assert!(!seq.to_string().contains("the b"), "{}", seq);
+}
+
+#[test]
+fn annotations_payloads_are_opaque() {
+    let dir = workspace("annotations_opaque");
+    let mut ids = Ids(0);
+    let payload = json!({
+        "id": 900,
+        "variant": {
+            "call": {
+                "func": {
+                    "id": 901,
+                    "variant": {
+                        "scope_use": {
+                            "id": 902,
+                            "variant": {
+                                "literal": {
+                                    "str": "x"
+                                }
+                            }
+                        }
+                    }
+                },
+                "arg":[1, {
+                    "id": 1
+                }]
+            }
+        }
+    });
+    let own = ids.str("target");
+    let own_id = own["id"].as_i64().unwrap();
+    let child = ids.str("code");
+    let annotated = ids.attached(vec![payload.clone(), comment_link(None, own_id)], child);
+    let loose = ids.standalone(json!({
+        "id": 3,
+        "note": "loose"
+    }));
+    let module = json!({
+        "v1":[ids.bind("t", own), annotated, loose]
+    });
+    file_write(&dir, "m.atz", &module);
+    let checked = run(&dir, &["check", "m.atz"], "");
+    assert_eq!((checked.code, checked.stdout.as_str()), (0, ""), "{}", checked.stdout);
+    let found = json_out(&run(&dir, &["find", "m.atz", r#"{"variant": {"call": {"$hole": "c"}}}"#], ""));
+    assert_eq!(found, json!([]));
+    let found = json_out(&run(&dir, &["find", "m.atz", r#"{"note": {"$hole": "n"}}"#], ""));
+    assert_eq!(found, json!([]));
+    assert_ne!(run(&dir, &["get", "m.atz", "#900"], "").code, 0);
+    let names = json_out(&run(&dir, &["names", "m.atz", "."], ""));
+    assert!(!names.to_string().contains("loose"), "{}", names);
+    let annotated_id = module["v1"][1]["id"].as_i64().unwrap();
+    let out = run(&dir, &["copy", "m.atz", &format!("#{}", annotated_id), ".v1", "into"], "");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let copied = show(&dir, "m.atz");
+    for at in [1, 3] {
+        let annotations = &copied["v1"][at]["variant"]["annotation_attached"]["annotations"];
+        assert_eq!(annotations[0], payload, "payload ids aren't renumbered");
+        assert_eq!(annotations[1], comment_link(None, own_id), "link elements aren't renumbered");
+    }
+    assert_ne!(copied["v1"][3]["id"], copied["v1"][1]["id"]);
+    let checked = run(&dir, &["check", "m.atz"], "");
+    assert_eq!((checked.code, checked.stdout.as_str()), (0, ""), "{}", checked.stdout);
+    let mut changed = module.clone();
+    changed["v1"][1]["variant"]["annotation_attached"]["annotations"][0]["id"] = json!(950);
+    file_write(&dir, "a.atz", &module);
+    file_write(&dir, "b.atz", &changed);
+    let changes = json_out(&run(&dir, &["diff", "a.atz", "b.atz"], ""));
+    let changes = changes.as_array().unwrap();
+    assert!(!changes.is_empty(), "a payload's `id` is content, not an element id");
+    let payload_reference = format!("#{}.variant.annotation_attached.annotations[0]", annotated_id);
+    for change in changes {
+        for side in ["a", "b"] {
+            if let Some(at) = change.get(side) {
+                assert_eq!(at, &json!(payload_reference), "{:?}", changes);
+            }
+        }
+    }
+}
+
+#[test]
+fn annotations_seen_through_by_defs_names_imports_extract() {
+    let dir = workspace("annotations_through");
+    let mut ids = Ids(0);
+    let note = ids.standalone(comment("module note"));
+    let value = ids.str("v");
+    let bind = ids.bind("f", value);
+    let bind_id = bind["id"].as_i64().unwrap();
+    let wrapped = ids.attached(vec![comment("about f")], bind);
+    let mut import = import_local(&mut ids, "x.atz");
+    let entry = &mut import["variant"]["import"]["variant"]["record"][0]["value"];
+    *entry = ids.attached(vec![comment("the source")], entry.clone());
+    let imported = ids.bind("o", import);
+    file_write(&dir, "m.atz", &json!({
+        "v1":[note, wrapped, imported]
+    }));
+    let defs = json_out(&run(&dir, &["defs", "m.atz"], ""));
+    let defs = defs.as_array().unwrap();
+    assert_eq!(defs.len(), 2, "{:?}", defs);
+    assert_eq!(defs[0]["reference"], format!("#{}", bind_id));
+    assert_eq!(defs[0]["type"], "bind_literal");
+    let names = json_out(&run(&dir, &["names", "m.atz", "."], ""));
+    assert!(names.to_string().contains("\"f\""), "{}", names);
+    assert!(!names.to_string().contains("about f"), "{}", names);
+    let imports = json_out(&run(&dir, &["imports", "m.atz"], ""));
+    assert_eq!(imports[0]["source"]["local"], "x.atz", "{}", imports);
+    let mut ids = Ids(100);
+    let first = {
+        let k = ids.str("k");
+        ids.tuple(vec![k])
+    };
+    let first_id = first["id"].as_i64().unwrap();
+    let second = {
+        let k = ids.str("k");
+        let tuple = ids.tuple(vec![k]);
+        ids.attached(vec![comment("same tuple")], tuple)
+    };
+    file_write(&dir, "e.atz", &json!({
+        "v1":[ids.bind("a", first), ids.bind("b", second)]
+    }));
+    let out = run(&dir, &["extract", "e.atz", &format!("#{}", first_id), "t", "--all"], "");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let extracted = show(&dir, "e.atz");
+    assert_eq!(extracted["v1"].as_array().unwrap().len(), 3, "{}", extracted);
+    let kept = &extracted["v1"][2]["variant"]["bind"]["value"]["variant"]["annotation_attached"];
+    assert_eq!(kept["annotations"], json!([comment("same tuple")]), "{}", extracted);
+    assert_eq!(kept["child"]["variant"]["scope_use"]["variant"]["literal"]["str"], "t", "{}", extracted);
+    let wrapper_id = extracted["v1"][2]["variant"]["bind"]["value"]["id"].as_i64().unwrap();
+    let out =
+        run(
+            &dir,
+            &["extract", "e.atz", &format!("#{}.variant.annotation_attached.annotations[0]", wrapper_id), "c"],
+            "",
+        );
+    assert_ne!(out.code, 0);
+    assert!(out.stderr.contains("annotation"), "{}", out.stderr);
+}
+
+#[test]
 fn check_rejects_root_outside_syntax() {
     let dir = workspace("check_root");
     file_write(&dir, "x.atz", &json!({
@@ -31,6 +258,51 @@ fn check_rejects_root_outside_syntax() {
     assert_eq!(out.code, 1);
     let line = &lines(&out)[0];
     assert!(line["error"].as_str().unwrap().contains("doesn't match the syntax"));
+}
+
+#[test]
+fn check_reports_dangling_links() {
+    let dir = workspace("check_links");
+    let mut ids = Ids(500);
+    let other = ids.str("o");
+    let other_id = other["id"].as_i64().unwrap();
+    file_write(&dir, "other.atz", &json!({
+        "v1":[other]
+    }));
+    let mut ids = Ids(0);
+    let own = ids.str("own");
+    let own_id = own["id"].as_i64().unwrap();
+    let links = ids.standalone(json!({
+        "comment":[{
+            "paragraph":[
+                comment_link(None, own_id)["comment"][0]["paragraph"][0].clone(),
+                comment_link(None, 999)["comment"][0]["paragraph"][0].clone(),
+                comment_link(Some("other.atz"), other_id)["comment"][0]["paragraph"][0].clone(),
+                comment_link(Some("other.atz"), 998)["comment"][0]["paragraph"][0].clone(),
+                comment_link(Some("gone.atz"), 1)["comment"][0]["paragraph"][0].clone(),
+            ]
+        }]
+    }));
+    let links_id = links["id"].as_i64().unwrap();
+    file_write(&dir, "m.atz", &json!({
+        "v1":[own, links]
+    }));
+    let out = run(&dir, &["check", "m.atz"], "");
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    let line = &lines(&out)[0];
+    let dangling = line["dangling_links"].as_array().unwrap();
+    assert_eq!(dangling.len(), 3, "{}", line);
+    assert_eq!(
+        dangling.iter().map(|d| (d["module"].clone(), d["element"].clone())).collect::<Vec<_>>(),
+        vec![(Value::Null, json!("999")), (json!("other.atz"), json!("998")), (json!("gone.atz"), json!("1"))]
+    );
+    for d in dangling {
+        assert!(d["reference"].as_str().unwrap().starts_with(&format!("#{}.", links_id)), "{}", d);
+        assert!(d["error"].is_string());
+    }
+    let out = run(&dir, &["check", "other.atz"], "");
+    assert_eq!(out.code, 0, "{}", out.stdout);
+    assert_eq!(out.stdout, "");
 }
 
 #[test]
@@ -44,6 +316,43 @@ fn check_reports_each_bad_file_and_goes_on() {
     assert_eq!(found.len(), 1);
     assert!(found[0]["file"].as_str().unwrap().ends_with("a_bad.atz"));
     assert!(found[0]["error"].is_string());
+}
+
+fn comment(text: &str) -> Value {
+    return json!({
+        "comment":[{
+            "paragraph":[{
+                "text": text
+            }]
+        }]
+    });
+}
+
+fn comment_link(module: Option<&str>, element: i64) -> Value {
+    return json!({
+        "comment":[{
+            "paragraph":[{
+                "link": {
+                    "target": {
+                        "code": {
+                            "module": match module {
+                                Some(module) => json !({
+                                    "some": module
+                                }),
+                                None => json !({
+                                    "none": null
+                                }),
+                            },
+                            "element": element
+                        }
+                    },
+                    "inlines":[{
+                        "text": "see"
+                    }]
+                }
+            }]
+        }]
+    });
 }
 
 #[test]
@@ -186,6 +495,44 @@ fn dups_reports_each_bad_file_and_goes_on() {
     assert_eq!(found[1]["nodes"], 12);
 }
 
+#[test]
+fn dups_strips_annotations() {
+    let dir = workspace("dups_annotations");
+    let mut ids = Ids(0);
+    let f = function(&mut ids, "f", "a", "x");
+    let mut k = function(&mut ids, "k", "b", "x");
+    let free = function(&mut ids, "m", "c", "y");
+    let plain = json!({
+        "v1":[f.clone(), k.clone(), free.clone()]
+    });
+    {
+        let seq = k["variant"]["bind"]["value"]["variant"]["seq"].as_array_mut().unwrap();
+        let value = seq[0]["variant"]["bind"]["value"].clone();
+        seq[0]["variant"]["bind"]["value"] = ids.attached(vec![comment("calls g")], value);
+        seq.insert(1, ids.standalone(comment("then h")));
+    }
+    file_write(&dir, "plain.atz", &plain);
+    file_write(&dir, "m.atz", &json!({
+        "v1":[f, k, free]
+    }));
+    let baseline = &lines(&run(&dir, &["dups", "plain.atz", "--min", "5"], ""))[0];
+    let line = &lines(&run(&dir, &["dups", "m.atz", "--min", "5"], ""))[0];
+    assert_eq!(line["nodes"], baseline["nodes"], "{}", line);
+    assert_eq!(line["largest_repeat_alpha"], 16, "{}", line);
+    assert_eq!(line["repeats_alpha"][0]["count"], 2, "{}", line);
+    let long = "a comment long enough to be a repeat many times over if comments counted";
+    let mut ids = Ids(0);
+    let notes = vec![ids.standalone(comment(long)), ids.standalone(comment(long)), ids.str("x")];
+    file_write(&dir, "notes.atz", &json!({
+        "v1": notes
+    }));
+    let line = &lines(&run(&dir, &["dups", "notes.atz", "--min", "1"], ""))[0];
+    assert_eq!(line["nodes"], 1, "{}", line);
+    assert_eq!(line["top_level"], 1, "{}", line);
+    assert_eq!(line["repeats"], json!([]), "{}", line);
+    assert_eq!(line["repeats_alpha"], json!([]), "{}", line);
+}
+
 fn file_write(dir: &Path, name: &str, value: &Value) -> PathBuf {
     let path = dir.join(name);
     let compression = if name.ends_with(".atz") {
@@ -313,6 +660,18 @@ fn id_key_comes_from_the_syntax() {
 struct Ids(i64);
 
 impl Ids {
+    fn attached(&mut self, annotations: Vec<Value>, child: Value) -> Value {
+        return json!({
+            "id": self.next(),
+            "variant": {
+                "annotation_attached": {
+                    "annotations": annotations,
+                    "child": child
+                }
+            }
+        });
+    }
+
     fn bind(&mut self, name: &str, value: Value) -> Value {
         return json!({
             "id": self.next(),
@@ -356,6 +715,15 @@ impl Ids {
             "id": self.next(),
             "variant": {
                 "seq": elements
+            }
+        });
+    }
+
+    fn standalone(&mut self, annotation: Value) -> Value {
+        return json!({
+            "id": self.next(),
+            "variant": {
+                "annotation_standalone": annotation
             }
         });
     }
@@ -526,6 +894,36 @@ fn json_out(run: &Run) -> Value {
 
 fn lines(run: &Run) -> Vec<Value> {
     return run.stdout.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+}
+
+#[test]
+fn merge_seals_annotation_payloads() {
+    let dir = workspace("merge_payloads");
+    let mut ids = Ids(0);
+    let child = ids.str("x");
+    let annotated = ids.attached(vec![json!({
+        "id": 1,
+        "note": "base"
+    })], child);
+    let base = json!({
+        "v1":[annotated]
+    });
+    let mut ours = base.clone();
+    ours["v1"][0]["variant"]["annotation_attached"]["child"]["variant"]["literal"]["str"] = json!("y");
+    let mut theirs = base.clone();
+    theirs["v1"][0]["variant"]["annotation_attached"]["annotations"][0]["note"] = json!("theirs");
+    file_write(&dir, "base.atz", &base);
+    file_write(&dir, "ours.atz", &ours);
+    file_write(&dir, "theirs.atz", &theirs);
+    let out = run(&dir, &["merge", "base.atz", "ours.atz", "theirs.atz", "m.atz"], "");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let merged = show(&dir, "ours.atz");
+    let attached = &merged["v1"][0]["variant"]["annotation_attached"];
+    assert_eq!(attached["annotations"][0], json!({
+        "id": 1,
+        "note": "theirs"
+    }));
+    assert_eq!(attached["child"]["variant"]["literal"]["str"], "y");
 }
 
 #[test]
@@ -732,9 +1130,11 @@ fn sexpr_patterns_match_atoms_of_their_type() {
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert_eq!(out.stdout.lines().count(), 4, "{}", out.stdout);
     let out = run(&dir, &["find", "a.atz", "\"b\"", "--sexpr"], "");
+    assert_ne!(out.code, 0, "a bare string at the top level is also a comment or JSON string");
+    let out = run(&dir, &["find", "a.atz", "(literal_str \"b\")", "--sexpr"], "");
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert_eq!(out.stdout.lines().map(|l| l.split_once(' ').unwrap().1).collect::<Vec<_>>(), vec!["\"b\""]);
-    let out = run(&dir, &["replace", "a.atz", "\"b\"", "\"q\"", "--sexpr"], "");
+    let out = run(&dir, &["replace", "a.atz", "(literal_str \"b\")", "(literal_str \"q\")", "--sexpr"], "");
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert_eq!(run(&dir, &["get", "a.atz", "#.v1[1]", "--sexpr"], "").stdout, "(bind_literal b \"q\")\n");
 }

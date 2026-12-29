@@ -12,6 +12,7 @@ pub mod direction;
 pub mod display;
 pub mod document;
 pub mod edit;
+pub mod elements;
 pub mod environment;
 pub mod error;
 pub mod gap;

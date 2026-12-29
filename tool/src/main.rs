@@ -30,6 +30,7 @@ use {
             Document,
             Field,
         },
+        elements::ElementKeys,
         matcher::{
             match_document_strict,
             source_parse,
@@ -46,12 +47,11 @@ use {
         spec::{
             SpecBack,
             SpecCompression,
+            SpecLink,
             SpecScope,
             SpecSyntax,
         },
         syntax::{
-            GROUP_JSON,
-            GROUP_JSON_PAIRS,
             Syntax,
             TypeId,
         },
@@ -351,7 +351,7 @@ fn load(syntaxes: &mut Syntaxes, file: &Path) -> Result<Loaded, loga::Error> {
 
 fn load_source(syntaxes: &mut Syntaxes, file: &Path) -> Result<(Loaded, Value), loga::Error> {
     let file = std::fs::canonicalize(file).context_with("Error resolving file", ea!(file = file.display()))?;
-    let (syntax, id_key, compression) = syntax_of(syntaxes, &file)?;
+    let (syntax, keys, compression) = syntax_of(syntaxes, &file)?;
     let value =
         source_parse(
             &read_document(&file, compression)?,
@@ -371,7 +371,7 @@ fn load_source(syntaxes: &mut Syntaxes, file: &Path) -> Result<(Loaded, Value), 
         compression: compression,
         document: document,
         file: file,
-        id_key: id_key,
+        keys: keys,
         syntax: syntax,
     }, value));
 }
@@ -380,7 +380,7 @@ struct Loaded {
     compression: SpecCompression,
     document: Document,
     file: PathBuf,
-    id_key: Option<String>,
+    keys: Rc<ElementKeys>,
     syntax: Rc<Syntax>,
 }
 
@@ -453,6 +453,17 @@ fn main() {
                 out.extend(found);
             }
             return Ok(out);
+        }
+
+        fn atom_code(syntax: &Syntax, document: &Document, atom: AtomId) -> AtomId {
+            let mut at = atom;
+            while let Some(field) = &syntax.syntax_type(document.document_atom(at).type_).transparent {
+                let Some(Field::Atom(child)) = document.document_atom(at).fields.get(field) else {
+                    panic!("a transparent field is an atom field");
+                };
+                at = *child;
+            }
+            return at;
         }
 
         fn stdin_json() -> Result<Value, loga::Error> {
@@ -566,14 +577,12 @@ fn main() {
                 let loaded = load(&mut syntaxes, &path)?;
                 let (pattern, atom_type) = edit::notation_pattern(&loaded, notation, pattern)?;
                 let mut found = vec![];
-                edit::matches_collect(
-                    loaded.id_key.as_deref(),
-                    &pattern,
-                    &root_serialize(&loaded),
-                    &mut vec![],
-                    &mut found,
-                );
-                found.retain(|(path, _)| edit::match_is_atom(&loaded, path, atom_type));
+                let root = root_serialize(&loaded);
+                edit::matches_collect(&pattern::PatternKeys {
+                    keys: &loaded.keys,
+                    opaque: &loaded.keys.element_keys_opaque(&root),
+                }, &pattern, &root, &mut vec![], &mut found);
+                found.retain(|m| edit::match_is_atom(&loaded, &m.path, atom_type));
                 if found.is_empty() {
                     continue;
                 }
@@ -786,29 +795,32 @@ fn main() {
                 let mut pattern_unread = vec![];
                 for file in files_expand(&[find.file.clone()])? {
                     fn find_walk(
-                        loaded: &Loaded,
+                        keys: &pattern::PatternKeys,
                         pattern: &Value,
                         regex: bool,
                         path: &mut Vec<Segment>,
                         value: &Value,
                         out: &mut Vec<(Vec<Segment>, HashMap<String, Value>, Value)>,
                     ) {
+                        if keys.opaque.contains(&(value as *const Value as usize)) {
+                            return;
+                        }
                         let mut bindings = HashMap::new();
-                        if pattern::pattern_match(loaded.id_key.as_deref(), pattern, value, regex, &mut bindings) {
+                        if pattern::pattern_match(keys, pattern, value, regex, &mut bindings, &mut false) {
                             out.push((path.clone(), bindings, value.clone()));
                         }
                         match value {
                             Value::Object(o) => {
                                 for (k, v) in o {
                                     path.push(Segment::Key(k.clone()));
-                                    find_walk(loaded, pattern, regex, path, v, out);
+                                    find_walk(keys, pattern, regex, path, v, out);
                                     path.pop();
                                 }
                             },
                             Value::Array(a) => {
                                 for (i, v) in a.iter().enumerate() {
                                     path.push(Segment::Index(i));
-                                    find_walk(loaded, pattern, regex, path, v, out);
+                                    find_walk(keys, pattern, regex, path, v, out);
                                     path.pop();
                                 }
                             },
@@ -873,14 +885,16 @@ fn main() {
                         },
                         (None, None) => None,
                     };
-                    let mut path = match &find.within {
+                    let path = match &find.within {
                         Some(within) => reference_path(&loaded, &reference_resolve(&loaded, &within.0)?)?.0,
                         None => vec![],
                     };
-                    let mut root = root_serialize(&loaded);
-                    let value = value_walk(&mut root, &path).take();
+                    let root = root_serialize(&loaded);
                     let mut found = vec![];
-                    find_walk(&loaded, &pattern, find.regex.is_some(), &mut path, &value, &mut found);
+                    find_walk(&pattern::PatternKeys {
+                        keys: &loaded.keys,
+                        opaque: &loaded.keys.element_keys_opaque(&root),
+                    }, &pattern, find.regex.is_some(), &mut path.clone(), value_at(&root, &path), &mut found);
                     found.retain(|(path, _, _)| edit::match_is_atom(&loaded, path, atom_type));
                     for (path, bindings, value) in found {
                         let (reference, id) = reference_at(&loaded, &path, None);
@@ -1241,6 +1255,7 @@ fn main() {
             Command::Check(check) => {
                 let mut failed = false;
                 let mut syntaxes = Syntaxes::default();
+                let mut modules = HashMap::<PathBuf, Result<Loaded, String>>::new();
                 for file in files_expand(&check.files)? {
                     let loaded = match load(&mut syntaxes, &file) {
                         Ok(loaded) => loaded,
@@ -1267,7 +1282,66 @@ fn main() {
                             .collect::<Vec<_>>();
                     let unassigned = counts.iter().filter(|(id, _)| **id < 0).map(|(_, n)| *n).sum::<usize>();
                     let unmatched = unmatched_lines(&loaded.syntax, &loaded.document);
-                    if duplicate.is_empty() && unassigned == 0 && unmatched.is_empty() {
+                    let mut dangling = vec![];
+                    for (index, atom) in loaded.document.atoms.iter().enumerate() {
+                        fn link_missing(target: &Loaded, element: &str) -> Option<String> {
+                            let Ok(id) = element.parse::<i64>() else {
+                                return Some("The link's element isn't an id".to_string());
+                            };
+                            if back_id_locate(&target.syntax, &target.document, id).is_none() {
+                                return Some(format!("No element of {} has id {}", target.file.display(), id));
+                            }
+                            return None;
+                        }
+
+                        let Some(SpecLink::Element(link)) = &loaded.syntax.syntax_type(atom.type_).link else {
+                            continue;
+                        };
+                        let element = loaded.document.document_primitive(index, &link.element);
+                        let module = match &link.module {
+                            Some(field) => {
+                                let Some(Field::Array(children)) = atom.fields.get(field) else {
+                                    panic!("a link's module field is an array field");
+                                };
+                                children.first().map(|child| {
+                                    let Value::String(module) =
+                                        serialize_atom(&loaded.syntax, &loaded.document, *child) else {
+                                            panic!("a link's module serializes to a string");
+                                        };
+                                    return module;
+                                })
+                            },
+                            None => None,
+                        };
+                        let error = match module.as_ref() {
+                            Some(module) => {
+                                let path = loaded.file.parent().unwrap().join(module);
+                                let target =
+                                    modules
+                                        .entry(path.clone())
+                                        .or_insert_with(|| load(&mut syntaxes, &path).map_err(|e| e.to_string()));
+                                match target {
+                                    Ok(target) => link_missing(target, element),
+                                    Err(e) => Some(format!("The module doesn't load: {}", e)),
+                                }
+                            },
+                            None => link_missing(&loaded, element),
+                        };
+                        if let Some(error) = error {
+                            dangling.push(serde_json::json!({
+                                "reference": back_reference(
+                                    &loaded.syntax,
+                                    &loaded.document,
+                                    &Located::Atom(index),
+                                    None,
+                                ).reference_format(),
+                                "module": module,
+                                "element": element,
+                                "error": error
+                            }));
+                        }
+                    }
+                    if duplicate.is_empty() && unassigned == 0 && unmatched.is_empty() && dangling.is_empty() {
                         continue;
                     }
                     failed = true;
@@ -1282,6 +1356,9 @@ fn main() {
                     if !unmatched.is_empty() {
                         line.insert("unmatched".to_string(), serde_json::json!(unmatched));
                     }
+                    if !dangling.is_empty() {
+                        line.insert("dangling_links".to_string(), Value::Array(dangling));
+                    }
                     out!("{}", Value::Object(line));
                 }
                 if failed {
@@ -1290,8 +1367,12 @@ fn main() {
                 return Ok(());
             },
             Command::Dups(d) => {
-                fn node_id(id_key: Option<&str>, value: &Value) -> Option<i64> {
-                    return value.as_object()?.get(id_key?)?.as_i64();
+                fn code_of<'a>(keys: &ElementKeys, value: &'a Value) -> &'a Value {
+                    let mut at = value;
+                    while let Some(child) = keys.element_keys_child(at) {
+                        at = child;
+                    }
+                    return at;
                 }
 
                 fn strings_collect(value: &Value, out: &mut Vec<String>, limit: usize) {
@@ -1342,8 +1423,8 @@ fn main() {
                     struct Shapes<'k> {
                         classes: HashMap<u64, Class>,
                         hasher: std::hash::RandomState,
-                        id_key: Option<&'k str>,
                         imports: &'k HashMap<usize, String>,
+                        keys: &'k ElementKeys,
                         nodes: HashMap<usize, Shape>,
                     }
 
@@ -1359,9 +1440,14 @@ fn main() {
                     }
 
                     fn shape_walk(shapes: &mut Shapes, value: &Value) -> (u64, usize) {
+                        let value = code_of(shapes.keys, value);
                         let mut hasher = shapes.hasher.build_hasher();
                         let mut size = 0;
                         match value {
+                            _ if shapes.keys.element_keys_standalone(value) => {
+                                5u8.hash(&mut hasher);
+                                return (hasher.finish(), 0);
+                            },
                             _ if shapes.imports.contains_key(&(value as *const Value as usize)) => {
                                 4u8.hash(&mut hasher);
                                 shapes.imports[&(value as *const Value as usize)].hash(&mut hasher);
@@ -1369,7 +1455,7 @@ fn main() {
                             Value::Object(o) => {
                                 0u8.hash(&mut hasher);
                                 for (k, v) in o {
-                                    if shapes.id_key == Some(k.as_str()) {
+                                    if shapes.keys.id.as_deref() == Some(k.as_str()) {
                                         continue;
                                     }
                                     k.hash(&mut hasher);
@@ -1380,7 +1466,7 @@ fn main() {
                             },
                             Value::Array(a) => {
                                 1u8.hash(&mut hasher);
-                                for v in a {
+                                for v in a.iter().filter(|v| !shapes.keys.element_keys_standalone(v)) {
                                     let (h, s) = shape_walk(shapes, v);
                                     h.hash(&mut hasher);
                                     size += s;
@@ -1392,7 +1478,7 @@ fn main() {
                             },
                         }
                         let hash = hasher.finish();
-                        if let Some(id) = node_id(shapes.id_key, value) {
+                        if let Some(id) = shapes.keys.element_keys_id(value) {
                             size += 1;
                             shapes.nodes.insert(value as *const Value as usize, Shape {
                                 hash: hash,
@@ -1455,16 +1541,21 @@ fn main() {
                         alpha: &'r mut Alpha,
                         file: AlphaFile,
                         file_index: usize,
-                        id_key: Option<&'r str>,
                         imports: &'r HashMap<usize, String>,
+                        keys: &'r ElementKeys,
                         names: Vec<(&'a str, Role)>,
                         roles: &'r HashMap<usize, Role>,
                     }
 
                     fn alpha_walk<'a>(walk: &mut AlphaWalk<'a, '_>, value: &'a Value) -> (u64, usize) {
+                        let value = code_of(walk.keys, value);
                         let mut hasher = walk.alpha.hasher.build_hasher();
+                        if walk.keys.element_keys_standalone(value) {
+                            5u8.hash(&mut hasher);
+                            return (hasher.finish(), 0);
+                        }
                         let start = walk.names.len();
-                        let id = node_id(walk.id_key, value);
+                        let id = walk.keys.element_keys_id(value);
                         let slot = id.map(|id| {
                             walk.file.hashes.push(0);
                             walk.file.ids.push(id);
@@ -1480,7 +1571,7 @@ fn main() {
                             Value::Object(o) => {
                                 0u8.hash(&mut hasher);
                                 for (k, v) in o {
-                                    if walk.id_key == Some(k.as_str()) {
+                                    if walk.keys.id.as_deref() == Some(k.as_str()) {
                                         continue;
                                     }
                                     k.hash(&mut hasher);
@@ -1491,7 +1582,7 @@ fn main() {
                             },
                             Value::Array(a) => {
                                 1u8.hash(&mut hasher);
-                                for v in a {
+                                for v in a.iter().filter(|v| !walk.keys.element_keys_standalone(v)) {
                                     let (h, s) = alpha_walk(walk, v);
                                     h.hash(&mut hasher);
                                     size += s;
@@ -1550,7 +1641,7 @@ fn main() {
                             continue;
                         },
                     };
-                    let id_key = loaded.id_key.as_deref();
+                    let keys = &*loaded.keys;
                     let (roles, imports) = {
                         let at = |path: &[Segment]| {
                             let mut at = &root;
@@ -1572,7 +1663,7 @@ fn main() {
                                 target.extend(field_segments(&loaded.syntax, &loaded.document, atom, field).0);
                                 imports.insert(
                                     at(&path) as *const Value as usize,
-                                    pattern::strip_ids(id_key, at(&target)).to_string(),
+                                    keys.element_keys_shape(at(&target)).to_string(),
                                 );
                             }
                             let (role, field) = match &type_.scope {
@@ -1588,8 +1679,8 @@ fn main() {
                     };
                     let mut shapes = Shapes {
                         hasher: alpha.hasher.clone(),
-                        id_key: id_key,
                         imports: &imports,
+                        keys: keys,
                         nodes: HashMap::new(),
                         classes: HashMap::new(),
                     };
@@ -1608,8 +1699,12 @@ fn main() {
                         let mut at = &root;
                         loop {
                             match at {
-                                Value::Array(a) => break a.iter().collect::<Vec<_>>(),
-                                Value::Object(o) if o.len() == 1 && node_id(id_key, at).is_none() => at =
+                                Value::Array(a) => break a
+                                    .iter()
+                                    .filter(|t| !keys.element_keys_standalone(t))
+                                    .map(|t| code_of(keys, t))
+                                    .collect::<Vec<_>>(),
+                                Value::Object(o) if o.len() == 1 && keys.element_keys_id(at).is_none() => at =
                                     o.values().next().unwrap(),
                                 _ => break vec![&root],
                             }
@@ -1621,7 +1716,7 @@ fn main() {
                         if size > largest_top.0 {
                             let mut names = vec![];
                             strings_collect(t, &mut names, 3);
-                            largest_top = (size, node_id(id_key, t), names);
+                            largest_top = (size, keys.element_keys_id(t), names);
                         }
                     }
                     let share = |copied: usize| if total == 0 {
@@ -1665,13 +1760,13 @@ fn main() {
                             sizes: vec![],
                         },
                         file_index: file_index,
-                        id_key: id_key,
                         imports: &imports,
+                        keys: keys,
                         names: vec![],
                         roles: &roles,
                     };
                     alpha_walk(&mut walk, &root);
-                    results.push(Ok((json, walk.file, total, largest_top.0, loaded.id_key.clone())));
+                    results.push(Ok((json, walk.file, total, largest_top.0, loaded.keys.clone())));
                 }
                 let mut failed = false;
                 let mut errored = false;
@@ -1683,30 +1778,34 @@ fn main() {
                     fn nodes_by_id<
                         'a,
                     >(
-                        id_key: Option<&str>,
+                        keys: &ElementKeys,
                         value: &'a Value,
                         wanted: &HashSet<i64>,
                         out: &mut HashMap<i64, &'a Value>,
                     ) {
-                        if let Some(id) = node_id(id_key, value).filter(|id| wanted.contains(id)) {
+                        let value = code_of(keys, value);
+                        if keys.element_keys_standalone(value) {
+                            return;
+                        }
+                        if let Some(id) = keys.element_keys_id(value).filter(|id| wanted.contains(id)) {
                             out.entry(id).or_insert(value);
                         }
                         match value {
                             Value::Object(o) => {
                                 for v in o.values() {
-                                    nodes_by_id(id_key, v, wanted, out);
+                                    nodes_by_id(keys, v, wanted, out);
                                 }
                             },
                             Value::Array(a) => {
                                 for v in a {
-                                    nodes_by_id(id_key, v, wanted, out);
+                                    nodes_by_id(keys, v, wanted, out);
                                 }
                             },
                             _ => { },
                         }
                     }
 
-                    let (mut json, alpha_file, total, largest_top, id_key) = match result {
+                    let (mut json, alpha_file, total, largest_top, keys) = match result {
                         Ok(found) => found,
                         Err(e) => {
                             errored = true;
@@ -1815,7 +1914,7 @@ fn main() {
                         ).context_with("Error parsing file", ea!(file = file.display()))?
                     };
                     let mut nodes = HashMap::new();
-                    nodes_by_id(id_key.as_deref(), &root, &shown.iter().map(|r| r.example).collect(), &mut nodes);
+                    nodes_by_id(&keys, &root, &shown.iter().map(|r| r.example).collect(), &mut nodes);
                     json.insert("copies_alpha_share".to_string(), serde_json::json!((share * 1000.).round() / 1000.));
                     json.insert("largest_repeat_alpha".to_string(), largest_repeat.into());
                     json.insert(
@@ -1872,13 +1971,16 @@ fn main() {
             Command::Names(n) => {
                 let loaded = load(&mut Syntaxes::default(), &n.file.0)?;
                 let (path, _) = reference_path(&loaded, &reference_resolve(&loaded, &n.reference.0)?)?;
-                let mut root = root_serialize(&loaded);
-                let value = value_walk(&mut root, &path).take();
+                let root = root_serialize(&loaded);
+                let opaque = loaded.keys.element_keys_opaque(&root);
                 let mut counts: Vec<(String, usize)> = {
                     let mut order = vec![];
                     let mut counts = std::collections::HashMap::<String, usize>::new();
-                    let mut stack = vec![&value];
+                    let mut stack = vec![value_at(&root, &path)];
                     while let Some(v) = stack.pop() {
+                        if opaque.contains(&(v as *const Value as usize)) {
+                            continue;
+                        }
                         match v {
                             Value::String(s) => {
                                 let n = counts.entry(s.clone()).or_insert(0);
@@ -1912,7 +2014,12 @@ fn main() {
                     let root = loaded.document.root;
                     let mut stack = vec![root];
                     while let Some(a) = stack.pop() {
+                        let a = atom_code(&loaded.syntax, &loaded.document, a);
                         let atom = loaded.document.document_atom(a);
+                        let type_ = loaded.syntax.syntax_type(atom.type_);
+                        if type_.annotation.is_some() && type_.transparent.is_none() {
+                            continue;
+                        }
                         let children = atom.fields.values().find_map(|f| match f {
                             Field::Array(children) => Some(children.clone()),
                             _ => None,
@@ -1992,11 +2099,11 @@ fn main() {
                     let serialize = |atom: AtomId| serialize_atom(&loaded.syntax, document, atom);
                     let dir = loaded.file.parent().unwrap();
                     for (index, atom) in document.atoms.iter().enumerate() {
-                        fn atom_child(document: &Document, atom: AtomId, field: &str) -> AtomId {
+                        fn atom_child(syntax: &Syntax, document: &Document, atom: AtomId, field: &str) -> AtomId {
                             let Some(Field::Atom(child)) = document.document_atom(atom).fields.get(field) else {
                                 panic!("field `{}` is not an atom", field);
                             };
-                            return *child;
+                            return atom_code(syntax, document, *child);
                         }
 
                         let (kind, field) = if atom.type_ == type_import {
@@ -2028,7 +2135,7 @@ fn main() {
                             line.insert("source".to_string(), source);
                             return Value::Object(line);
                         };
-                        let arg = atom_child(document, index, field);
+                        let arg = atom_child(&loaded.syntax, document, index, field);
                         if document.document_atom(arg).type_ != type_record {
                             lines.push(line(Value::Null, None, serde_json::json!({
                                 "expression": serialize(arg)
@@ -2043,19 +2150,22 @@ fn main() {
                                 if document.document_atom(*entry).type_ == type_entry_literal {
                                     (Value::String(document.document_primitive(*entry, "key").to_string()), None)
                                 } else {
-                                    (Value::Null, Some(serialize(atom_child(document, *entry, "key"))))
+                                    (
+                                        Value::Null,
+                                        Some(serialize(atom_child(&loaded.syntax, document, *entry, "key"))),
+                                    )
                                 };
-                            let value = atom_child(document, *entry, "value");
+                            let value = atom_child(&loaded.syntax, document, *entry, "value");
                             let local = (|| {
                                 if document.document_atom(value).type_ != type_call {
                                     return None;
                                 }
-                                let func = atom_child(document, value, "func");
+                                let func = atom_child(&loaded.syntax, document, value, "func");
                                 if document.document_atom(func).type_ != type_field_literal ||
                                     document.document_primitive(func, "key") != "local" {
                                     return None;
                                 }
-                                let arg = atom_child(document, value, "arg");
+                                let arg = atom_child(&loaded.syntax, document, value, "arg");
                                 if document.document_atom(arg).type_ != type_literal_str {
                                     return None;
                                 }
@@ -2109,10 +2219,15 @@ fn main() {
                             );
                         },
                     };
-                let id_key =
-                    syntax_id_key(
+                let keys =
+                    ElementKeys::element_keys_new(
                         &syntax,
-                    ).context_with("The syntax's ids can't be read", ea!(path = merge.path.0.display()))?;
+                    ).map_err(
+                        |e| loga::err_with(
+                            "The syntax's ids can't be read",
+                            ea!(path = merge.path.0.display(), err = e),
+                        ),
+                    )?;
                 let parse = |file: &Path| -> Result<Value, loga::Error> {
                     let text = read_document(file, compression)?;
                     return source_parse(
@@ -2122,10 +2237,24 @@ fn main() {
                         ea!(file = file.display(), path = merge.path.0.display()),
                     );
                 };
-                let base = parse(&merge.base.0)?;
-                let ours = parse(&merge.ours.0)?;
-                let theirs = parse(&merge.theirs.0)?;
-                let conflicts = match merge_documents(id_key.as_deref(), &base, &ours, &theirs) {
+                let sealed = |file: &Path| -> Result<Value, loga::Error> {
+                    let mut value = parse(file)?;
+                    keys.element_keys_seal(&mut value);
+                    return Ok(value);
+                };
+                let unsealed = |value: Option<Value>| {
+                    return value.map(|mut value| {
+                        keys.element_keys_unseal(&mut value);
+                        return value;
+                    });
+                };
+                let base = sealed(&merge.base.0)?;
+                let ours = sealed(&merge.ours.0)?;
+                let theirs = sealed(&merge.theirs.0)?;
+                let conflicts = match merge_documents(keys.id.as_deref(), &base, &ours, &theirs).map(|mut merged| {
+                    keys.element_keys_unseal(&mut merged);
+                    return merged;
+                }) {
                     Ok(merged) => match match_document_strict(&syntax, &merged) {
                         Ok(_) => {
                             let bytes = encode_document(&format_document(&merged), compression)?;
@@ -2137,18 +2266,18 @@ fn main() {
                         },
                         Err(e) => vec![serde_json::json!({
                             "id": null,
-                            "base": base,
-                            "ours": ours,
-                            "theirs": theirs,
+                            "base": unsealed(Some(base)),
+                            "ours": unsealed(Some(ours)),
+                            "theirs": unsealed(Some(theirs)),
                             "merged": merged,
                             "mismatch": e.mismatch_format()
                         })],
                     },
                     Err(conflicts) => conflicts.into_iter().map(|c| serde_json::json!({
                         "id": c.id,
-                        "base": c.base,
-                        "ours": c.ours,
-                        "theirs": c.theirs
+                        "base": unsealed(c.base),
+                        "ours": unsealed(c.ours),
+                        "theirs": unsealed(c.theirs)
                     })).collect(),
                 };
                 let mut conflict_path = merge.path.0.clone().into_os_string();
@@ -2339,100 +2468,15 @@ struct Show {
     file: ArgPath,
 }
 
-fn syntax_id_key(syntax: &Syntax) -> Result<Option<String>, loga::Error> {
-    let mut id_keys = std::collections::BTreeSet::new();
-    let mut other_keys = std::collections::BTreeSet::new();
-    let mut loose_id = false;
-    let mut data_keys = false;
-    let mut builtin = vec![syntax.type_json_root, syntax.type_gap, syntax.type_suffix_gap, syntax.type_gap_pair];
-    builtin.extend(&syntax.groups[GROUP_JSON]);
-    builtin.extend(&syntax.groups[GROUP_JSON_PAIRS]);
-    let mut stack =
-        syntax
-            .types
-            .iter()
-            .enumerate()
-            .filter(|(id, _)| !builtin.contains(id))
-            .map(|(_, t)| &t.back)
-            .collect::<Vec<_>>();
-    while let Some(spec) = stack.pop() {
-        match spec {
-            SpecBack::FixedRecord(entries) => {
-                for entry in entries {
-                    match &entry.value {
-                        Some(SpecBack::Id(_)) => {
-                            id_keys.insert(entry.key.as_str());
-                        },
-                        Some(value) => {
-                            other_keys.insert(entry.key.as_str());
-                            stack.push(value);
-                        },
-                        None => {
-                            other_keys.insert(entry.key.as_str());
-                        },
-                    }
-                }
-            },
-            SpecBack::FixedArray(elements) | SpecBack::FixedSubArray(elements) => {
-                for element in elements {
-                    if let SpecBack::Id(_) = element {
-                        loose_id = true;
-                    }
-                    stack.push(element);
-                }
-            },
-            SpecBack::Pair(pair) => {
-                for side in [&*pair.key, &*pair.value] {
-                    if let SpecBack::Id(_) = side {
-                        loose_id = true;
-                    }
-                    stack.push(side);
-                }
-            },
-            SpecBack::Record(_) => data_keys = true,
-            _ => { },
-        }
-    }
-    if loose_id {
-        return Err(
-            loga::err("The syntax has an id that isn't the value of a fixed record entry, so ids have no key"),
-        );
-    }
-    let mut id_keys = id_keys.into_iter();
-    let Some(id_key) = id_keys.next() else {
-        return Ok(None);
-    };
-    if let Some(second) = id_keys.next() {
-        return Err(
-            loga::err_with(
-                "The syntax keeps ids under more than one key",
-                ea!(keys = format!("{}, {}", id_key, second)),
-            ),
-        );
-    }
-    if other_keys.contains(id_key) {
-        return Err(loga::err_with("The syntax's id key also names entries that aren't ids", ea!(key = id_key)));
-    }
-    if data_keys {
-        return Err(
-            loga::err_with(
-                "The syntax has ids and records with data keys, so a data key could be read as an id",
-                ea!(key = id_key),
-            ),
-        );
-    }
-    return Ok(Some(id_key.to_string()));
-}
-
 fn syntax_of(
     syntaxes: &mut Syntaxes,
     file: &Path,
-) -> Result<(Rc<Syntax>, Option<String>, SpecCompression), loga::Error> {
+) -> Result<(Rc<Syntax>, Rc<ElementKeys>, SpecCompression), loga::Error> {
     let config = config_near(file)?;
     let (syntax_text, compression) = syntax_load(&config, file)?;
     let key = (syntax_text, serde_json::to_string(&config.theme).unwrap());
-    if let Some((syntax, id_key)) = syntaxes.0.get(&key) {
-        return Ok((syntax.clone(), id_key.clone(), compression));
+    if let Some((syntax, keys)) = syntaxes.0.get(&key) {
+        return Ok((syntax.clone(), keys.clone(), compression));
     }
     let syntax = match Syntax::syntax_resolve(serde_json::from_str::<SpecSyntax>(&key.0).unwrap(), &config.theme) {
         Ok(s) => Rc::new(s),
@@ -2446,13 +2490,18 @@ fn syntax_of(
             );
         },
     };
-    let id_key = syntax_id_key(&syntax).context_with("The syntax's ids can't be read", ea!(file = file.display()))?;
-    syntaxes.0.insert(key, (syntax.clone(), id_key.clone()));
-    return Ok((syntax, id_key, compression));
+    let keys =
+        Rc::new(
+            ElementKeys::element_keys_new(
+                &syntax,
+            ).map_err(|e| loga::err_with("The syntax's ids can't be read", ea!(file = file.display(), err = e)))?,
+        );
+    syntaxes.0.insert(key, (syntax.clone(), keys.clone()));
+    return Ok((syntax, keys, compression));
 }
 
 #[derive(Default)]
-struct Syntaxes(HashMap<(String, String), (Rc<Syntax>, Option<String>)>);
+struct Syntaxes(HashMap<(String, String), (Rc<Syntax>, Rc<ElementKeys>)>);
 
 #[derive(Aargvark)]
 struct Tool {
@@ -2475,6 +2524,17 @@ fn unmatched_lines(syntax: &Syntax, document: &Document) -> Vec<Value> {
         .into_iter()
         .map(|atom| atom_line(syntax, document, atom))
         .collect();
+}
+
+fn value_at<'a>(value: &'a Value, path: &[Segment]) -> &'a Value {
+    let mut at = value;
+    for segment in path {
+        at = match segment {
+            Segment::Key(key) => &at[key.as_str()],
+            Segment::Index(index) => &at[*index],
+        };
+    }
+    return at;
 }
 
 fn value_walk<'a>(value: &'a mut Value, path: &[Segment]) -> &'a mut Value {
