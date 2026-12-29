@@ -155,6 +155,7 @@ pub struct SpecSyntaxSettings {
     pub cursor: SpecObbox,
     pub error_mark: SpecMark,
     pub hover: SpecObbox,
+    pub node_mark: SpecMark,
     pub pad: SpecPadding,
     pub unprintable: String,
 }
@@ -1201,6 +1202,7 @@ impl Syntax {
                 cursor: scale_obbox(&theme.cursor, to_pixels),
                 error_mark: theme.error_mark.clone(),
                 hover: scale_obbox(&theme.hover, to_pixels),
+                node_mark: theme.node_mark.clone(),
             },
             types: types,
             groups: groups,

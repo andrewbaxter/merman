@@ -91,6 +91,14 @@ impl Panel for ChoicesPanel {
 
     fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
 
+    fn panel_lang_nodes(
+        &self,
+        _path: &str,
+        _nodes: &[crate::lang::LangNode],
+        _lang: &std::rc::Rc<crate::lang::Lang>,
+    ) {
+    }
+
     fn panel_mouse(&self, _e: &MouseEvent) -> PanelResult {
         return PanelResult::Ignored;
     }

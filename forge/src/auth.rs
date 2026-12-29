@@ -10,8 +10,6 @@ use {
     },
 };
 
-pub const SESSION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-
 pub struct Auth {
     pub allowed_emails: Vec<String>,
     pub client_id: String,

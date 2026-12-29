@@ -15,7 +15,8 @@ use {
 
 pub trait Stylist {
     fn style_empty(&self, style: StyleId) -> Style;
-    fn style_mark(&self) -> SpecMark;
+    fn style_mark_error(&self) -> SpecMark;
+    fn style_mark_node(&self) -> SpecMark;
     fn style_obbox(&self, type_: ObboxType) -> SpecObbox;
     fn style_text(&self, style: StyleId) -> Style;
 }
@@ -35,8 +36,12 @@ impl Stylist for StylistDirect {
         return self.syntax.syntax_style(style).clone();
     }
 
-    fn style_mark(&self) -> SpecMark {
+    fn style_mark_error(&self) -> SpecMark {
         return self.syntax.spec_root.error_mark.clone();
+    }
+
+    fn style_mark_node(&self) -> SpecMark {
+        return self.syntax.spec_root.node_mark.clone();
     }
 
     fn style_obbox(&self, type_: ObboxType) -> SpecObbox {

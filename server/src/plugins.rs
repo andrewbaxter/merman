@@ -1,20 +1,20 @@
 use {
-    crate::{
-        history::History,
-        langserver::{
-            LangNote,
-            LangServers,
-            langserver_export_list,
-            langserver_export_text,
-            langserver_log,
-            langservers_observe,
-        },
+    crate::langserver::{
+        LangNote,
+        LangServers,
+        langserver_export_list,
+        langserver_export_text,
+        langserver_log,
+        langservers_observe,
     },
     merman_api::{
-        EditorOutput,
         Plugin,
-        PluginEditor,
-        PluginKind,
+        PluginEnabled,
+        PluginHook,
+        PluginHookInput,
+        PluginHookNode,
+        PluginHookOutput,
+        PluginTypeMatch,
     },
     merman_langserver::{
         Announce,
@@ -34,25 +34,30 @@ use {
     tokio::sync::broadcast,
 };
 
+pub trait PluginSettings: Send + Sync {
+    fn plugin_settings_base_set(&self, id: &str, enabled: bool) -> Result<(), loga::Error>;
+    fn plugin_settings_enabled(&self, id: &str) -> PluginEnabled;
+}
+
 #[derive(Clone)]
 struct PluginCandidate {
     ended_ms: i64,
     source: Source,
-    type_: PluginType,
 }
 
 #[derive(Clone)]
 pub struct PluginFound {
     pub ended_ms: i64,
-    pub kind: PluginKind,
+    pub hooks: Vec<PluginHook>,
+    pub name: String,
     pub server: String,
     pub source: Source,
 }
 
 pub struct Plugins {
     dir: PathBuf,
-    history: Arc<History>,
     pub langservers: Arc<LangServers>,
+    settings: Box<dyn PluginSettings>,
     state: Mutex<PluginsState>,
     pub tx: broadcast::Sender<Vec<Plugin>>,
 }
@@ -62,29 +67,18 @@ impl Plugins {
         return self.state.lock().unwrap().found.get(id).cloned();
     }
 
-    fn plugins_key(&self, id: &str) -> String {
-        return self.dir.join(id).to_string_lossy().into_owned();
-    }
-
-    pub fn plugins_list(&self) -> Result<Vec<Plugin>, loga::Error> {
-        let enabled = self.history.history_plugins_enabled()?;
-        return Ok(self.state.lock().unwrap().found.iter().map(|(id, found)| Plugin {
-            enabled: enabled.contains(&self.plugins_key(id)),
+    pub fn plugins_list(&self) -> Vec<Plugin> {
+        return self.state.lock().unwrap().found.iter().map(|(id, found)| Plugin {
+            enabled: self.settings.plugin_settings_enabled(id),
             id: id.clone(),
-            kind: found.kind.clone(),
+            hooks: found.hooks.clone(),
+            name: found.name.clone(),
             version: found.ended_ms,
-        }).collect());
+        }).collect();
     }
 
-    fn plugins_publish(&self) {
-        match self.plugins_list() {
-            Ok(plugins) => _ = self.tx.send(plugins),
-            Err(e) => {
-                for name in self.langservers.servers.keys() {
-                    langserver_log(&self.langservers, name, &format!("merman: {}", e));
-                }
-            },
-        }
+    pub fn plugins_publish(&self) {
+        _ = self.tx.send(self.plugins_list());
         return;
     }
 
@@ -92,17 +86,17 @@ impl Plugins {
         if !self.state.lock().unwrap().found.contains_key(id) {
             return Err(loga::err_with("There's no such plugin", loga::ea!(plugin = id)));
         }
-        self.history.history_plugin_set(&self.plugins_key(id), enabled)?;
+        self.settings.plugin_settings_base_set(id, enabled)?;
         self.plugins_publish();
         return Ok(());
     }
 }
 
-pub fn plugins_new(dir: PathBuf, history: Arc<History>, langservers: Arc<LangServers>) -> Arc<Plugins> {
+pub fn plugins_new(dir: PathBuf, langservers: Arc<LangServers>, settings: Box<dyn PluginSettings>) -> Arc<Plugins> {
     let mut notes = langservers_observe(&langservers);
     let plugins = Arc::new(Plugins {
         dir: dir,
-        history: history,
+        settings: settings,
         langservers: langservers,
         state: Mutex::new(PluginsState::default()),
         tx: broadcast::channel(16).0,
@@ -126,14 +120,13 @@ pub fn plugins_new(dir: PathBuf, history: Arc<History>, langservers: Arc<LangSer
                                 }
                                 let mut state = plugins.state.lock().unwrap();
                                 let candidates = state.candidates.entry(note.server.clone()).or_default();
-                                let type_ = match compiled.export.as_ref().and_then(|e| e.type_name.as_deref()) {
-                                    Some("editor") => PluginType::Editor,
-                                    _ => break 'candidate candidates.remove(&local.path).is_some(),
-                                };
+                                if compiled.export.as_ref().and_then(|e| e.type_name.as_deref()) !=
+                                    Some("merman_plugin") {
+                                    break 'candidate candidates.remove(&local.path).is_some();
+                                }
                                 candidates.insert(local.path.clone(), PluginCandidate {
                                     ended_ms: compiled.ended_ms,
                                     source: compiled.source.clone(),
-                                    type_: type_,
                                 });
                                 true
                             },
@@ -194,91 +187,132 @@ pub fn plugins_new(dir: PathBuf, history: Arc<History>, langservers: Arc<LangSer
                         continue;
                     }
                     let source = &candidate.source;
-                    let kind: Result<PluginKind, loga::Error> = async {
-                        match candidate.type_ {
-                            PluginType::Editor => {
-                                let name =
-                                    langserver_export_text(ls, server, source, 0, vec!["name".to_string()]).await?;
-                                let mut input = vec![];
-                                for index in langserver_export_list(
-                                    ls,
-                                    server,
-                                    source,
-                                    0,
-                                    vec!["input".to_string()],
-                                ).await? {
-                                    input.push(
-                                        langserver_export_text(
-                                            ls,
-                                            server,
-                                            source,
-                                            0,
-                                            vec!["input".to_string(), index],
-                                        )
-                                            .await?
-                                            .to_lowercase(),
-                                    );
+                    let declared: Result<(String, Vec<PluginHook>), loga::Error> = async {
+                        let name =
+                            langserver_export_text(
+                                ls,
+                                server,
+                                source,
+                                0,
+                                vec!["editor".to_string(), "name".to_string()],
+                            ).await?;
+                        let mut hooks = vec![];
+                        for index in langserver_export_list(ls, server, source, 0, vec!["hooks".to_string()]).await? {
+                            let hook = vec!["hooks".to_string(), index.clone()];
+                            for tag in langserver_export_list(ls, server, source, 0, hook.clone()).await? {
+                                async fn plugin_types(
+                                    ls: &LangServers,
+                                    server: &str,
+                                    source: &Source,
+                                    path: Vec<String>,
+                                ) -> Result<Vec<PluginTypeMatch>, loga::Error> {
+                                    let mut types = vec![];
+                                    for index in langserver_export_list(ls, server, source, 0, path.clone()).await? {
+                                        let at = |rest: &[&str]| {
+                                            let mut out = path.clone();
+                                            out.push(index.clone());
+                                            out.extend(rest.iter().map(|s| s.to_string()));
+                                            return out;
+                                        };
+                                        let name =
+                                            langserver_export_text(ls, server, source, 0, at(&["name"])).await?;
+                                        let type_source =
+                                            if langserver_export_list(ls, server, source, 0, at(&["source"]))
+                                                .await?
+                                                .is_empty() {
+                                                None
+                                            } else {
+                                                let relative =
+                                                    langserver_export_text(
+                                                        ls,
+                                                        server,
+                                                        source,
+                                                        0,
+                                                        at(&["source", "some"]),
+                                                    ).await?;
+                                                let Source::Local(local) = source else {
+                                                    return Err(
+                                                        loga::err(
+                                                            "A plugin built from a remote source can't name a local type source",
+                                                        ),
+                                                    );
+                                                };
+                                                let mut resolved = PathBuf::new();
+                                                for part in Path::new(&local.path)
+                                                    .parent()
+                                                    .unwrap()
+                                                    .join(&relative)
+                                                    .components() {
+                                                    match part {
+                                                        std::path::Component::ParentDir => {
+                                                            resolved.pop();
+                                                        },
+                                                        std::path::Component::CurDir => { },
+                                                        part => resolved.push(part),
+                                                    }
+                                                }
+                                                Some(resolved.to_string_lossy().into_owned())
+                                            };
+                                        types.push(PluginTypeMatch {
+                                            name: name,
+                                            source: type_source,
+                                        });
+                                    }
+                                    return Ok(types);
                                 }
-                                let mut output = vec![];
-                                for index in langserver_export_list(
-                                    ls,
-                                    server,
-                                    source,
-                                    0,
-                                    vec!["output".to_string()],
-                                ).await? {
-                                    let name =
-                                        langserver_export_text(
-                                            ls,
-                                            server,
-                                            source,
-                                            0,
-                                            vec!["output".to_string(), index.clone(), "name".to_string()],
-                                        ).await?;
-                                    let source_parts =
-                                        langserver_export_list(
-                                            ls,
-                                            server,
-                                            source,
-                                            0,
-                                            vec!["output".to_string(), index.clone(), "source".to_string()],
-                                        ).await?;
-                                    let type_source = if source_parts.is_empty() {
-                                        None
-                                    } else {
-                                        Some(
-                                            langserver_export_text(
-                                                ls,
-                                                server,
-                                                source,
-                                                0,
-                                                vec![
-                                                    "output".to_string(),
-                                                    index,
-                                                    "source".to_string(),
-                                                    "some".to_string(),
-                                                ],
-                                            ).await?,
-                                        )
-                                    };
-                                    output.push(EditorOutput {
-                                        name: name,
-                                        source: type_source,
-                                    });
+
+                                let mut at = hook.clone();
+                                at.push(tag.clone());
+                                match tag.as_str() {
+                                    "input" => {
+                                        at.push("extensions".to_string());
+                                        let mut extensions = vec![];
+                                        for ext in langserver_export_list(ls, server, source, 0, at.clone()).await? {
+                                            let mut ext_at = at.clone();
+                                            ext_at.push(ext);
+                                            extensions.push(
+                                                langserver_export_text(ls, server, source, 0, ext_at)
+                                                    .await?
+                                                    .to_lowercase(),
+                                            );
+                                        }
+                                        hooks.push(PluginHook::Input(PluginHookInput { extensions: extensions }));
+                                    },
+                                    "output" => {
+                                        at.push("types".to_string());
+                                        hooks.push(
+                                            PluginHook::Output(
+                                                PluginHookOutput {
+                                                    types: plugin_types(ls, server, source, at).await?,
+                                                },
+                                            ),
+                                        );
+                                    },
+                                    "node" => {
+                                        at.push("types".to_string());
+                                        hooks.push(
+                                            PluginHook::Node(
+                                                PluginHookNode { types: plugin_types(ls, server, source, at).await? },
+                                            ),
+                                        );
+                                    },
+                                    tag => return Err(
+                                        loga::err_with(
+                                            "The plugin has a hook merman doesn't know",
+                                            loga::ea!(hook = tag),
+                                        ),
+                                    ),
                                 }
-                                return Ok(PluginKind::Editor(PluginEditor {
-                                    input: input,
-                                    name: name,
-                                    output: output,
-                                }));
-                            },
+                            }
                         }
+                        return Ok((name, hooks));
                     }.await;
-                    match kind {
-                        Ok(kind) => {
+                    match declared {
+                        Ok((name, hooks)) => {
                             plugins.state.lock().unwrap().found.insert(id.clone(), PluginFound {
                                 ended_ms: candidate.ended_ms,
-                                kind: kind,
+                                hooks: hooks,
+                                name: name,
                                 server: server.to_string(),
                                 source: candidate.source,
                             });
@@ -313,9 +347,4 @@ pub fn plugins_new(dir: PathBuf, history: Arc<History>, langservers: Arc<LangSer
 struct PluginsState {
     candidates: BTreeMap<String, BTreeMap<String, PluginCandidate>>,
     found: BTreeMap<String, PluginFound>,
-}
-
-#[derive(Clone, Copy)]
-enum PluginType {
-    Editor,
 }

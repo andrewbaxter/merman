@@ -3,6 +3,7 @@ mod config;
 mod git;
 mod handler;
 mod registry;
+mod settings;
 mod store;
 mod threads;
 
@@ -19,17 +20,17 @@ use {
         },
         git::{
             Git,
-            git_branch_rename,
             git_clone_bare,
-            git_head,
-            git_merge_base,
             git_ref_read,
             git_refs_list,
-            git_worktree_move,
+        },
+        settings::{
+            Settings,
+            SpecSettings,
+            SpecSettingsProject,
         },
         store::{
             Store,
-            dbm,
             now_ms,
             store_name_valid,
         },
@@ -39,13 +40,7 @@ use {
             THREAD_REF,
             ThreadIndex,
             threads_updated,
-            threads_write,
         },
-    },
-    good_ormning::sqlite::{
-        good_query,
-        good_query_many,
-        good_query_opt,
     },
     hyper::{
         Request,
@@ -59,12 +54,9 @@ use {
     },
     merman_api::{
         ForgeEvent,
+        PluginEnabled,
         THREAD_VERSION,
         Thread,
-        ThreadProject,
-        ThreadState,
-        Turn,
-        TurnKind,
     },
     merman_core::keys::Keymap,
     merman_files::config::config_load_file,
@@ -77,6 +69,7 @@ use {
         },
         locations_open,
         plugins::{
+            PluginSettings,
             Plugins,
             plugins_new,
         },
@@ -85,7 +78,6 @@ use {
     serde::Deserialize,
     std::{
         collections::{
-            BTreeMap,
             HashMap,
             HashSet,
         },
@@ -122,6 +114,7 @@ pub struct Forge {
     pub registry: Arc<Plugins>,
     pub registry_compiles: Mutex<registry::RegistryCompiles>,
     pub registry_lock: tokio::sync::Mutex<()>,
+    pub settings: Arc<Settings>,
     pub store: store::Store,
     pub threads: Mutex<HashMap<String, ThreadIndex>>,
     pub threads_lock: tokio::sync::Mutex<()>,
@@ -146,14 +139,6 @@ fn main() {
             pub oidc: SpecForgeOidc,
             pub public_url: String,
             pub store: PathBuf,
-        }
-
-        /// A build from before threads, read from the database before it's migrated.
-        struct OldBuild {
-            created_ms: i64,
-            id: String,
-            projects: Vec<(String, String, String)>,
-            updated_ms: i64,
         }
 
         let args = vark::<Args>();
@@ -186,77 +171,156 @@ fn main() {
             &store_dir,
         ).context_with("Error creating the store", ea!(path = store_dir.display()))?;
         let store_dir = std::fs::canonicalize(&store_dir).unwrap();
-        let (store, old_builds) = {
-            let dir: &Path = &store_dir;
-            (|| -> Result<(Store, Vec<OldBuild>), loga::Error> {
-                for sub in ["repos", "threads", "ai", "logs", "locations"] {
-                    let path = dir.join(sub);
-                    std::fs::create_dir_all(
-                        &path,
-                    ).context_with("Error creating a store directory", ea!(path = path.display()))?;
+        for sub in ["repos", "threads", "ai", "logs", "locations"] {
+            let path = store_dir.join(sub);
+            std::fs::create_dir_all(
+                &path,
+            ).context_with("Error creating a store directory", ea!(path = path.display()))?;
+        }
+        let store = Store { dir: store_dir.clone() };
+        let settings = Arc::new({
+            let path = store.store_settings();
+            let value = match std::fs::read(&path) {
+                Ok(bytes) => serde_json::from_slice::<SpecSettings>(
+                    &bytes,
+                ).context_with("Error parsing the forge settings", ea!(path = path.display()))?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => SpecSettings::default(),
+                Err(e) => return Err(
+                    loga::err_with("Error reading the forge settings", ea!(path = path.display(), err = e)),
+                ),
+            };
+            Settings {
+                path: path,
+                value: Mutex::new(value),
+            }
+        });
+        let legacy = {
+            struct Legacy {
+                sessions: Vec<LegacySession>,
+                settings: SpecSettings,
+                tokens: Vec<(String, String, i64)>,
+            }
+
+            struct LegacySession {
+                created_ms: i64,
+                email: String,
+                expires_ms: i64,
+                id: String,
+                subject: String,
+            }
+
+            let store_dir: &Path = &store_dir;
+            (|| -> Result<Option<Legacy>, loga::Error> {
+                let path = store_dir.join("forge.sqlite");
+                if !path.exists() {
+                    return Ok(None);
                 }
-                let path = dir.join("forge.sqlite");
-                let db =
-                    rusqlite::Connection::open(
-                        &path,
-                    ).context_with("Error opening the forge database", ea!(path = path.display()))?;
-                let mut old_builds = vec![];
-                let has_builds =
+                let sql = |e: rusqlite::Error| loga::err_with(e.to_string(), ea!(path = path.display()));
+                let db = rusqlite::Connection::open(&path).map_err(sql)?;
+                let version =
                     db
-                        .query_row(
-                            "select count(*) from sqlite_master where type = 'table' and name = 'build'",
-                            [],
-                            |row| row.get::<_, i64>(0),
-                        )
-                        .map_err(|e| loga::err_with(e.to_string(), ea!(path = path.display())))? >
-                        0;
-                if has_builds {
-                    let mut statement =
-                        db
-                            .prepare(
-                                "select build.id, build.created_ms, build.updated_ms, project.name, build_project.base_branch, build_project.branch from build join build_project on build_project.build = build.rowid join project on project.rowid = build_project.project order by build.rowid, project.name",
-                            )
-                            .map_err(|e| loga::err_with(e.to_string(), ea!(path = path.display())))?;
-                    let rows =
-                        statement
-                            .query_map(
-                                [],
-                                |row| Ok(
-                                    (
-                                        row.get::<_, String>(0)?,
-                                        row.get::<_, i64>(1)?,
-                                        row.get::<_, i64>(2)?,
-                                        row.get::<_, String>(3)?,
-                                        row.get::<_, String>(4)?,
-                                        row.get::<_, String>(5)?,
-                                    ),
-                                ),
-                            )
-                            .map_err(|e| loga::err_with(e.to_string(), ea!(path = path.display())))?;
-                    for row in rows {
-                        let (id, created_ms, updated_ms, project, base_branch, branch) =
-                            row.map_err(|e| loga::err_with(e.to_string(), ea!(path = path.display())))?;
-                        if old_builds.last().is_none_or(|b: &OldBuild| b.id != id) {
-                            old_builds.push(OldBuild {
-                                created_ms: created_ms,
-                                id: id,
-                                projects: vec![],
-                                updated_ms: updated_ms,
-                            });
-                        }
-                        old_builds.last_mut().unwrap().projects.push((project, base_branch, branch));
-                    }
-                    drop(statement);
+                        .query_row("select version from __good_version", [], |row| row.get::<_, i64>(0))
+                        .map_err(sql)?;
+                if version != 4 {
+                    return Err(
+                        loga::err_with(
+                            "The forge database is from a version the forge can't move to the settings file",
+                            ea!(path = path.display(), version = version),
+                        ),
+                    );
                 }
-                let db =
-                    dbm::migrate(
-                        db,
-                        None,
-                    ).map_err(|e| loga::err_with(e.to_string(), ea!(path = path.display())))?;
-                return Ok((Store {
-                    db: Arc::new(Mutex::new(db)),
-                    dir: dir.to_path_buf(),
-                }, old_builds));
+                let mut legacy = Legacy {
+                    sessions: vec![],
+                    settings: SpecSettings::default(),
+                    tokens: vec![],
+                };
+                legacy.settings.github_token =
+                    db
+                        .query_row("select token from github", [], |row| row.get::<_, String>(0))
+                        .map(Some)
+                        .or_else(|e| match e {
+                            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                            e => Err(e),
+                        })
+                        .map_err(sql)?;
+                let mut statement =
+                    db.prepare("select name, public, created_ms, hidden, remote from project").map_err(sql)?;
+                for row in statement
+                    .query_map(
+                        [],
+                        |row| Ok(
+                            (
+                                row.get::<_, String>(0)?,
+                                row.get::<_, i64>(1)?,
+                                row.get::<_, i64>(2)?,
+                                row.get::<_, i64>(3)?,
+                                row.get::<_, String>(4)?,
+                            ),
+                        ),
+                    )
+                    .map_err(sql)? {
+                    let (name, public, created_ms, hidden, remote) = row.map_err(sql)?;
+                    let mut project =
+                        SpecSettingsProject::settings_project_new(
+                            created_ms,
+                            Some(remote).filter(|r| !r.is_empty()),
+                        );
+                    project.hidden = hidden != 0;
+                    project.public = public != 0;
+                    legacy.settings.projects.insert(name, project);
+                }
+                drop(statement);
+                let mut statement = db.prepare("select project, tag from project_tag").map_err(sql)?;
+                for row in statement
+                    .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                    .map_err(sql)? {
+                    let (project, tag) = row.map_err(sql)?;
+                    if let Some(project) = legacy.settings.projects.get_mut(&project) {
+                        project.tags.insert(tag);
+                    }
+                }
+                drop(statement);
+                let mut statement =
+                    db.prepare("select id, subject, email, created_ms, expires_ms from session").map_err(sql)?;
+                for row in statement.query_map([], |row| Ok(LegacySession {
+                    created_ms: row.get(3)?,
+                    email: row.get(2)?,
+                    expires_ms: row.get(4)?,
+                    id: row.get(0)?,
+                    subject: row.get(1)?,
+                })).map_err(sql)? {
+                    legacy.sessions.push(row.map_err(sql)?);
+                }
+                drop(statement);
+                let mut statement = db.prepare("select token, thread, created_ms from api_token").map_err(sql)?;
+                for row in statement
+                    .query_map(
+                        [],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)),
+                    )
+                    .map_err(sql)? {
+                    legacy.tokens.push(row.map_err(sql)?);
+                }
+                drop(statement);
+                let history_path = store_dir.join("history.sqlite");
+                let history_sql =
+                    |e: rusqlite::Error| loga::err_with(e.to_string(), ea!(path = history_path.display()));
+                let history = rusqlite::Connection::open(&history_path).map_err(history_sql)?;
+                let history_version =
+                    history
+                        .query_row("select version from __good_version", [], |row| row.get::<_, i64>(0))
+                        .map_err(history_sql)?;
+                if history_version == 4 {
+                    let registry = store_dir.join("registry");
+                    let mut statement = history.prepare("select id from plugin_enabled").map_err(history_sql)?;
+                    for row in statement.query_map([], |row| row.get::<_, String>(0)).map_err(history_sql)? {
+                        let path = PathBuf::from(row.map_err(history_sql)?);
+                        if let Ok(id) = path.strip_prefix(&registry) {
+                            legacy.settings.plugins.insert(id.to_string_lossy().into_owned());
+                        }
+                    }
+                }
+                return Ok(Some(legacy));
             })()
         }?;
         let exe_dir =
@@ -335,21 +399,17 @@ fn main() {
                         if !store_name_valid(&name) {
                             return Err(loga::err_with("Not a valid project name", ea!(name = name)));
                         }
-                        let exists = good_query_opt!(
-                            dbm,
-                            "select rowid from project where name = ${string = &name}";
-                            &mut *store.db.lock().unwrap()
-                        ).map_err(|e| loga::err(e.to_string()))?;
-                        if exists.is_some() {
+                        if settings.settings_read(|s| s.projects.contains_key(&name)) {
                             return Err(loga::err_with("A project with this name already exists", ea!(name = name)));
                         }
                         let repo = store.store_repo(&name);
                         git_clone_bare(git, &source, &repo).await?;
-                        good_query!(
-                            dbm,
-                            "insert into project (name, public, created_ms, hidden, remote) values (${string = &name}, 0, ${i64 = now_ms()}, 0, '')";
-                            &mut *store.db.lock().unwrap()
-                        ).map_err(|e| loga::err(e.to_string()))?;
+                        settings.settings_write(|s| {
+                            s
+                                .projects
+                                .insert(name.clone(), SpecSettingsProject::settings_project_new(now_ms(), None));
+                            return Ok(());
+                        })?;
                         std::fs::create_dir_all(&imported).context("Error creating the imported directory")?;
                         let dest = imported.join(&name);
                         std::fs::rename(
@@ -371,7 +431,7 @@ fn main() {
             return inlined;
         })?;
         let locations = rt.block_on(locations_open(&store_dir.join("locations")))?;
-        let history = history_open(&store_dir.join("history.sqlite"), Box::new({
+        let history = history_open(&store.store_history(), Box::new({
             let git = git.clone();
             let threads = store_dir.join("threads");
             let log = log.clone();
@@ -405,6 +465,38 @@ fn main() {
                 }
             }
         }))?;
+        if let Some(legacy) = legacy {
+            for session in legacy.sessions {
+                history.history_session_insert(
+                    &session.id,
+                    &session.subject,
+                    &session.email,
+                    session.created_ms,
+                    session.expires_ms,
+                )?;
+            }
+            for (token, thread, created_ms) in legacy.tokens {
+                history.history_token_insert(&token, &thread, created_ms)?;
+            }
+            settings.settings_write(|s| {
+                *s = legacy.settings;
+                return Ok(());
+            })?;
+            let path = store.dir.join("forge.sqlite");
+            let moved = store.dir.join("forge.sqlite.moved-to-settings");
+            std::fs::rename(
+                &path,
+                &moved,
+            ).context_with("Error moving the old forge database aside", ea!(path = path.display()))?;
+            log.log(
+                loga::INFO,
+                format!(
+                    "Moved the forge database into {} and {}",
+                    store.store_settings().display(),
+                    store.store_history().display()
+                ),
+            );
+        }
         let auth = {
             let config_dir: &Path = &config_dir;
             let spec: &SpecForge = &spec;
@@ -432,17 +524,64 @@ fn main() {
                 });
             })()
         }?;
+        let events = broadcast::channel(256).0;
         let registry = rt.block_on(async {
             let dir = store.store_registry();
             return plugins_new(
                 dir.clone(),
-                history.clone(),
                 langservers_new(
                     dir,
                     events_new(),
                     store.dir.join("logs").join("registry"),
                     &editor.language_servers,
                 ),
+                Box::new({
+                    struct RegistrySettings {
+                        events: broadcast::Sender<ForgeEvent>,
+                        settings: Arc<Settings>,
+                    }
+
+                    impl PluginSettings for RegistrySettings {
+                        fn plugin_settings_base_set(&self, id: &str, enabled: bool) -> Result<(), loga::Error> {
+                            self.settings.settings_write(|s| {
+                                if enabled {
+                                    s.plugins.insert(id.to_string());
+                                } else {
+                                    s.plugins.remove(id);
+                                }
+                                return Ok(());
+                            })?;
+                            _ =
+                                self
+                                    .events
+                                    .send(
+                                        ForgeEvent::Changed(
+                                            merman_api::ForgeEventChanged {
+                                                path: "forge:/configuration/plugins".to_string(),
+                                            },
+                                        ),
+                                    );
+                            return Ok(());
+                        }
+
+                        fn plugin_settings_enabled(&self, id: &str) -> PluginEnabled {
+                            return self.settings.settings_read(|s| PluginEnabled {
+                                base: s.plugins.contains(id),
+                                projects: s.projects.iter().filter(|(_, p)| !p.hidden).map(|(name, p)| {
+                                    return (
+                                        name.clone(),
+                                        p.plugins.get(id).copied().unwrap_or_else(|| s.plugins.contains(id)),
+                                    );
+                                }).collect(),
+                            });
+                        }
+                    }
+
+                    RegistrySettings {
+                        events: events.clone(),
+                        settings: settings.clone(),
+                    }
+                }),
             );
         });
         let forge = Arc::new(Forge {
@@ -452,7 +591,7 @@ fn main() {
             building: Mutex::new(HashSet::new()),
             editor: Arc::new(editor),
             editor_path: editor_path,
-            events: broadcast::channel(256).0,
+            events: events,
             git: git,
             history: history,
             http: reqwest::Client::builder()
@@ -466,6 +605,7 @@ fn main() {
             registry: registry,
             registry_compiles: Mutex::new(registry::RegistryCompiles::new()),
             registry_lock: tokio::sync::Mutex::new(()),
+            settings: settings,
             store: store,
             threads: Mutex::new(HashMap::new()),
             threads_lock: tokio::sync::Mutex::new(()),
@@ -474,11 +614,7 @@ fn main() {
         rt.block_on(async {
             let forge: &Forge = &forge;
             let inlined: Result<(), loga::Error> = async {
-                let projects = good_query_many!(
-                    dbm,
-                    "select name from project order by name";
-                    &mut *forge.store.db.lock().unwrap()
-                ).map_err(|e| loga::err(e.to_string()))?;
+                let projects = forge.settings.settings_read(|s| s.projects.keys().cloned().collect::<Vec<_>>());
                 for project in projects {
                     let repo = forge.store.store_repo(&project);
                     for id in git_refs_list(&forge.git, &repo, THREAD_REF).await? {
@@ -520,76 +656,7 @@ fn main() {
         rt.block_on(async {
             let forge_arc: &Arc<Forge> = &forge;
             let forge: &Forge = &forge;
-            let old_builds: Vec<OldBuild> = old_builds;
             let inlined: Result<(), loga::Error> = async {
-                for build in old_builds {
-                    let old_dir = forge.store.dir.join("builds").join(&build.id);
-                    let dir = forge.store.store_thread(&build.id);
-                    std::fs::create_dir_all(
-                        &dir,
-                    ).context_with("Error creating the thread directory", ea!(path = dir.display()))?;
-                    let mut projects = BTreeMap::new();
-                    let mut commits = BTreeMap::new();
-                    let mut changed = false;
-                    for (name, base_branch, branch) in &build.projects {
-                        let repo = forge.store.store_repo(name);
-                        let worktree = dir.join(name);
-                        let old_worktree = old_dir.join(name);
-                        if old_worktree.exists() {
-                            git_branch_rename(&forge.git, &repo, branch, &format!("merman/{}", build.id)).await?;
-                            git_worktree_move(&forge.git, &repo, &old_worktree, &worktree).await?;
-                        } else if !worktree.exists() {
-                            forge
-                                .log
-                                .log(
-                                    loga::WARN,
-                                    format!("Build {} has no worktree for {}; skipping the project", build.id, name),
-                                );
-                            continue;
-                        }
-                        let head = git_head(&forge.git, &worktree).await?;
-                        let base = git_merge_base(&forge.git, &repo, base_branch, &head).await?;
-                        if head != base {
-                            changed = true;
-                        }
-                        commits.insert(name.clone(), head);
-                        projects.insert(name.clone(), ThreadProject {
-                            added_turn: 1,
-                            base_branch: base_branch.clone(),
-                            base_commit: base,
-                        });
-                    }
-                    let number = forge.threads.lock().unwrap().len() + 1;
-                    let thread = Thread {
-                        ai_context_limit: None,
-                        ai_session: None,
-                        created_ms: build.created_ms,
-                        id: build.id.clone(),
-                        parent: None,
-                        projects: projects,
-                        state: ThreadState::Open,
-                        title: format!("Change {}", number),
-                        title_auto: true,
-                        turns: if changed {
-                            vec![Turn {
-                                build: None,
-                                commits: commits,
-                                ended_ms: build.updated_ms,
-                                kind: TurnKind::Manual,
-                                messages: vec![],
-                                number: 1,
-                                started_ms: build.created_ms,
-                            }]
-                        } else {
-                            vec![]
-                        },
-                        version: THREAD_VERSION,
-                    };
-                    threads_write(forge, &thread, "Import").await?;
-                    _ = std::fs::remove_dir(&old_dir);
-                    log.log(loga::INFO, format!("Imported build {} as a thread", build.id));
-                }
-                _ = std::fs::remove_dir(forge.store.dir.join("builds"));
                 registry::registry_sync(forge).await?;
                 registry::registry_observe(forge_arc);
                 langservers_start(&forge.registry.langservers);

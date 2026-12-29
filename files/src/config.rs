@@ -25,10 +25,10 @@ use {
 };
 
 pub struct Config {
-    pub editor_defaults: EditorDefaults,
     pub extensions: HashMap<String, Mapping>,
     pub keys: SpecKeys,
     pub language_servers: BTreeMap<String, LanguageServer>,
+    pub plugin_defaults: PluginDefaults,
     pub sources: Vec<PathBuf>,
     pub theme: SpecTheme,
 }
@@ -88,10 +88,11 @@ fn config_load_files(files: Vec<PathBuf>) -> Result<Config, loga::Error> {
     let mut keys = SpecKeys::default();
     let mut sources = vec![];
     let mut language_servers = BTreeMap::new();
-    let mut editor_defaults = EditorDefaults::default();
+    let mut plugin_defaults = PluginDefaults::default();
     let mut background = None;
     let mut cursor = None;
     let mut error_mark = None;
+    let mut node_mark = None;
     let mut font_family = None;
     let mut font_size = None;
     let mut hover = None;
@@ -135,15 +136,16 @@ fn config_load_files(files: Vec<PathBuf>) -> Result<Config, loga::Error> {
                 extensions: server.extensions.iter().map(|ext| normalize_ext(ext)).collect(),
             });
         }
-        for (ext, root) in spec.editor_defaults.input {
-            editor_defaults.input.entry(normalize_ext(&ext)).or_insert(root);
+        for (ext, root) in spec.plugin_defaults.input {
+            plugin_defaults.input.entry(normalize_ext(&ext)).or_insert(root);
         }
-        for (name, root) in spec.editor_defaults.output {
-            editor_defaults.output.entry(name).or_insert(root);
+        for (name, root) in spec.plugin_defaults.output {
+            plugin_defaults.output.entry(name).or_insert(root);
         }
         background = background.or(spec.background);
         cursor = cursor.or(spec.cursor);
         error_mark = error_mark.or(spec.error_mark);
+        node_mark = node_mark.or(spec.node_mark);
         font_family = font_family.or(spec.font_family);
         font_size = font_size.or(spec.font_size);
         hover = hover.or(spec.hover);
@@ -158,7 +160,7 @@ fn config_load_files(files: Vec<PathBuf>) -> Result<Config, loga::Error> {
         sources.push(path);
     }
     return Ok(Config {
-        editor_defaults: editor_defaults,
+        plugin_defaults: plugin_defaults,
         extensions: extensions,
         keys: keys,
         language_servers: language_servers,
@@ -169,6 +171,7 @@ fn config_load_files(files: Vec<PathBuf>) -> Result<Config, loga::Error> {
                 background: background.unwrap_or(default.background),
                 cursor: cursor.unwrap_or(default.cursor),
                 error_mark: error_mark.unwrap_or(default.error_mark),
+                node_mark: node_mark.unwrap_or(default.node_mark),
                 font_family: font_family.unwrap_or(default.font_family),
                 font_size: font_size.unwrap_or(default.font_size),
                 hover: hover.unwrap_or(default.hover),
@@ -189,12 +192,6 @@ fn config_load_files(files: Vec<PathBuf>) -> Result<Config, loga::Error> {
     });
 }
 
-#[derive(Default)]
-pub struct EditorDefaults {
-    pub input: BTreeMap<String, String>,
-    pub output: BTreeMap<String, String>,
-}
-
 pub struct LanguageServer {
     pub command: Vec<String>,
     pub extensions: Vec<String>,
@@ -209,14 +206,18 @@ pub fn normalize_ext(ext: &str) -> String {
     return ext.trim_start_matches('.').to_lowercase();
 }
 
+#[derive(Default)]
+pub struct PluginDefaults {
+    pub input: BTreeMap<String, String>,
+    pub output: BTreeMap<String, String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpecConfig {
     pub background: Option<String>,
     pub cursor: Option<SpecObbox>,
     pub details_background: Option<String>,
-    #[serde(default)]
-    pub editor_defaults: SpecEditorDefaults,
     pub error_mark: Option<SpecMark>,
     #[serde(default)]
     pub extensions: HashMap<String, PathBuf>,
@@ -229,19 +230,13 @@ pub struct SpecConfig {
     #[serde(default)]
     pub language_servers: BTreeMap<String, SpecLanguageServer>,
     pub line_gap: Option<f64>,
+    pub node_mark: Option<SpecMark>,
+    #[serde(default)]
+    pub plugin_defaults: SpecPluginDefaults,
     pub spacing: Option<SpecSpacing>,
     pub text_color: Option<String>,
     #[serde(default)]
     pub text_styles: BTreeMap<String, SpecTextStyle>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct SpecEditorDefaults {
-    #[serde(default)]
-    pub input: BTreeMap<String, String>,
-    #[serde(default)]
-    pub output: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -249,4 +244,13 @@ pub struct SpecEditorDefaults {
 pub struct SpecLanguageServer {
     pub command: Vec<String>,
     pub extensions: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct SpecPluginDefaults {
+    #[serde(default)]
+    pub input: BTreeMap<String, String>,
+    #[serde(default)]
+    pub output: BTreeMap<String, String>,
 }

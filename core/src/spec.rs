@@ -72,6 +72,13 @@ fn default_mark_diameter() -> f64 {
     return 5.;
 }
 
+fn default_node_mark() -> SpecMark {
+    return SpecMark {
+        color: "#7dd4fb".to_string(),
+        diameter: default_mark_diameter(),
+    };
+}
+
 fn default_one() -> f64 {
     return 1.;
 }
@@ -580,6 +587,8 @@ pub struct SpecTheme {
     pub hover: SpecObbox,
     pub icon_color: String,
     pub line_gap: f64,
+    #[serde(default = "default_node_mark")]
+    pub node_mark: SpecMark,
     #[serde(default)]
     pub spacing: SpecSpacing,
     pub text_color: String,
@@ -612,6 +621,7 @@ impl Default for SpecTheme {
             hover: obbox("#888888"),
             icon_color: "#7f9cc6".to_string(),
             line_gap: 0.,
+            node_mark: default_node_mark(),
             spacing: SpecSpacing::default(),
             text_color: "#cacaca".to_string(),
             text_styles: BTreeMap::from(

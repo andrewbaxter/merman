@@ -205,6 +205,14 @@ impl Panel for LangPanel {
         return;
     }
 
+    fn panel_lang_nodes(
+        &self,
+        _path: &str,
+        _nodes: &[crate::lang::LangNode],
+        _lang: &std::rc::Rc<crate::lang::Lang>,
+    ) {
+    }
+
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult {
         let result = self.0.borrow_mut().list.list_mouse(e);
         match result {

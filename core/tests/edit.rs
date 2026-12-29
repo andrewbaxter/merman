@@ -17,6 +17,7 @@ use {
             DisplayTest,
             PIXELS_PER_MM,
         },
+        document::Field,
         environment::EnvironmentTest,
         keys::{
             Action,
@@ -156,6 +157,35 @@ fn a_suffix_gap_takes_the_atom_before_it() {
     assert_eq!(e.json_text(), r#"{"body":[{"__suffix_gap":{"text":"","preceding":[{"num":1}]}}]}"#);
     e.undo();
     assert_eq!(e.json_text(), r#"{"body":[{"num":1}]}"#);
+}
+
+#[test]
+fn converging_an_atom_keeps_what_lines_up_and_replaces_the_rest() {
+    let mut e = Editor::new(ARITH_SYNTAX, r#"{"body": [{"add": {"a": {"num": 1}, "b": {"num": 2}}}]}"#);
+    let field = |e: &Editor, atom: usize, name: &str| match e.ctx.document.document_atom(atom).fields.get(name) {
+        Some(Field::Atom(child)) => *child,
+        Some(Field::Array(children)) => children[0],
+        _ => panic!("no child field {}", name),
+    };
+    let add = field(&e, e.ctx.document.root, "body");
+    let a = field(&e, add, "a");
+    assert!(e.ctx.edit_atom_converge(add, &serde_json::json!({
+        "add": {
+            "a": {
+                "num": 5
+            },
+            "b": {
+                "word": "x"
+            }
+        }
+    })));
+    e.sync();
+    e.check();
+    assert_eq!(e.json_text(), r#"{"body":[{"add":{"a":{"num":5},"b":{"word":"x"}}}]}"#);
+    assert_eq!(field(&e, e.ctx.document.root, "body"), add);
+    assert_eq!(field(&e, add, "a"), a);
+    e.undo();
+    assert_eq!(e.json_text(), r#"{"body":[{"add":{"a":{"num":1},"b":{"num":2}}}]}"#);
 }
 
 #[test]

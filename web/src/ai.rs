@@ -498,6 +498,14 @@ impl Panel for Ai {
 
     fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
 
+    fn panel_lang_nodes(
+        &self,
+        _path: &str,
+        _nodes: &[crate::lang::LangNode],
+        _lang: &std::rc::Rc<crate::lang::Lang>,
+    ) {
+    }
+
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult {
         const CONTEXT_LIMITS: [(Option<u64>, &str); 3] =
             [(None, "Model max"), (Some(300000), "300k"), (Some(500000), "500k")];

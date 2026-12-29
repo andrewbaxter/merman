@@ -3,7 +3,6 @@ use {
         Forge,
         auth::{
             Auth,
-            SESSION_MS,
             auth_random,
         },
         git::{
@@ -32,8 +31,8 @@ use {
             git_worktree_remove,
         },
         registry::registry_sync,
+        settings::SpecSettingsProject,
         store::{
-            dbm,
             now_ms,
             store_name_valid,
         },
@@ -50,11 +49,6 @@ use {
     futures::{
         SinkExt,
         StreamExt,
-    },
-    good_ormning::sqlite::{
-        good_query,
-        good_query_many,
-        good_query_opt,
     },
     http::{
         HeaderMap,
@@ -101,6 +95,7 @@ use {
         GithubRepo,
         ProjectConfig,
         ProjectInfo,
+        ProjectPlugin,
         RespBlobRead,
         RespForgeStart,
         RespGithubImport,
@@ -113,6 +108,8 @@ use {
         RespProjectDetail,
         RespProjectHidden,
         RespProjectList,
+        RespProjectPluginList,
+        RespProjectPluginSet,
         RespProjectPush,
         RespProjectTagAdd,
         RespProjectTagRemove,
@@ -272,12 +269,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                     .get(AUTHORIZATION)
                     .and_then(|h| h.to_str().ok())
                     .and_then(|h| h.strip_prefix("Bearer ")) {
-                let row = good_query_opt!(
-                    dbm,
-                    "select thread from api_token where token = ${string = token.trim()}";
-                    &mut *forge.store.db.lock().unwrap()
-                );
-                if let Ok(Some(thread)) = row {
+                if let Ok(Some(thread)) = forge.history.history_token_thread(token.trim()) {
                     return Who::Token(thread);
                 }
                 return Who::Anonymous;
@@ -285,12 +277,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
             let Some(session) = auth_cookie(headers, SESSION_COOKIE) else {
                 return Who::Anonymous;
             };
-            let row = good_query_opt!(
-                dbm,
-                "select rowid from session where id = ${string = session} and expires_ms > ${i64 = now_ms()}";
-                &mut *forge.store.db.lock().unwrap()
-            );
-            if let Ok(Some(_)) = row {
+            if let Ok(true) = forge.history.history_session_live(session, now_ms()) {
                 return Who::Operator;
             }
             return Who::Anonymous;
@@ -382,14 +369,6 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                     );
                 }
 
-                fn handler_github_token(forge: &Forge) -> Result<Option<String>, loga::Error> {
-                    return good_query_opt!(
-                        dbm,
-                        "select token from github";
-                        &mut *forge.store.db.lock().unwrap()
-                    ).map_err(|e| loga::err(e.to_string()));
-                }
-
                 async fn threads_close(forge: &Forge, thread: &mut Thread) -> Result<Option<u64>, loga::Error> {
                     let ai_turn = forge.ai_turns.lock().unwrap().remove(&thread.id);
                     let (kind, messages) = match ai_turn {
@@ -475,13 +454,8 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                 }
 
                 fn handler_visible(forge: &Forge, who: &Who, project: &str) -> Result<(), loga::Error> {
-                    let row = good_query_opt!(
-                        dbm,
-                        "select public from project where name = ${string = project}";
-                        &mut *forge.store.db.lock().unwrap()
-                    ).map_err(|e| loga::err(e.to_string()))?;
-                    match row {
-                        Some(public) if public != 0 || *who == Who::Operator => return Ok(()),
+                    match forge.settings.settings_read(|s| s.projects.get(project).map(|p| p.public)) {
+                        Some(public) if public || *who == Who::Operator => return Ok(()),
                         _ => return Err(loga::err_with("There's no such project", ea!(project = project))),
                     }
                 }
@@ -503,35 +477,18 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         theme: serde_json::to_string(&forge.editor.theme).unwrap(),
                     })),
                     ServerReq::ProjectList(respond, _) => {
-                        let (projects, project_tags) = {
-                            let mut db = forge.store.db.lock().unwrap();
-                            let projects = good_query_many!(
-                                dbm,
-                                "select name, public, hidden from project order by name";
-                                &mut *db
-                            ).map_err(|e| loga::err(e.to_string()))?;
-                            let project_tags = good_query_many!(
-                                dbm,
-                                "select project, tag from project_tag order by tag";
-                                &mut *db
-                            ).map_err(|e| loga::err(e.to_string()))?;
-                            (projects, project_tags)
-                        };
-                        let mut tags = std::collections::HashMap::<String, Vec<String>>::new();
-                        for row in project_tags {
-                            tags.entry(row.project).or_default().push(row.tag);
-                        }
+                        let projects = forge.settings.settings_read(|s| s.projects.clone());
                         let mut out = vec![];
-                        for project in &projects {
-                            let visible = project.hidden == 0 && (project.public != 0 || *who == Who::Operator);
+                        for (name, project) in projects {
+                            let visible = !project.hidden && (project.public || *who == Who::Operator);
                             if !visible {
                                 continue;
                             }
-                            let branches = git_branches(&forge.git, &forge.store.store_repo(&project.name)).await?;
+                            let branches = git_branches(&forge.git, &forge.store.store_repo(&name)).await?;
                             out.push(ProjectInfo {
-                                name: project.name.clone(),
-                                public: project.public != 0,
-                                tags: tags.remove(&project.name).unwrap_or_default(),
+                                name: name,
+                                public: project.public,
+                                tags: project.tags.into_iter().collect(),
                                 updated_ms: branches.first().map(|b| b.time_ms).unwrap_or(0),
                             });
                         }
@@ -540,33 +497,16 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                     ServerReq::ProjectDetail(respond, req) => {
                         handler_visible(forge, who, &req.project)?;
                         let branch = git_default_branch(&forge.git, &forge.store.store_repo(&req.project)).await?;
-                        let remote = good_query_opt!(
-                            dbm,
-                            "select remote from project where name = ${string = &req.project}";
-                            &mut *forge.store.db.lock().unwrap()
-                        ).map_err(|e| loga::err(e.to_string()))?.filter(|r| !r.is_empty());
-                        let tags = good_query_many!(
-                            dbm,
-                            "select tag from project_tag where project = ${string = &req.project} order by tag";
-                            &mut *forge.store.db.lock().unwrap()
-                        ).map_err(|e| loga::err(e.to_string()))?;
-                        let public =
-                            good_query_opt!(
-                                dbm,
-                                "select public from project where name = ${string = &req.project}";
-                                &mut *forge.store.db.lock().unwrap()
-                            )
-                                .map_err(|e| loga::err(e.to_string()))?
-                                .context_with("There's no such project", ea!(project = req.project))?;
+                        let project = forge.settings.settings_read(|s| s.settings_project(&req.project).cloned())?;
                         return Ok(respond(RespProjectDetail {
                             branch: branch,
-                            public: public != 0,
+                            public: project.public,
                             remote: if *who == Who::Operator {
-                                remote
+                                project.remote
                             } else {
                                 None
                             },
-                            tags: tags,
+                            tags: project.tags.into_iter().collect(),
                         }));
                     },
                     ServerReq::TreeList(respond, req) => {
@@ -634,12 +574,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             return Err(loga::err_with("Not a valid project name", ea!(name = req.name)));
                         }
                         let _lock = forge.threads_lock.lock().await;
-                        let exists = good_query_opt!(
-                            dbm,
-                            "select rowid from project where name = ${string = &req.name}";
-                            &mut *forge.store.db.lock().unwrap()
-                        ).map_err(|e| loga::err(e.to_string()))?;
-                        if exists.is_some() {
+                        if forge.settings.settings_read(|s| s.projects.contains_key(&req.name)) {
                             return Err(
                                 loga::err_with("A project with this name already exists", ea!(name = req.name)),
                             );
@@ -647,11 +582,12 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         let repo = forge.store.store_repo(&req.name);
                         git_init_bare(&forge.git, &repo).await?;
                         git_init_commit(&forge.git, &repo, "Start").await?;
-                        good_query!(
-                            dbm,
-                            "insert into project (name, public, created_ms, hidden, remote) values (${string = &req.name}, 0, ${i64 = now_ms()}, 0, '')";
-                            &mut *forge.store.db.lock().unwrap()
-                        ).map_err(|e| loga::err(e.to_string()))?;
+                        forge.settings.settings_write(|s| {
+                            s
+                                .projects
+                                .insert(req.name.clone(), SpecSettingsProject::settings_project_new(now_ms(), None));
+                            return Ok(());
+                        })?;
                         _ =
                             forge
                                 .events
@@ -665,11 +601,10 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                     },
                     ServerReq::ProjectVisibility(respond, req) => {
                         operator()?;
-                        good_query!(
-                            dbm,
-                            "update project set public = ${i64 = req.public as i64} where name = ${string = &req.name}";
-                            &mut *forge.store.db.lock().unwrap()
-                        ).map_err(|e| loga::err(e.to_string()))?;
+                        forge.settings.settings_write(|s| {
+                            s.settings_project_mut(&req.name)?.public = req.public;
+                            return Ok(());
+                        })?;
                         for path in ["forge:/projects".to_string(), format!("forge:/project/{}/settings", req.name)] {
                             _ =
                                 forge
@@ -682,11 +617,10 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                     },
                     ServerReq::ProjectHidden(respond, req) => {
                         operator()?;
-                        good_query!(
-                            dbm,
-                            "update project set hidden = ${i64 = req.hidden as i64} where name = ${string = &req.name}";
-                            &mut *forge.store.db.lock().unwrap()
-                        ).map_err(|e| loga::err(e.to_string()))?;
+                        forge.settings.settings_write(|s| {
+                            s.settings_project_mut(&req.name)?.hidden = req.hidden;
+                            return Ok(());
+                        })?;
                         for path in ["forge:/projects", "forge:/configuration/projects"] {
                             _ =
                                 forge
@@ -702,37 +636,31 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                     },
                     ServerReq::ProjectAll(respond, _) => {
                         operator()?;
-                        let projects = good_query_many!(
-                            dbm,
-                            "select name, hidden, remote from project order by name";
-                            &mut *forge.store.db.lock().unwrap()
-                        ).map_err(|e| loga::err(e.to_string()))?;
-                        return Ok(respond(RespProjectAll { projects: projects.into_iter().map(|p| ProjectConfig {
-                            hidden: p.hidden != 0,
-                            name: p.name,
-                            remote: Some(p.remote).filter(|r| !r.is_empty()),
-                        }).collect() }));
+                        let projects = forge.settings.settings_read(|s| s.projects.clone());
+                        return Ok(
+                            respond(RespProjectAll { projects: projects.into_iter().map(|(name, p)| ProjectConfig {
+                                hidden: p.hidden,
+                                name: name,
+                                remote: p.remote,
+                            }).collect() }),
+                        );
                     },
                     ServerReq::ProjectPush(respond, req) => {
                         operator()?;
-                        let remote = good_query_opt!(
-                            dbm,
-                            "select remote from project where name = ${string = &req.project}";
-                            &mut *forge.store.db.lock().unwrap()
-                        ).map_err(|e| loga::err(e.to_string()))?;
+                        let remote =
+                            forge
+                                .settings
+                                .settings_read(|s| s.settings_project(&req.project).map(|p| p.remote.clone()))?;
                         match remote {
-                            Some(remote) if !remote.is_empty() => { },
-                            Some(_) => return Err(
+                            Some(_) => { },
+                            None => return Err(
                                 loga::err_with(
                                     "The project wasn't imported from github, there's nowhere to push",
                                     ea!(project = req.project),
                                 ),
                             ),
-                            None => return Err(
-                                loga::err_with("There's no such project", ea!(project = req.project)),
-                            ),
                         }
-                        let token = handler_github_token(forge)?;
+                        let token = forge.settings.settings_read(|s| s.github_token.clone());
                         let mut args = vec![];
                         let auth = token.as_deref().map(git_auth_config);
                         if let Some(auth) = &auth {
@@ -753,11 +681,10 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             req.tag.chars().any(char::is_control) {
                             return Err(loga::err_with("Not a valid tag", ea!(tag = req.tag)));
                         }
-                        good_query!(
-                            dbm,
-                            "insert into project_tag (project, tag) values (${string = &req.project}, ${string = &req.tag}) on conflict do nothing";
-                            &mut *forge.store.db.lock().unwrap()
-                        ).map_err(|e| loga::err(e.to_string()))?;
+                        forge.settings.settings_write(|s| {
+                            s.settings_project_mut(&req.project)?.tags.insert(req.tag.clone());
+                            return Ok(());
+                        })?;
                         for path in [
                             "forge:/projects".to_string(),
                             "forge:/tags".to_string(),
@@ -774,11 +701,10 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                     },
                     ServerReq::ProjectTagRemove(respond, req) => {
                         operator()?;
-                        good_query!(
-                            dbm,
-                            "delete from project_tag where project = ${string = &req.project} and tag = ${string = &req.tag}";
-                            &mut *forge.store.db.lock().unwrap()
-                        ).map_err(|e| loga::err(e.to_string()))?;
+                        forge.settings.settings_write(|s| {
+                            s.settings_project_mut(&req.project)?.tags.remove(&req.tag);
+                            return Ok(());
+                        })?;
                         for path in [
                             "forge:/projects".to_string(),
                             "forge:/tags".to_string(),
@@ -794,67 +720,79 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         return Ok(respond(RespProjectTagRemove {}));
                     },
                     ServerReq::TagList(respond, _) => {
-                        let (projects, project_tags) = {
-                            let mut db = forge.store.db.lock().unwrap();
-                            let projects = good_query_many!(
-                                dbm,
-                                "select name, public, hidden from project";
-                                &mut *db
-                            ).map_err(|e| loga::err(e.to_string()))?;
-                            let project_tags = good_query_many!(
-                                dbm,
-                                "select project, tag from project_tag";
-                                &mut *db
-                            ).map_err(|e| loga::err(e.to_string()))?;
-                            (projects, project_tags)
-                        };
-                        let visible =
-                            projects
-                                .into_iter()
-                                .filter(|p| p.hidden == 0 && (p.public != 0 || *who == Who::Operator))
-                                .map(|p| p.name)
-                                .collect::<std::collections::HashSet<_>>();
-                        let tags =
-                            project_tags
-                                .into_iter()
-                                .filter(|t| visible.contains(&t.project))
-                                .map(|t| t.tag)
+                        let tags = forge.settings.settings_read(|s| {
+                            return s
+                                .projects
+                                .values()
+                                .filter(|p| !p.hidden && (p.public || *who == Who::Operator))
+                                .flat_map(|p| p.tags.iter().cloned())
                                 .collect::<std::collections::BTreeSet<_>>();
+                        });
                         return Ok(respond(RespTagList { tags: tags.into_iter().collect() }));
                     },
                     ServerReq::PluginList(respond, _) => {
                         operator()?;
-                        return Ok(respond(RespPluginList { plugins: forge.registry.plugins_list()? }));
+                        return Ok(respond(RespPluginList { plugins: forge.registry.plugins_list() }));
                     },
                     ServerReq::PluginSet(respond, req) => {
                         operator()?;
                         forge.registry.plugins_set(&req.id, req.enabled)?;
+                        return Ok(respond(RespPluginSet {}));
+                    },
+                    ServerReq::ProjectPluginList(respond, req) => {
+                        operator()?;
+                        let project = forge.settings.settings_read(|s| s.settings_project(&req.project).cloned())?;
+                        let plugins = forge.registry.plugins_list().into_iter().map(|plugin| ProjectPlugin {
+                            project: project.plugins.get(&plugin.id).copied(),
+                            plugin: plugin,
+                        }).collect();
+                        return Ok(respond(RespProjectPluginList { plugins: plugins }));
+                    },
+                    ServerReq::ProjectPluginSet(respond, req) => {
+                        operator()?;
+                        if forge.registry.plugins_found(&req.id).is_none() {
+                            return Err(loga::err_with("There's no such plugin", ea!(plugin = req.id)));
+                        }
+                        forge.settings.settings_write(|s| {
+                            let project = s.settings_project_mut(&req.project)?;
+                            match req.enabled {
+                                Some(enabled) => {
+                                    project.plugins.insert(req.id.clone(), enabled);
+                                },
+                                None => {
+                                    project.plugins.remove(&req.id);
+                                },
+                            }
+                            return Ok(());
+                        })?;
+                        forge.registry.plugins_publish();
                         _ =
                             forge
                                 .events
                                 .send(
                                     merman_api::ForgeEvent::Changed(
                                         merman_api::ForgeEventChanged {
-                                            path: "forge:/configuration/plugins".to_string(),
+                                            path: format!("forge:/project/{}/settings/plugins", req.project),
                                         },
                                     ),
                                 );
-                        return Ok(respond(RespPluginSet {}));
+                        return Ok(respond(RespProjectPluginSet {}));
                     },
                     ServerReq::GithubInfo(respond, _) => {
                         operator()?;
-                        let token = handler_github_token(forge)?;
+                        let token = forge.settings.settings_read(|s| s.github_token.clone());
                         let mut repos = vec![];
                         if let Some(token) = &token {
                             let imported =
-                                good_query_many!(
-                                    dbm,
-                                    "select remote from project where remote != ''";
-                                    &mut *forge.store.db.lock().unwrap()
-                                )
-                                    .map_err(|e| loga::err(e.to_string()))?
-                                    .into_iter()
-                                    .collect::<std::collections::BTreeSet<_>>();
+                                forge
+                                    .settings
+                                    .settings_read(
+                                        |s| s
+                                            .projects
+                                            .values()
+                                            .filter_map(|p| p.remote.clone())
+                                            .collect::<std::collections::BTreeSet<_>>(),
+                                    );
                             let mut page = 1;
                             loop {
                                 #[derive(serde::Deserialize)]
@@ -910,20 +848,16 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                     },
                     ServerReq::GithubTokenSet(respond, req) => {
                         operator()?;
-                        let mut db = forge.store.db.lock().unwrap();
-                        good_query!(
-                            dbm,
-                            "delete from github";
-                            &mut *db
-                        ).map_err(|e| loga::err(e.to_string()))?;
-                        if let Some(token) = req.token.as_deref().map(|t| t.trim()).filter(|t| !t.is_empty()) {
-                            good_query!(
-                                dbm,
-                                "insert into github (token) values (${string = token})";
-                                &mut *db
-                            ).map_err(|e| loga::err(e.to_string()))?;
-                        }
-                        drop(db);
+                        forge.settings.settings_write(|s| {
+                            s.github_token =
+                                req
+                                    .token
+                                    .as_deref()
+                                    .map(|t| t.trim())
+                                    .filter(|t| !t.is_empty())
+                                    .map(str::to_string);
+                            return Ok(());
+                        })?;
                         _ =
                             forge
                                 .events
@@ -947,15 +881,10 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                             return Err(loga::err_with("Not a github repository name", ea!(repo = req.repo)));
                         }
                         let _lock = forge.threads_lock.lock().await;
-                        let exists = good_query_opt!(
-                            dbm,
-                            "select rowid from project where name = ${string = name}";
-                            &mut *forge.store.db.lock().unwrap()
-                        ).map_err(|e| loga::err(e.to_string()))?;
-                        if exists.is_some() {
+                        if forge.settings.settings_read(|s| s.projects.contains_key(name)) {
                             return Err(loga::err_with("A project with this name already exists", ea!(name = name)));
                         }
-                        let token = handler_github_token(forge)?;
+                        let token = forge.settings.settings_read(|s| s.github_token.clone());
                         let repo_path = forge.store.store_repo(name);
                         let url = format!("https://github.com/{}.git", repo);
                         let mut args = vec![];
@@ -968,11 +897,15 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         let dest = repo_path.to_string_lossy().into_owned();
                         args.push(&dest);
                         git_ok(&forge.git, repo_path.parent().unwrap(), &args).await?;
-                        good_query!(
-                            dbm,
-                            "insert into project (name, public, created_ms, hidden, remote) values (${string = name}, 0, ${i64 = now_ms()}, 0, ${string = repo})";
-                            &mut *forge.store.db.lock().unwrap()
-                        ).map_err(|e| loga::err(e.to_string()))?;
+                        forge.settings.settings_write(|s| {
+                            s
+                                .projects
+                                .insert(
+                                    name.to_string(),
+                                    SpecSettingsProject::settings_project_new(now_ms(), Some(repo.to_string())),
+                                );
+                            return Ok(());
+                        })?;
                         for path in ["forge:/projects", "forge:/configuration/github"] {
                             _ =
                                 forge
@@ -1077,12 +1010,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                         let mut projects = BTreeMap::new();
                         let from = match req.base {
                             ThreadBase::Main(main) => {
-                                let row = good_query_opt!(
-                                    dbm,
-                                    "select rowid from project where name = ${string = &main.project}";
-                                    &mut *forge.store.db.lock().unwrap()
-                                ).map_err(|e| loga::err(e.to_string()))?;
-                                if row.is_none() {
+                                if !forge.settings.settings_read(|s| s.projects.contains_key(&main.project)) {
                                     return Err(
                                         loga::err_with("There's no such project", ea!(project = main.project)),
                                     );
@@ -1217,12 +1145,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                                 loga::err_with("The thread already includes the project", ea!(project = req.project)),
                             );
                         }
-                        let row = good_query_opt!(
-                            dbm,
-                            "select rowid from project where name = ${string = &req.project}";
-                            &mut *forge.store.db.lock().unwrap()
-                        ).map_err(|e| loga::err(e.to_string()))?;
-                        if row.is_none() {
+                        if !forge.settings.settings_read(|s| s.projects.contains_key(&req.project)) {
                             return Err(loga::err_with("There's no such project", ea!(project = req.project)));
                         }
                         let repo = forge.store.store_repo(&req.project);
@@ -1792,13 +1715,12 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
                     if claims.email_verified() == Some(false) || !auth.allowed_emails.contains(&email) {
                         return Ok(Callback::Refused);
                     }
+                    const SESSION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
                     let session = auth_random();
                     let now = now_ms();
-                    good_query!(
-                        dbm,
-                        "insert into session (id, subject, email, created_ms, expires_ms) values (${string = &session}, ${string = claims.subject().as_str()}, ${string = &email}, ${i64 = now}, ${i64 = now + SESSION_MS})";
-                        &mut *forge.store.db.lock().unwrap()
-                    ).map_err(|e| loga::err(e.to_string()))?;
+                    forge
+                        .history
+                        .history_session_insert(&session, claims.subject().as_str(), &email, now, now + SESSION_MS)?;
                     return Ok(
                         Callback::LoggedIn(
                             Response::builder()
@@ -1826,11 +1748,7 @@ pub async fn handler_handle(forge: &Arc<Forge>, mut req: Request<Incoming>) -> R
             let headers: &HeaderMap = req.headers();
             (|| -> Result<Response<Body>, loga::Error> {
                 if let Some(session) = auth_cookie(headers, SESSION_COOKIE) {
-                    good_query!(
-                        dbm,
-                        "delete from session where id = ${string = session}";
-                        &mut *forge.store.db.lock().unwrap()
-                    ).map_err(|e| loga::err(e.to_string()))?;
+                    forge.history.history_session_delete(session)?;
                 }
                 return Ok(
                     Response::builder()

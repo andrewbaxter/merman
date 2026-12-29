@@ -136,10 +136,7 @@ use {
     },
     serde_json::Value,
     std::{
-        collections::{
-            BTreeSet,
-            HashMap,
-        },
+        collections::HashMap,
         path::{
             Path,
             PathBuf,
@@ -352,37 +349,6 @@ impl History {
         return Ok(());
     }
 
-    pub fn history_plugin_set(&self, id: &str, enabled: bool) -> Result<(), loga::Error> {
-        let mut db = self.db.lock().unwrap();
-        if enabled {
-            good_query!(
-                dbm,
-                "insert into plugin_enabled (id) values (${string = id}) on conflict do nothing";
-                &mut *db
-            ).map_err(|e| loga::err(e.to_string()))?;
-        } else {
-            good_query!(
-                dbm,
-                "delete from plugin_enabled where id = ${string = id}";
-                &mut *db
-            ).map_err(|e| loga::err(e.to_string()))?;
-        }
-        return Ok(());
-    }
-
-    pub fn history_plugins_enabled(&self) -> Result<BTreeSet<String>, loga::Error> {
-        return Ok(
-            good_query_many!(
-                dbm,
-                "select id from plugin_enabled";
-                &mut *self.db.lock().unwrap()
-            )
-                .map_err(|e| loga::err_with("Error reading the enabled plugins", ea!(err = e.to_string())))?
-                .into_iter()
-                .collect(),
-        );
-    }
-
     pub fn history_rename(&self, from: &Path, to: &Path) -> Result<(), loga::Error> {
         let mut db = self.db.lock().unwrap();
         let mut files = self.files.lock().unwrap();
@@ -474,6 +440,39 @@ impl History {
         if let Some(old) = state.write.replace(task) {
             old.abort();
         }
+    }
+
+    pub fn history_session_delete(&self, id: &str) -> Result<(), loga::Error> {
+        good_query!(
+            dbm,
+            "delete from session where id = ${string = id}";
+            &mut *self.db.lock().unwrap()
+        ).map_err(|e| loga::err(e.to_string()))?;
+        return Ok(());
+    }
+
+    pub fn history_session_insert(
+        &self,
+        id: &str,
+        subject: &str,
+        email: &str,
+        created_ms: i64,
+        expires_ms: i64,
+    ) -> Result<(), loga::Error> {
+        good_query!(
+            dbm,
+            "insert into session (id, subject, email, created_ms, expires_ms) values (${string = id}, ${string = subject}, ${string = email}, ${i64 = created_ms}, ${i64 = expires_ms})";
+            &mut *self.db.lock().unwrap()
+        ).map_err(|e| loga::err(e.to_string()))?;
+        return Ok(());
+    }
+
+    pub fn history_session_live(&self, id: &str, now_ms: i64) -> Result<bool, loga::Error> {
+        return Ok(good_query_opt!(
+            dbm,
+            "select rowid from session where id = ${string = id} and expires_ms > ${i64 = now_ms}";
+            &mut *self.db.lock().unwrap()
+        ).map_err(|e| loga::err(e.to_string()))?.is_some());
     }
 
     pub fn history_state<
@@ -577,6 +576,32 @@ impl History {
             files.insert(path.to_path_buf(), state);
         }
         return Ok(files.get_mut(path).unwrap());
+    }
+
+    pub fn history_token_delete(&self, token: &str) -> Result<(), loga::Error> {
+        good_query!(
+            dbm,
+            "delete from api_token where token = ${string = token}";
+            &mut *self.db.lock().unwrap()
+        ).map_err(|e| loga::err(e.to_string()))?;
+        return Ok(());
+    }
+
+    pub fn history_token_insert(&self, token: &str, thread: &str, created_ms: i64) -> Result<(), loga::Error> {
+        good_query!(
+            dbm,
+            "insert into api_token (token, thread, created_ms) values (${string = token}, ${string = thread}, ${i64 = created_ms})";
+            &mut *self.db.lock().unwrap()
+        ).map_err(|e| loga::err(e.to_string()))?;
+        return Ok(());
+    }
+
+    pub fn history_token_thread(&self, token: &str) -> Result<Option<String>, loga::Error> {
+        return good_query_opt!(
+            dbm,
+            "select thread from api_token where token = ${string = token}";
+            &mut *self.db.lock().unwrap()
+        ).map_err(|e| loga::err(e.to_string()));
     }
 
     pub fn history_write(&self, path: &Path) -> Result<(), loga::Error> {

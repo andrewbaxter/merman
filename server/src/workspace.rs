@@ -13,10 +13,7 @@ use {
             self,
         },
         locks,
-        plugins::{
-            Plugins,
-            self,
-        },
+        plugins::Plugins,
     },
     futures::{
         SinkExt,
@@ -50,13 +47,13 @@ use {
         AiMessage,
         AiRole,
         AiStatus,
-        EditorDefaults,
         ExportOpen,
         LangServerFileState,
         LangServerFlush,
         LangServerProject,
         LangServerTools,
         ListEntry,
+        PluginDefaults,
         RespAiContextLimit,
         RespAiHistory,
         RespAiSend,
@@ -73,6 +70,7 @@ use {
         RespFileWrite,
         RespFlush,
         RespHistoryStep,
+        RespLangCalls,
         RespLangExportOpen,
         RespLangExportRead,
         RespLangFileState,
@@ -155,7 +153,6 @@ pub struct Workspace {
     pub ai: Arc<ai::Ai>,
     pub config: Arc<config::Config>,
     pub dir: PathBuf,
-    editor_defaults: EditorDefaults,
     pub events: Arc<events::Events>,
     exports: std::sync::Mutex<Exports>,
     file: Option<PathBuf>,
@@ -164,6 +161,7 @@ pub struct Workspace {
     pub langservers: Arc<langserver::LangServers>,
     locations: foyer::HybridCache<String, String>,
     pub locks: Arc<locks::Locks>,
+    plugin_defaults: PluginDefaults,
     pub plugins: Arc<Plugins>,
     theme: String,
 }
@@ -353,27 +351,24 @@ impl Workspace {
             },
         };
         let resp = match req.to_server_req() {
-            ServerReq::Start(respond, _) => match self.plugins.plugins_list() {
-                Ok(plugins) => respond(RespStart {
-                    dir: display(&self.dir),
-                    editable: self.ai.state.lock().await.status == AiStatus::Off,
-                    editor_defaults: self.editor_defaults.clone(),
-                    file: self.file.as_deref().map(display),
-                    keys: self.keys.clone(),
-                    lang_projects: {
-                        let projects = self.langservers.projects.lock().unwrap();
-                        self.langservers.servers.iter().map(|(name, server)| LangServerProject {
-                            extensions: server.extensions.clone(),
-                            project: projects.get(name).cloned(),
-                            server: name.clone(),
-                        }).collect()
-                    },
-                    locks: self.locks.locks_list(),
-                    plugins: plugins,
-                    theme: self.theme.clone(),
-                }),
-                Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
-            },
+            ServerReq::Start(respond, _) => respond(RespStart {
+                dir: display(&self.dir),
+                editable: self.ai.state.lock().await.status == AiStatus::Off,
+                plugin_defaults: self.plugin_defaults.clone(),
+                file: self.file.as_deref().map(display),
+                keys: self.keys.clone(),
+                lang_projects: {
+                    let projects = self.langservers.projects.lock().unwrap();
+                    self.langservers.servers.iter().map(|(name, server)| LangServerProject {
+                        extensions: server.extensions.clone(),
+                        project: projects.get(name).cloned(),
+                        server: name.clone(),
+                    }).collect()
+                },
+                locks: self.locks.locks_list(),
+                plugins: self.plugins.plugins_list(),
+                theme: self.theme.clone(),
+            }),
             ServerReq::List(respond, req) => match (|| -> Result<RespList, loga::Error> {
                 let dir = self.dir_contains(Path::new(&req.dir))?;
                 self.events.events_stamp(&dir);
@@ -524,13 +519,33 @@ impl Workspace {
                     Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
                 }
             },
-            ServerReq::PluginList(respond, _) => match self.plugins.plugins_list() {
-                Ok(plugins) => respond(RespPluginList { plugins: plugins }),
-                Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
-            },
+            ServerReq::PluginList(respond, _) => respond(RespPluginList { plugins: self.plugins.plugins_list() }),
             ServerReq::PluginSet(respond, req) => match self.plugins.plugins_set(&req.id, req.enabled) {
                 Ok(()) => respond(RespPluginSet {}),
                 Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
+            },
+            ServerReq::LangCalls(respond, req) => {
+                let result: Result<RespLangCalls, loga::Error> = async {
+                    match langserver::langserver_request(
+                        &self.langservers,
+                        &req.server,
+                        merman_langserver::Request::Calls(merman_langserver::RequestCallsData {
+                            import_state: req.import_state,
+                            source: req.source,
+                        }),
+                    ).await? {
+                        merman_langserver::Response::Calls(calls) => return Ok(RespLangCalls {
+                            calls: calls.calls,
+                            stale: calls.stale,
+                        }),
+                        merman_langserver::Response::Failed(failed) => return Err(loga::err(failed.message)),
+                        _ => return Err(loga::err("The language server answered with the wrong response")),
+                    }
+                }.await;
+                match result {
+                    Ok(v) => respond(v),
+                    Err(e) => ServerResp::err(serde_json::to_string_pretty(&e).unwrap()),
+                }
             },
             ServerReq::LangSourceRead(respond, req) => {
                 let result: Result<RespLangSourceRead, loga::Error> = async {
@@ -1337,10 +1352,7 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
     });
     let langservers =
         langserver::langservers_new(dir.clone(), events.clone(), args.langserver_logs, &config.language_servers);
-    let plugins = match args.plugins {
-        WorkspacePlugins::Own => plugins::plugins_new(dir.clone(), args.history.clone(), langservers.clone()),
-        WorkspacePlugins::Shared(plugins) => plugins,
-    };
+    let plugins = args.plugins;
     tokio::spawn({
         let mut rx = plugins.tx.subscribe();
         let events = Arc::downgrade(&events);
@@ -1358,9 +1370,9 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
             }
         }
     });
-    let editor_defaults = EditorDefaults {
-        input: config.editor_defaults.input.clone(),
-        output: config.editor_defaults.output.clone(),
+    let plugin_defaults = PluginDefaults {
+        input: config.plugin_defaults.input.clone(),
+        output: config.plugin_defaults.output.clone(),
     };
     let ai = Arc::new(ai::Ai {
         api_url: args.api_url,
@@ -1388,7 +1400,7 @@ pub fn workspace_new(args: WorkspaceArgs) -> Result<Arc<Workspace>, loga::Error>
         theme: serde_json::to_string(&config.theme).unwrap(),
         config: config,
         dir: dir,
-        editor_defaults: editor_defaults,
+        plugin_defaults: plugin_defaults,
         file: args.file,
         events: events,
         ai: ai,
@@ -1499,10 +1511,5 @@ pub struct WorkspaceArgs {
     pub langserver_logs: PathBuf,
     pub locations: foyer::HybridCache<String, String>,
     pub log: loga::Log,
-    pub plugins: WorkspacePlugins,
-}
-
-pub enum WorkspacePlugins {
-    Own,
-    Shared(Arc<Plugins>),
+    pub plugins: Arc<Plugins>,
 }

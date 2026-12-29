@@ -155,6 +155,14 @@ impl Panel for MenuPanel {
 
     fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
 
+    fn panel_lang_nodes(
+        &self,
+        _path: &str,
+        _nodes: &[crate::lang::LangNode],
+        _lang: &std::rc::Rc<crate::lang::Lang>,
+    ) {
+    }
+
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult {
         let clicked = self.state.borrow().toolbar_el.as_ref().and_then(|t| t.toolbar_action(e));
         if let Some(action) = clicked {

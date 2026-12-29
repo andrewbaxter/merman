@@ -26,7 +26,6 @@ hyper-tungstenite = "0.17"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 futures = "0.3"
-good-ormning = { version = "=0.8.2", features = ["sqlite"] }
 rusqlite = "0.40"
 uuid = { version = "1.26.1", features = ["v4"] }
 regex = "1"
@@ -36,5 +35,3 @@ rand = "0.9"
 base64 = "0.22"
 foyer = "0.22.6"
 
-[build-dependencies]
-good-ormning = { version = "=0.8.2", features = ["sqlite"] }

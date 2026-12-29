@@ -1,33 +1,34 @@
 use std::{
     path::PathBuf,
-    sync::{
-        Arc,
-        Mutex,
-    },
     time::{
         SystemTime,
         UNIX_EPOCH,
     },
 };
 
-good_ormning::good_module!(pub dbm);
-
 pub fn now_ms() -> i64 {
     return SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
 }
 
 pub struct Store {
-    pub db: Arc<Mutex<dbm::Db<rusqlite::Connection>>>,
     pub dir: PathBuf,
 }
 
 impl Store {
+    pub fn store_history(&self) -> PathBuf {
+        return self.dir.join("history.sqlite");
+    }
+
     pub fn store_registry(&self) -> PathBuf {
         return self.dir.join("registry");
     }
 
     pub fn store_repo(&self, project: &str) -> PathBuf {
         return self.dir.join("repos").join(format!("{}.git", project));
+    }
+
+    pub fn store_settings(&self) -> PathBuf {
+        return self.dir.join("settings.json");
     }
 
     pub fn store_thread(&self, thread: &str) -> PathBuf {
