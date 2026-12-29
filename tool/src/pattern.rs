@@ -17,6 +17,7 @@ pub enum Node<'a> {
     Hole(&'a str),
     Literal(&'a Value),
     Plain(&'a Value),
+    Rest(&'a str),
 }
 
 pub fn node<'a>(value: &'a Value, what: &str) -> Result<Node<'a>, loga::Error> {
@@ -47,9 +48,17 @@ pub fn node<'a>(value: &'a Value, what: &str) -> Result<Node<'a>, loga::Error> {
     if key == "$literal" {
         return Ok(Node::Literal(inner));
     }
+    if key == "$rest" {
+        let Value::String(name) = inner else {
+            return Err(
+                loga::err_with(format!("`$rest` in the {} names the hole with a string", what), ea!(value = inner)),
+            );
+        };
+        return Ok(Node::Rest(name));
+    }
     return Err(
         loga::err_with(
-            format!("Unknown operator in the {}; the operators are `$hole` and `$literal`", what),
+            format!("Unknown operator in the {}; the operators are `$hole`, `$rest` and `$literal`", what),
             ea!(key = key),
         ),
     );
@@ -71,6 +80,7 @@ pub fn pattern_match(
             },
         },
         Node::Literal(literal) => return literal == value,
+        Node::Rest(_) => unreachable!("validated: `$rest` is only an element of an array"),
         Node::Plain(pattern) => match (pattern, value) {
             (Value::Object(p), Value::Object(v)) => {
                 return p
@@ -78,6 +88,32 @@ pub fn pattern_match(
                     .all(|(k, pv)| v.get(k).is_some_and(|vv| pattern_match(id_key, pv, vv, regex, bindings)));
             },
             (Value::Array(p), Value::Array(v)) => {
+                let rest_at = p.iter().position(|e| matches!(node(e, "pattern"), Ok(Node::Rest(_))));
+                if let Some(at) = rest_at {
+                    let Node::Rest(name) = node(&p[at], "pattern").unwrap() else {
+                        unreachable!();
+                    };
+                    let after = p.len() - at - 1;
+                    if v.len() < at + after ||
+                        !p[..at]
+                            .iter()
+                            .zip(&v[..at])
+                            .all(|(pv, vv)| pattern_match(id_key, pv, vv, regex, bindings)) ||
+                        !p[at + 1..]
+                            .iter()
+                            .zip(&v[v.len() - after..])
+                            .all(|(pv, vv)| pattern_match(id_key, pv, vv, regex, bindings)) {
+                        return false;
+                    }
+                    let rest = Value::Array(v[at .. v.len() - after].to_vec());
+                    match bindings.get(name) {
+                        Some(bound) => return strip_ids(id_key, bound) == strip_ids(id_key, &rest),
+                        None => {
+                            bindings.insert(name.to_string(), rest);
+                            return true;
+                        },
+                    }
+                }
                 return p.len() == v.len() &&
                     p.iter().zip(v).all(|(pv, vv)| pattern_match(id_key, pv, vv, regex, bindings));
             },
@@ -92,14 +128,27 @@ pub fn pattern_match(
 pub fn pattern_validate(pattern: &Value, regex: bool) -> Result<(), loga::Error> {
     match node(pattern, "pattern")? {
         Node::Hole(_) | Node::Literal(_) => return Ok(()),
+        Node::Rest(name) => {
+            return Err(loga::err_with("A `$rest` hole stands outside an array of the pattern", ea!(hole = name)));
+        },
         Node::Plain(Value::Object(o)) => {
             for v in o.values() {
                 pattern_validate(v, regex)?;
             }
         },
         Node::Plain(Value::Array(a)) => {
+            let mut rests = 0;
             for v in a {
+                if matches!(node(v, "pattern")?, Node::Rest(_)) {
+                    rests += 1;
+                    continue;
+                }
                 pattern_validate(v, regex)?;
+            }
+            if rests > 1 {
+                return Err(
+                    loga::err_with("An array of the pattern has more than one `$rest` hole", ea!(count = rests)),
+                );
             }
         },
         Node::Plain(Value::String(p)) if regex => {
@@ -133,6 +182,9 @@ pub fn template_fill(template: &Value, bindings: &HashMap<String, Value>) -> Res
             .cloned()
             .ok_or_else(|| loga::err_with("The template uses a hole the pattern doesn't bind", ea!(hole = name))),
         Node::Literal(literal) => return Ok(literal.clone()),
+        Node::Rest(name) => {
+            return Err(loga::err_with("A `$rest` hole stands outside an array of the template", ea!(hole = name)));
+        },
         Node::Plain(Value::Object(o)) => {
             let mut out = serde_json::Map::new();
             for (k, v) in o {
@@ -140,9 +192,25 @@ pub fn template_fill(template: &Value, bindings: &HashMap<String, Value>) -> Res
             }
             return Ok(Value::Object(out));
         },
-        Node::Plain(Value::Array(a)) => return Ok(
-            Value::Array(a.iter().map(|v| template_fill(v, bindings)).collect::<Result<_, _>>()?),
-        ),
+        Node::Plain(Value::Array(a)) => {
+            let mut out = vec![];
+            for v in a {
+                if let Node::Rest(name) = node(v, "template").unwrap() {
+                    let Some(Value::Array(rest)) = bindings.get(name) else {
+                        return Err(
+                            loga::err_with(
+                                "The template uses a `$rest` hole the pattern doesn't bind",
+                                ea!(hole = name),
+                            ),
+                        );
+                    };
+                    out.extend(rest.iter().cloned());
+                    continue;
+                }
+                out.push(template_fill(v, bindings)?);
+            }
+            return Ok(Value::Array(out));
+        },
         Node::Plain(other) => return Ok(other.clone()),
     }
 }
@@ -150,6 +218,9 @@ pub fn template_fill(template: &Value, bindings: &HashMap<String, Value>) -> Res
 pub fn template_validate(template: &Value) -> Result<(), loga::Error> {
     match node(template, "template")? {
         Node::Hole(_) | Node::Literal(_) => return Ok(()),
+        Node::Rest(name) => {
+            return Err(loga::err_with("A `$rest` hole stands outside an array of the template", ea!(hole = name)));
+        },
         Node::Plain(Value::Object(o)) => {
             for v in o.values() {
                 template_validate(v)?;
@@ -157,6 +228,9 @@ pub fn template_validate(template: &Value) -> Result<(), loga::Error> {
         },
         Node::Plain(Value::Array(a)) => {
             for v in a {
+                if matches!(node(v, "template")?, Node::Rest(_)) {
+                    continue;
+                }
                 template_validate(v)?;
             }
         },

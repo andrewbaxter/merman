@@ -30,7 +30,6 @@ fn check_rejects_root_outside_syntax() {
     let out = run(&dir, &["check", "x.atz"], "");
     assert_eq!(out.code, 1);
     let line = &lines(&out)[0];
-    assert_eq!(line["ok"], false);
     assert!(line["error"].as_str().unwrap().contains("doesn't match the syntax"));
 }
 
@@ -42,10 +41,9 @@ fn check_reports_each_bad_file_and_goes_on() {
     let out = run(&dir, &["check", "."], "");
     assert_eq!(out.code, 1);
     let found = lines(&out);
-    assert_eq!(found.len(), 2);
-    assert_eq!(found[0]["ok"], false);
+    assert_eq!(found.len(), 1);
+    assert!(found[0]["file"].as_str().unwrap().ends_with("a_bad.atz"));
     assert!(found[0]["error"].is_string());
-    assert_eq!(found[1]["ok"], true);
 }
 
 #[test]
@@ -179,37 +177,6 @@ fn dups_reports_each_bad_file_and_goes_on() {
     assert_eq!(found[1]["nodes"], 12);
 }
 
-#[test]
-fn errors_names_missing_files_and_ids() {
-    let dir = workspace("errors");
-    file_write(&dir, "m.atz", &four_binds(&mut Ids(0)));
-    let input = json!({
-        "errors":[{
-            "source": "missing.atz",
-            "expr": 3,
-            "messages":["one"]
-        }, {
-            "source": "m.atz",
-            "expr": 999,
-            "messages":["two"]
-        }, {
-            "source": "m.atz",
-            "expr": 1,
-            "messages":["three"]
-        }]
-    });
-    let found = json_out(&run(&dir, &["errors"], &input.to_string()));
-    assert!(found[0]["locations"][0]["error"].is_string());
-    assert!(found[1]["locations"][0]["error"].as_str().unwrap().contains("999"));
-    assert!(found[2]["locations"][0]["context"].is_array());
-    let out = run(&dir, &["errors"], &json!({
-        "errors":[{
-            "source": "m.atz"
-        }]
-    }).to_string());
-    assert_ne!(out.code, 0);
-}
-
 fn file_write(dir: &Path, name: &str, value: &Value) -> PathBuf {
     let path = dir.join(name);
     let compression = if name.ends_with(".atz") {
@@ -278,6 +245,19 @@ fn four_binds(ids: &mut Ids) -> Value {
     return json!({
         "v1": binds
     });
+}
+
+#[test]
+fn fresh_ids_never_reuse_removed_ones() {
+    let dir = workspace("fresh_ids");
+    file_write(&dir, "a.atz", &four_binds(&mut Ids(0)));
+    let out = run(&dir, &["set", "a.atz", "#11", "--sexpr"], "(call g x)");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let moved = serde_json::from_str::<Value>(&out.stdout).unwrap();
+    let id = moved["references"][0].as_str().unwrap().trim_start_matches('#').parse::<i64>().unwrap();
+    assert!(id > 12, "{}", out.stdout);
+    let out = run(&dir, &["get", "a.atz", "#11", "--sexpr"], "");
+    assert_ne!(out.code, 0, "{}", out.stdout);
 }
 
 fn function(ids: &mut Ids, name: &str, local: &str, free: &str) -> Value {
@@ -580,6 +560,35 @@ fn names(module: &Value) -> Vec<String> {
 }
 
 #[test]
+fn new_writes_an_empty_module_once() {
+    let dir = workspace("new_module");
+    let out = run(&dir, &["new", "a.atz"], "");
+    assert_eq!((out.code, out.stdout.as_str()), (0, ""), "{}", out.stderr);
+    assert_eq!(show(&dir, "a.atz"), json!({
+        "v1":[]
+    }));
+    let out = run(&dir, &["insert", "a.atz", "#.v1", "into", "--sexpr"], "(bind_literal a \"b\")");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let out = run(&dir, &["new", "a.atz"], "");
+    assert_ne!(out.code, 0);
+    assert!(out.stderr.contains("The file exists"), "{}", out.stderr);
+}
+
+#[test]
+fn references_take_negative_indexes() {
+    let dir = workspace("negative_index");
+    file_write(&dir, "a.atz", &four_binds(&mut Ids(0)));
+    assert_eq!(run(&dir, &["get", "a.atz", "#.v1[-1]", "--sexpr"], "").stdout, "(bind_literal d \"d\")\n");
+    assert_eq!(
+        run(&dir, &["get", "a.atz", "#.v1[-2:]", "--sexpr"], "").stdout,
+        "[(bind_literal c \"c\") (bind_literal d \"d\")]\n"
+    );
+    let out = run(&dir, &["get", "a.atz", "#.v1[-5]", "--sexpr"], "");
+    assert_ne!(out.code, 0);
+    assert!(out.stderr.contains("before the start"), "{}", out.stderr);
+}
+
+#[test]
 fn replace_dir_edits_matching_files_only() {
     let dir = workspace("replace_dir");
     std::fs::create_dir_all(dir.join("code")).unwrap();
@@ -600,11 +609,7 @@ fn replace_dir_edits_matching_files_only() {
             ],
             "",
         );
-    assert_eq!(out.code, 0, "{}", out.stderr);
-    let reports = serde_json::from_str::<Value>(&out.stdout).unwrap();
-    let reports = reports.as_array().unwrap();
-    assert_eq!(reports.len(), 1, "{}", out.stdout);
-    assert!(reports[0]["file"].as_str().unwrap().ends_with("code/a.tst"), "{}", out.stdout);
+    assert_eq!((out.code, out.stdout.as_str()), (0, ""), "{}", out.stderr);
     assert_eq!(show(&dir, "code/a.tst")["items"][0]["items"][0]["name"], "q");
     assert_eq!(show(&dir, "code/b.tst")["items"][0]["name"], "z");
     let out = run(&dir, &["replace", "code", r#"{"name": "nowhere"}"#, r#"{"name": "else"}"#], "");
@@ -661,6 +666,168 @@ fn set_takes_json_exponents_with_leading_zeros() {
             number.parse::<f64>().ok()
         );
     }
+}
+
+#[test]
+fn sexpr_find_binds_holes_and_fills_templates() {
+    let dir = workspace("sexpr_find");
+    let mut ids = Ids(0);
+    let module = json!({
+        "v1":[function(&mut ids, "f", "y", "x")]
+    });
+    file_write(&dir, "a.atz", &module);
+    let out = run(&dir, &["find", "a.atz", "(call $func $arg)", "--sexpr", "--template", "$func"], "");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let lines = out.stdout.lines().map(|l| l.split_once(' ').unwrap().1).collect::<Vec<_>>();
+    assert_eq!(lines, vec!["g", "h"], "{}", out.stdout);
+    let out = run(&dir, &["find", "a.atz", "(call g $arg)", "--sexpr", "--template", "(tuple [$arg])"], "");
+    assert_eq!(out.stdout.lines().map(|l| l.split_once(' ').unwrap().1).collect::<Vec<_>>(), vec!["(tuple [x])"]);
+}
+
+#[test]
+fn sexpr_get_writes_bare_atoms_and_ids() {
+    let dir = workspace("sexpr_get");
+    file_write(&dir, "a.atz", &four_binds(&mut Ids(0)));
+    let out = run(&dir, &["get", "a.atz", "#.v1[1]", "--sexpr"], "");
+    assert_eq!(out.stdout, "(bind_literal b \"b\")\n", "{}", out.stderr);
+    let out = run(&dir, &["get", "a.atz", "#.v1[1]", "--sexpr", "--ids"], "");
+    assert_eq!(out.stdout, "(bind_literal@5/6 b \"b\"@4)\n", "{}", out.stderr);
+    let out = run(&dir, &["get", "a.atz", "#.v1[0:2]", "--sexpr"], "");
+    assert_eq!(out.stdout, "[(bind_literal a \"a\") (bind_literal b \"b\")]\n", "{}", out.stderr);
+}
+
+#[test]
+fn sexpr_insert_takes_a_list_of_elements() {
+    let dir = workspace("sexpr_insert_many");
+    file_write(&dir, "a.atz", &four_binds(&mut Ids(0)));
+    let out =
+        run(
+            &dir,
+            &["insert", "a.atz", "#.v1[0]", "after", "--sexpr"],
+            "[(bind_literal p \"1\") (bind_literal q \"2\")]",
+        );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        run(&dir, &["get", "a.atz", "#.v1[0:4]", "--sexpr"], "").stdout,
+        "[(bind_literal a \"a\") (bind_literal p \"1\") (bind_literal q \"2\") (bind_literal b \"b\")]\n"
+    );
+    let check = run(&dir, &["check", "a.atz"], "");
+    assert_eq!((check.code, check.stdout.as_str()), (0, ""));
+}
+
+#[test]
+fn sexpr_patterns_match_atoms_of_their_type() {
+    let dir = workspace("sexpr_atom_matches");
+    file_write(&dir, "a.atz", &four_binds(&mut Ids(0)));
+    let out = run(&dir, &["find", "a.atz", "(literal_str $s)", "--sexpr"], "");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.stdout.lines().count(), 4, "{}", out.stdout);
+    let out = run(&dir, &["find", "a.atz", "\"b\"", "--sexpr"], "");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.stdout.lines().map(|l| l.split_once(' ').unwrap().1).collect::<Vec<_>>(), vec!["\"b\""]);
+    let out = run(&dir, &["replace", "a.atz", "\"b\"", "\"q\"", "--sexpr"], "");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(run(&dir, &["get", "a.atz", "#.v1[1]", "--sexpr"], "").stdout, "(bind_literal b \"q\")\n");
+}
+
+#[test]
+fn sexpr_read_errors_name_the_place() {
+    let dir = workspace("sexpr_errors");
+    file_write(&dir, "a.atz", &four_binds(&mut Ids(0)));
+    for (
+        text,
+        message,
+    ) in [
+        ("(bind_literal z\n  (call g x)", "never closed"),
+        ("(bind_literal z (call g))", "`call` has 2 fields (func, arg), not 1"),
+        ("(bind_literal z $hole)", "Hole `$hole` is in a value"),
+        ("(bind_literal z (nope))", "no type `nope`"),
+        ("(bind_literal z \"a\"@1/2)", "has 1 ids, not 2"),
+    ] {
+        let out = run(&dir, &["set", "a.atz", "#.v1[0]", "--sexpr"], text);
+        assert_ne!(out.code, 0, "{}", text);
+        assert!(out.stderr.contains(message), "{}: {}", text, out.stderr);
+    }
+    let out = run(&dir, &["set", "a.atz", "#.v1[0]", "--sexpr"], "(bind_literal z\n  (call g x)");
+    assert!(out.stderr.contains("line = 1") && out.stderr.contains("column = 1"), "{}", out.stderr);
+}
+
+#[test]
+fn sexpr_replace_keeps_ids_of_unchanged_nodes() {
+    let dir = workspace("sexpr_replace_ids");
+    file_write(&dir, "a.atz", &four_binds(&mut Ids(0)));
+    let out = run(&dir, &["replace", "a.atz", "(bind_literal b $v)", "(bind_literal b (call g $v))", "--sexpr"], "");
+    assert_eq!((out.code, out.stdout.as_str()), (0, ""), "{}", out.stderr);
+    let now = run(&dir, &["get", "a.atz", "#.v1[1]", "--sexpr", "--ids"], "").stdout;
+    assert!(now.starts_with("(bind_literal@5/6 b (call@"), "{}", now);
+    assert!(now.ends_with(" \"b\"@4))\n"), "{}", now);
+}
+
+#[test]
+fn sexpr_rest_holes_bind_and_splice_array_runs() {
+    let dir = workspace("sexpr_rest");
+    let mut ids = Ids(0);
+    let module = json!({
+        "v1":[function(&mut ids, "f", "y", "x")]
+    });
+    file_write(&dir, "a.atz", &module);
+    let out =
+        run(&dir, &["find", "a.atz", "(seq [$first $$rest])", "--sexpr", "--template", "(tuple [$$rest])"], "");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        out.stdout.lines().map(|l| l.split_once(' ').unwrap().1).collect::<Vec<_>>(),
+        vec!["(tuple [(call h (tuple [y]))])"]
+    );
+    let out = run(&dir, &["replace", "a.atz", "(seq [$first $$rest])", "(seq [$$rest $first])", "--sexpr"], "");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let now = run(&dir, &["get", "a.atz", "#.v1[0]", "--sexpr"], "").stdout;
+    assert!(now.contains("(seq [(call h (tuple [y])) (bind_literal y (call g x))])"), "{}", now);
+    let out = run(&dir, &["find", "a.atz", "(seq [$$front $last])", "--sexpr", "--template", "$last"], "");
+    assert_eq!(
+        out.stdout.lines().map(|l| l.split_once(' ').unwrap().1).collect::<Vec<_>>(),
+        vec!["(bind_literal y (call g x))"]
+    );
+    let out = run(&dir, &["find", "a.atz", "(seq [$$a $$b])", "--sexpr"], "");
+    assert_ne!(out.code, 0);
+    assert!(out.stderr.contains("more than one"), "{}", out.stderr);
+}
+
+#[test]
+fn sexpr_set_keeps_written_ids_and_assigns_absent_ones() {
+    let dir = workspace("sexpr_set");
+    let module = four_binds(&mut Ids(0));
+    file_write(&dir, "a.atz", &module);
+    let written = run(&dir, &["get", "a.atz", "#.", "--sexpr", "--ids"], "").stdout;
+    let out = run(&dir, &["set", "a.atz", "#.", "--sexpr"], &written);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(show(&dir, "a.atz"), module);
+    let out = run(&dir, &["insert", "a.atz", "#.v1[3]", "after", "--sexpr"], "(bind_literal e (call g x))");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let check = run(&dir, &["check", "a.atz"], "");
+    assert_eq!((check.code, check.stdout.as_str()), (0, ""), "{}", check.stdout);
+    let out = run(&dir, &["set", "a.atz", "#5", "--sexpr"], "(bind_literal b \"changed\")");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.stdout, "", "{}", out.stdout);
+    let kept = run(&dir, &["get", "a.atz", "#5", "--sexpr", "--ids"], "").stdout;
+    assert!(kept.starts_with("(bind_literal@5/6 b \"changed\"@"), "{}", kept);
+    let out = run(&dir, &["set", "a.atz", "#8", "--sexpr"], "(call g x)");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let moved = serde_json::from_str::<Value>(&out.stdout).unwrap();
+    assert_ne!(moved["references"][0], json!("#8"), "{}", out.stdout);
+    let out =
+        run(&dir, &["set", "a.atz", moved["references"][0].as_str().unwrap(), "--sexpr"], "(bind_literal c \"c\")");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let fresh = run(&dir, &["get", "a.atz", "#.v1[4]", "--sexpr", "--ids"], "").stdout;
+    assert!(!fresh.contains("-1"), "{}", fresh);
+    let mut expected = module.clone();
+    expected["v1"].as_array_mut().unwrap().truncate(4);
+    expected["v1"][1]["variant"]["bind"]["value"]["variant"]["literal"]["str"] = json!("changed");
+    let mut now = show(&dir, "a.atz");
+    now["v1"].as_array_mut().unwrap().truncate(4);
+    assert_ne!(now["v1"][1]["variant"]["bind"]["value"]["id"], json!(4));
+    expected["v1"][1]["variant"]["bind"]["value"]["id"] = now["v1"][1]["variant"]["bind"]["value"]["id"].clone();
+    expected["v1"][2] = now["v1"][2].clone();
+    assert_eq!(now, expected);
 }
 
 fn show(dir: &Path, file: &str) -> Value {

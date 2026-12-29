@@ -96,6 +96,19 @@ pub fn match_pair_into(
     return m.match_pair(group, key, value, "");
 }
 
+pub fn match_type_into(
+    syntax: &Syntax,
+    document: &mut Document,
+    type_: TypeId,
+    value: &Value,
+) -> Result<AtomId, Mismatch> {
+    let mut m = Matcher {
+        syntax: syntax,
+        atoms: &mut document.atoms,
+    };
+    return m.match_type(type_, value, "");
+}
+
 struct Matcher<'a> {
     atoms: &'a mut Vec<Atom>,
     syntax: &'a Syntax,
@@ -377,12 +390,51 @@ impl<'a> Matcher<'a> {
         if group != GROUP_JSON {
             candidates.extend(&self.syntax.groups[GROUP_JSON]);
         }
-        let mut alternatives = vec![];
+        let mut tried = vec![];
         for t in candidates {
+            fn back_admits(back: &SpecBack, value: &Value) -> bool {
+                match back {
+                    SpecBack::FixedString(want) => return matches!(value, Value:: String(s) if s == want),
+                    SpecBack::FixedLiteral(want) => match value {
+                        Value::Null => return want == "null",
+                        Value::Bool(b) => return *want == b.to_string(),
+                        Value::Number(n) => return *want == n.to_string(),
+                        _ => return false,
+                    },
+                    SpecBack::FixedRecord(entries) => {
+                        let Value::Object(o) = value else {
+                            return false;
+                        };
+                        return o.len() == entries.len() && entries.iter().all(|e| match o.get(&e.key) {
+                            None => false,
+                            Some(v) => e.value.as_ref().is_none_or(|b| back_admits(b, v)),
+                        });
+                    },
+                    SpecBack::FixedArray(_) | SpecBack::Array(_) => return value.is_array(),
+                    SpecBack::Id(_) => return value.is_number(),
+                    _ => return true,
+                }
+            }
+
+            if !back_admits(&self.syntax.syntax_type(t).back, value) {
+                tried.push((t, None));
+                continue;
+            }
             match self.match_type(t, value, path) {
                 Ok(a) => return Ok(a),
-                Err(e) => alternatives.push((self.syntax.syntax_type(t).id.clone(), e)),
+                Err(e) => tried.push((t, Some(e))),
             }
+        }
+        let mut alternatives = vec![];
+        for (t, mismatch) in tried {
+            let mismatch = match mismatch {
+                Some(m) => m,
+                None => match self.match_type(t, value, path) {
+                    Ok(_) => unreachable!("a type whose shape doesn't admit a value matched it"),
+                    Err(e) => e,
+                },
+            };
+            alternatives.push((self.syntax.syntax_type(t).id.clone(), mismatch));
         }
         return Err(Mismatch {
             path: path.to_string(),

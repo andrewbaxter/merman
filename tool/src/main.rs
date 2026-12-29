@@ -1,6 +1,7 @@
 mod diff;
 mod edit;
 mod pattern;
+mod sexpr;
 
 use {
     aargvark::{
@@ -14,9 +15,11 @@ use {
     merman_api::api::ReqTrait,
     merman_core::{
         back::{
+            BackLocation,
             back_atom_segments,
             back_id_locate,
             back_locate,
+            back_locations,
             back_reference,
             back_reference_path,
             field_segments,
@@ -36,7 +39,10 @@ use {
             Reference,
             Segment,
         },
-        serialize::serialize_atom,
+        serialize::{
+            serialize_atom,
+            serialize_empty,
+        },
         spec::{
             SpecBack,
             SpecCompression,
@@ -187,6 +193,7 @@ fn atom_line(syntax: &Syntax, document: &Document, atom: AtomId) -> Value {
 struct Batch {
     file: ArgPath,
     out: Option<ArgPath>,
+    sexpr: Option<()>,
 }
 
 #[derive(Aargvark)]
@@ -207,7 +214,6 @@ enum Command {
     DeleteMatching(DeleteMatching),
     Diff(Diff),
     Dups(Dups),
-    Errors,
     Extract(Extract),
     Find(Find),
     Get(Get),
@@ -216,6 +222,7 @@ enum Command {
     Merge(Merge),
     Move(MoveArgs),
     Names(Names),
+    New(New),
     Replace(Replace),
     Set(Set),
     Show(Show),
@@ -271,6 +278,7 @@ struct DeleteMatching {
     file: ArgPath,
     out: Option<ArgPath>,
     pattern: ArgText,
+    sexpr: Option<()>,
     within: Option<ArgText>,
 }
 
@@ -303,8 +311,10 @@ struct Extract {
 struct Find {
     depth: Option<usize>,
     file: ArgPath,
+    ids: Option<()>,
     pattern: ArgText,
     regex: Option<()>,
+    sexpr: Option<()>,
     template: Option<ArgText>,
     within: Option<ArgText>,
 }
@@ -313,7 +323,9 @@ struct Find {
 struct Get {
     depth: Option<usize>,
     file: ArgPath,
+    ids: Option<()>,
     reference: ArgText,
+    sexpr: Option<()>,
     up: Option<usize>,
 }
 
@@ -330,6 +342,7 @@ struct Insert {
     place: PlaceArg,
     index: Option<usize>,
     out: Option<ArgPath>,
+    sexpr: Option<()>,
 }
 
 fn load(syntaxes: &mut Syntaxes, file: &Path) -> Result<Loaded, loga::Error> {
@@ -442,22 +455,35 @@ fn main() {
             return Ok(out);
         }
 
-        fn atom_at(loaded: &Loaded, path: &[Segment]) -> AtomId {
-            let target = back_locate(&loaded.syntax, &loaded.document, &Reference {
-                id: None,
-                path: path.to_vec(),
-                range: None,
-            }).unwrap();
-            match target.located {
-                Located::Atom(a) => return a,
-                Located::Field(located) => return located.atom,
-            }
-        }
-
         fn stdin_json() -> Result<Value, loga::Error> {
             let mut text = String::new();
             std::io::stdin().read_to_string(&mut text).context("Error reading stdin")?;
             return source_parse(&text).context("stdin isn't valid JSON");
+        }
+
+        fn notation_of(sexpr: &Option<()>) -> edit::Notation {
+            match sexpr {
+                Some(()) => return edit::Notation::Sexpr,
+                None => return edit::Notation::Json,
+            }
+        }
+
+        fn stdin_value(notation: edit::Notation) -> Result<Value, loga::Error> {
+            match notation {
+                edit::Notation::Json => return stdin_json(),
+                edit::Notation::Sexpr => {
+                    let mut text = String::new();
+                    std::io::stdin().read_to_string(&mut text).context("Error reading stdin")?;
+                    return Ok(Value::String(text));
+                },
+            }
+        }
+
+        fn notation_arg(notation: edit::Notation, text: &str) -> Result<Value, loga::Error> {
+            match notation {
+                edit::Notation::Json => return json_arg(text),
+                edit::Notation::Sexpr => return Ok(Value::String(text.to_string())),
+            }
         }
 
         fn json_arg(text: &str) -> Result<Value, loga::Error> {
@@ -470,6 +496,7 @@ fn main() {
             syntaxes: &mut Syntaxes,
             file: &Path,
             ops: &[edit::Op],
+            notation: edit::Notation,
         ) -> Result<(Loaded, Vec<Value>), loga::Error> {
             let mut loaded = load(syntaxes, file)?;
             let mut reports = vec![];
@@ -478,6 +505,7 @@ fn main() {
                     edit::op_apply(
                         &mut loaded,
                         op,
+                        notation,
                     ).context_with("An edit failed; nothing was written", ea!(op = index, file = file.display()))?,
                 );
             }
@@ -494,13 +522,23 @@ fn main() {
             return Ok(());
         }
 
-        fn edit_run(file: &Path, out: Option<&Path>, ops: Vec<edit::Op>) -> Result<(), loga::Error> {
-            let (loaded, reports) = edit_prepare(&mut Syntaxes::default(), file, &ops)?;
+        fn edit_run(
+            file: &Path,
+            out: Option<&Path>,
+            ops: Vec<edit::Op>,
+            notation: edit::Notation,
+        ) -> Result<(), loga::Error> {
+            let (loaded, reports) = edit_prepare(&mut Syntaxes::default(), file, &ops, notation)?;
             edit_write(&loaded, out)?;
-            if reports.len() == 1 {
-                out!("{}", serde_json::to_string_pretty(&reports[0]).unwrap());
-            } else {
-                lines_print(&reports);
+            let created = ops.iter().zip(reports).filter(|(op, report)| match op {
+                edit::Op::Insert(_) | edit::Op::Copy(_) | edit::Op::Extract(_) => true,
+                edit::Op::Set(set) => report["references"] != serde_json::json!([set.reference]),
+                _ => false,
+            }).map(|(_, report)| report).collect::<Vec<_>>();
+            match created.len() {
+                0 => { },
+                1 => out!("{}", serde_json::to_string_pretty(&created[0]).unwrap()),
+                _ => lines_print(&created),
             }
             return Ok(());
         }
@@ -511,32 +549,35 @@ fn main() {
             within: &Option<ArgText>,
             pattern: &Value,
             op: edit::Op,
+            notation: edit::Notation,
         ) -> Result<(), loga::Error> {
             if !file.is_dir() {
-                return edit_run(file, out, vec![op]);
+                return edit_run(file, out, vec![op], notation);
             }
             if out.is_some() {
-                return Err(loga::err("`out` names one output file, so it needs a file, not a directory"));
+                return Err(loga::err("`--out` is given with a directory"));
             }
             if within.is_some() {
-                return Err(loga::err("`within` refers into one file, so it needs a file, not a directory"));
+                return Err(loga::err("`--within` is given with a directory"));
             }
             let mut syntaxes = Syntaxes::default();
             let mut edited = vec![];
             for path in files_expand(&[ArgPath(file.to_path_buf())])? {
                 let loaded = load(&mut syntaxes, &path)?;
+                let (pattern, atom_type) = edit::notation_pattern(&loaded, notation, pattern)?;
                 let mut found = vec![];
                 edit::matches_collect(
                     loaded.id_key.as_deref(),
-                    pattern,
+                    &pattern,
                     &root_serialize(&loaded),
                     &mut vec![],
                     &mut found,
                 );
+                found.retain(|(path, _)| edit::match_is_atom(&loaded, path, atom_type));
                 if found.is_empty() {
                     continue;
                 }
-                let (loaded, reports) = edit_prepare(&mut syntaxes, &path, std::slice::from_ref(&op))?;
+                let (loaded, reports) = edit_prepare(&mut syntaxes, &path, std::slice::from_ref(&op), notation)?;
                 edited.push((loaded, reports));
             }
             if edited.is_empty() {
@@ -547,14 +588,9 @@ fn main() {
                     ),
                 );
             }
-            let mut lines = vec![];
-            for (loaded, reports) in &edited {
+            for (loaded, _) in &edited {
                 edit_write(loaded, None)?;
-                for report in reports {
-                    lines.push(file_line(loaded, report.clone()));
-                }
             }
-            lines_print(&lines);
             return Ok(());
         }
 
@@ -570,10 +606,7 @@ fn main() {
         }
 
         fn api_send<I: ReqTrait>(req: I) -> Result<I::Resp, loga::Error> {
-            let api_url =
-                std::env::var(
-                    "MERMAN_API_URL",
-                ).context("MERMAN_API_URL isn't set; is this running in the editor's ai session?")?;
+            let api_url = std::env::var("MERMAN_API_URL").context("MERMAN_API_URL isn't set")?;
             let url: http::Uri =
                 format!("{}{}", api_url.trim_end_matches('/'), merman_api::API_PATH)
                     .parse()
@@ -612,11 +645,85 @@ fn main() {
         match args.command {
             Command::Get(get) => {
                 let loaded = load(&mut Syntaxes::default(), &get.file.0)?;
-                let reference = reference_parse(&get.reference.0)?;
+                let reference = reference_resolve(&loaded, &get.reference.0)?;
                 let (mut path, mut range) = reference_path(&loaded, &reference)?;
+                let id_atom = match (reference.id, reference.path.is_empty(), reference.range) {
+                    (Some(id), true, None) => back_id_locate(
+                        &loaded.syntax,
+                        &loaded.document,
+                        id,
+                    ).map(|(atom, _)| atom),
+                    _ => None,
+                };
                 if let Some(up) = get.up.filter(|up| *up > 0) {
-                    path.truncate(path.len().saturating_sub(up - range.is_some() as usize));
+                    if get.sexpr.is_some() {
+                        let mut at =
+                            match back_locations(&loaded.syntax, &loaded.document, &path).into_iter().next() {
+                                Some(BackLocation::Atom(atom)) => atom,
+                                Some(BackLocation::Field(field)) => field.atom,
+                                None => match id_atom {
+                                    Some(atom) => atom,
+                                    None => return Err(
+                                        loga::err_with(
+                                            "The reference names JSON inside an atom that is neither an atom nor a field",
+                                            ea!(reference = get.reference.0),
+                                        ),
+                                    ),
+                                },
+                            };
+                        for _ in 0 .. up {
+                            let Some(parent) = &loaded.document.document_atom(at).parent else {
+                                return Err(
+                                    loga::err_with(
+                                        "The reference has fewer enclosing atoms than `--up` asks for",
+                                        ea!(reference = get.reference.0, up = up),
+                                    ),
+                                );
+                            };
+                            at = parent.atom;
+                        }
+                        path = back_atom_segments(&loaded.syntax, &loaded.document, at);
+                    } else {
+                        path.truncate(path.len().saturating_sub(up - range.is_some() as usize));
+                    }
                     range = None;
+                }
+                if get.sexpr.is_some() {
+                    let write = match back_locations(&loaded.syntax, &loaded.document, &path).into_iter().next() {
+                        Some(BackLocation::Atom(atom)) => sexpr::SexprWrite::Atom(atom),
+                        Some(BackLocation::Field(field)) => sexpr::SexprWrite::Field(sexpr::SexprWriteField {
+                            atom: field.atom,
+                            field: field.field,
+                            range: range.map(
+                                |(begin, end)| (
+                                    begin.saturating_sub(field.offset),
+                                    end.saturating_sub(field.offset),
+                                ),
+                            ),
+                        }),
+                        None => match id_atom {
+                            Some(atom) => sexpr::SexprWrite::Atom(atom),
+                            None => return Err(
+                                loga::err_with(
+                                    "The reference names JSON inside an atom that is neither an atom nor a field",
+                                    ea!(reference = get.reference.0),
+                                ),
+                            ),
+                        },
+                    };
+                    let text =
+                        sexpr::sexpr_write(
+                            &loaded.syntax,
+                            &loaded.document,
+                            write,
+                            get.ids.is_some(),
+                            get.depth,
+                        ).context_with("Error writing an s-expression", ea!(reference = get.reference.0))?;
+                    out!("{}", text);
+                    return Ok(());
+                }
+                if get.ids.is_some() {
+                    return Err(loga::err("`--ids` writes ids into `--sexpr` output; JSON output always has them"));
                 }
                 let mut root = root_serialize(&loaded);
                 let mut value = value_walk(&mut root, &path).take();
@@ -645,26 +752,38 @@ fn main() {
                 return Ok(());
             },
             Command::Find(find) => {
-                let pattern =
-                    serde_json::from_str::<Value>(
-                        &find.pattern.0,
-                    ).context_with("The pattern isn't valid JSON", ea!(pattern = find.pattern.0))?;
-                pattern::pattern_validate(&pattern, find.regex.is_some())?;
-                let template = match &find.template {
-                    Some(t) => {
+                let sexpr = find.sexpr.is_some();
+                if find.ids.is_some() && !sexpr {
+                    return Err(loga::err("`--ids` writes ids into `--sexpr` output; JSON output always has them"));
+                }
+                let json_pattern = match sexpr {
+                    true => None,
+                    false => {
+                        let pattern =
+                            serde_json::from_str::<Value>(
+                                &find.pattern.0,
+                            ).context_with("The pattern isn't valid JSON", ea!(pattern = find.pattern.0))?;
+                        pattern::pattern_validate(&pattern, find.regex.is_some())?;
+                        Some(pattern)
+                    },
+                };
+                let json_template = match (&find.template, sexpr) {
+                    (Some(t), false) => {
                         let template = json_arg(&t.0)?;
                         pattern::template_validate(&template)?;
                         Some(template)
                     },
-                    None => None,
+                    _ => None,
                 };
                 let dir = find.file.0.is_dir();
                 if dir && find.within.is_some() {
-                    return Err(loga::err("`within` refers into one file, so it needs a file, not a directory"));
+                    return Err(loga::err("`--within` is given with a directory"));
                 }
-                let depth = find.depth.unwrap_or(4);
                 let mut syntaxes = Syntaxes::default();
                 let mut out = vec![];
+                let mut texts = vec![];
+                let mut pattern_read = false;
+                let mut pattern_unread = vec![];
                 for file in files_expand(&[find.file.clone()])? {
                     fn find_walk(
                         loaded: &Loaded,
@@ -698,19 +817,116 @@ fn main() {
                     }
 
                     let loaded = load(&mut syntaxes, &file)?;
+                    let read = |text: &str, mode| {
+                        return sexpr::sexpr_read(
+                            &loaded.syntax,
+                            text,
+                            sexpr::SexprSlot::Any,
+                            mode,
+                            None,
+                        ).context_with("Error reading an s-expression", ea!(text = text));
+                    };
+                    let (pattern, holes, atom_type) = match &json_pattern {
+                        Some(pattern) => (pattern.clone(), HashMap::new(), None),
+                        None => match read(&find.pattern.0, sexpr::SexprMode::Pattern) {
+                            Ok(read) => {
+                                pattern::pattern_validate(&read.value, find.regex.is_some())?;
+                                pattern_read = true;
+                                let atom_type = match read.slot {
+                                    sexpr::SexprSlot::Type(t) => Some(t),
+                                    _ => None,
+                                };
+                                (read.value, read.holes, atom_type)
+                            },
+                            Err(e) => {
+                                if !dir {
+                                    return Err(e);
+                                }
+                                pattern_unread.push(e);
+                                continue;
+                            },
+                        },
+                    };
+                    let template = match (&find.template, &json_template) {
+                        (_, Some(template)) => Some((template.clone(), sexpr::SexprSlot::Any)),
+                        (Some(t), None) => {
+                            let read = read(&t.0, sexpr::SexprMode::Template)?;
+                            pattern::template_validate(&read.value)?;
+                            let slot = match read.slot {
+                                sexpr::SexprSlot::Any => {
+                                    let Some(Value::String(name)) = read.value.get("$hole") else {
+                                        unreachable!();
+                                    };
+                                    holes
+                                        .get(name)
+                                        .cloned()
+                                        .ok_or_else(
+                                            || loga::err_with(
+                                                "The template uses a hole the pattern doesn't bind",
+                                                ea!(hole = name),
+                                            ),
+                                        )?
+                                },
+                                slot => slot,
+                            };
+                            Some((read.value, slot))
+                        },
+                        (None, None) => None,
+                    };
                     let mut path = match &find.within {
-                        Some(within) => reference_path(&loaded, &reference_parse(&within.0)?)?.0,
+                        Some(within) => reference_path(&loaded, &reference_resolve(&loaded, &within.0)?)?.0,
                         None => vec![],
                     };
                     let mut root = root_serialize(&loaded);
                     let value = value_walk(&mut root, &path).take();
                     let mut found = vec![];
                     find_walk(&loaded, &pattern, find.regex.is_some(), &mut path, &value, &mut found);
+                    found.retain(|(path, _, _)| edit::match_is_atom(&loaded, path, atom_type));
                     for (path, bindings, value) in found {
                         let (reference, id) = reference_at(&loaded, &path, None);
+                        if sexpr {
+                            let text = match &template {
+                                Some((template, slot)) => {
+                                    let value = pattern::template_fill(template, &bindings)?;
+                                    sexpr::sexpr_write(
+                                        &loaded.syntax,
+                                        &loaded.document,
+                                        sexpr::SexprWrite::Value(sexpr::SexprWriteValue {
+                                            slot: slot,
+                                            value: &value,
+                                        }),
+                                        find.ids.is_some(),
+                                        None,
+                                    )?
+                                },
+                                None => {
+                                    let Some(BackLocation::Atom(atom)) =
+                                        back_locations(&loaded.syntax, &loaded.document, &path)
+                                            .into_iter()
+                                            .next() else {
+                                            return Err(
+                                                loga::err_with("A match isn't an atom", ea!(reference = reference)),
+                                            );
+                                        };
+                                    sexpr::sexpr_write(
+                                        &loaded.syntax,
+                                        &loaded.document,
+                                        sexpr::SexprWrite::Atom(atom),
+                                        find.ids.is_some(),
+                                        find.depth,
+                                    )?
+                                },
+                            };
+                            texts.push(format!("{}{} {}", if dir {
+                                loaded.file.display().to_string()
+                            } else {
+                                String::new()
+                            }, reference, text));
+                            continue;
+                        }
                         let value = match &template {
-                            Some(template) => pattern::template_fill(template, &bindings)?,
-                            None => value_truncate(&value, depth),
+                            Some((template, _)) => pattern::template_fill(template, &bindings)?,
+                            None => value_truncate(&value, find.depth.unwrap_or(4)),
                         };
                         let line = serde_json::json!({
                             "reference": reference,
@@ -724,18 +940,28 @@ fn main() {
                         });
                     }
                 }
+                if sexpr {
+                    if !pattern_read && !pattern_unread.is_empty() {
+                        return Err(loga::agg_err("The pattern reads in no file's syntax", pattern_unread));
+                    }
+                    for text in texts {
+                        out!("{}", text);
+                    }
+                    return Ok(());
+                }
                 out!("{}", serde_json::to_string_pretty(&Value::Array(out)).unwrap());
                 return Ok(());
             },
             Command::Set(set) => {
-                let value = stdin_json()?;
+                let notation = notation_of(&set.sexpr);
                 return edit_run(
                     &set.file.0,
                     set.out.as_ref().map(|o| o.0.as_path()),
                     vec![edit::Op::Set(edit::OpSet {
                         reference: set.reference.0,
-                        value: value,
+                        value: stdin_value(notation)?,
                     })],
+                    notation,
                 );
             },
             Command::Delete(delete) => {
@@ -743,10 +969,12 @@ fn main() {
                     &delete.file.0,
                     delete.out.as_ref().map(|o| o.0.as_path()),
                     vec![edit::Op::Delete(edit::OpDelete { reference: delete.reference.0 })],
+                    edit::Notation::Json,
                 );
             },
             Command::Insert(insert) => {
-                let value = stdin_json()?;
+                let notation = notation_of(&insert.sexpr);
+                let value = stdin_value(notation)?;
                 return edit_run(
                     &insert.file.0,
                     insert.out.as_ref().map(|o| o.0.as_path()),
@@ -756,10 +984,12 @@ fn main() {
                         index: insert.index,
                         value: value,
                     })],
+                    notation,
                 );
             },
             Command::Replace(replace) => {
-                let pattern = json_arg(&replace.pattern.0)?;
+                let notation = notation_of(&replace.sexpr);
+                let pattern = notation_arg(notation, &replace.pattern.0)?;
                 return edit_run_pattern(
                     &replace.file.0,
                     replace.out.as_ref().map(|o| o.0.as_path()),
@@ -767,14 +997,16 @@ fn main() {
                     &pattern,
                     edit::Op::Replace(edit::OpReplace {
                         pattern: pattern.clone(),
-                        template: json_arg(&replace.template.0)?,
+                        template: notation_arg(notation, &replace.template.0)?,
                         within: replace.within.as_ref().map(|w| w.0.clone()),
                         all: replace.all.is_some(),
                     }),
+                    notation,
                 );
             },
             Command::DeleteMatching(delete) => {
-                let pattern = json_arg(&delete.pattern.0)?;
+                let notation = notation_of(&delete.sexpr);
+                let pattern = notation_arg(notation, &delete.pattern.0)?;
                 return edit_run_pattern(
                     &delete.file.0,
                     delete.out.as_ref().map(|o| o.0.as_path()),
@@ -785,6 +1017,7 @@ fn main() {
                         within: delete.within.as_ref().map(|w| w.0.clone()),
                         all: delete.all.is_some(),
                     }),
+                    notation,
                 );
             },
             Command::Copy(copy) => {
@@ -798,6 +1031,7 @@ fn main() {
                         place: copy.place.place(),
                         index: copy.index,
                     })],
+                    edit::Notation::Json,
                 );
             },
             Command::Move(m) => {
@@ -806,7 +1040,7 @@ fn main() {
                     reference: m.reference.0,
                     place: m.place.place(),
                     index: m.index,
-                })]);
+                })], edit::Notation::Json);
             },
             Command::Extract(extract) => {
                 return edit_run(
@@ -817,6 +1051,7 @@ fn main() {
                         name: extract.name.0,
                         all: extract.all.is_some(),
                     })],
+                    edit::Notation::Json,
                 );
             },
             Command::Batch(batch) => {
@@ -824,7 +1059,12 @@ fn main() {
                     serde_json::from_value::<Vec<edit::Op>>(
                         stdin_json()?,
                     ).context("stdin isn't a JSON array of edit operations")?;
-                return edit_run(&batch.file.0, batch.out.as_ref().map(|o| o.0.as_path()), ops);
+                return edit_run(
+                    &batch.file.0,
+                    batch.out.as_ref().map(|o| o.0.as_path()),
+                    ops,
+                    notation_of(&batch.sexpr),
+                );
             },
             Command::Diff(d) => {
                 let mut syntaxes = Syntaxes::default();
@@ -977,6 +1217,18 @@ fn main() {
                 })).unwrap());
                 return Ok(());
             },
+            Command::New(new) => {
+                if new.file.0.exists() {
+                    return Err(loga::err_with("The file exists", ea!(file = new.file.0.display())));
+                }
+                let (syntax, _, compression) = syntax_of(&mut Syntaxes::default(), &new.file.0)?;
+                let bytes = encode_document(&format_document(&serialize_empty(&syntax)), compression)?;
+                std::fs::write(
+                    &new.file.0,
+                    bytes,
+                ).context_with("Error writing the new file", ea!(file = new.file.0.display()))?;
+                return Ok(());
+            },
             Command::Show(show) => {
                 let config = config_near(&show.file.0)?;
                 let (_, compression) = syntax_load(&config, &show.file.0)?;
@@ -996,7 +1248,6 @@ fn main() {
                             failed = true;
                             out!("{}", serde_json::json!({
                                 "file": file.display().to_string(),
-                                "ok": false,
                                 "error": e.to_string()
                             }));
                             continue;
@@ -1016,15 +1267,22 @@ fn main() {
                             .collect::<Vec<_>>();
                     let unassigned = counts.iter().filter(|(id, _)| **id < 0).map(|(_, n)| *n).sum::<usize>();
                     let unmatched = unmatched_lines(&loaded.syntax, &loaded.document);
-                    let ok = duplicate.is_empty() && unassigned == 0 && unmatched.is_empty();
-                    failed |= !ok;
-                    out!("{}", serde_json::json!({
-                        "file": file.display().to_string(),
-                        "ok": ok,
-                        "duplicate_ids": duplicate,
-                        "unassigned_ids": unassigned,
-                        "unmatched": unmatched
-                    }));
+                    if duplicate.is_empty() && unassigned == 0 && unmatched.is_empty() {
+                        continue;
+                    }
+                    failed = true;
+                    let mut line = serde_json::Map::new();
+                    line.insert("file".to_string(), Value::String(file.display().to_string()));
+                    if !duplicate.is_empty() {
+                        line.insert("duplicate_ids".to_string(), serde_json::json!(duplicate));
+                    }
+                    if unassigned > 0 {
+                        line.insert("unassigned_ids".to_string(), serde_json::json!(unassigned));
+                    }
+                    if !unmatched.is_empty() {
+                        line.insert("unmatched".to_string(), serde_json::json!(unmatched));
+                    }
+                    out!("{}", Value::Object(line));
                 }
                 if failed {
                     std::process::exit(1);
@@ -1578,9 +1836,17 @@ fn main() {
             },
             Command::Context(c) => {
                 let loaded = load(&mut Syntaxes::default(), &c.file.0)?;
-                let (path, _) = reference_path(&loaded, &reference_parse(&c.reference.0)?)?;
+                let (path, _) = reference_path(&loaded, &reference_resolve(&loaded, &c.reference.0)?)?;
                 let mut chain = vec![];
-                let mut at = Some(atom_at(&loaded, &path));
+                let target = back_locate(&loaded.syntax, &loaded.document, &Reference {
+                    id: None,
+                    path: path.to_vec(),
+                    range: None,
+                }).unwrap();
+                let mut at = Some(match target.located {
+                    Located::Atom(a) => a,
+                    Located::Field(located) => located.atom,
+                });
                 while let Some(a) = at {
                     chain.push(atom_line(&loaded.syntax, &loaded.document, a));
                     at = loaded.document.document_atom(a).parent.as_ref().map(|p| p.atom);
@@ -1591,7 +1857,7 @@ fn main() {
             },
             Command::Names(n) => {
                 let loaded = load(&mut Syntaxes::default(), &n.file.0)?;
-                let (path, _) = reference_path(&loaded, &reference_parse(&n.reference.0)?)?;
+                let (path, _) = reference_path(&loaded, &reference_resolve(&loaded, &n.reference.0)?)?;
                 let mut root = root_serialize(&loaded);
                 let value = value_walk(&mut root, &path).take();
                 let mut counts: Vec<(String, usize)> = {
@@ -1810,108 +2076,6 @@ fn main() {
                 lines_print(&lines);
                 return Ok(());
             },
-            Command::Errors => {
-                let mut text = String::new();
-                std::io::stdin().read_to_string(&mut text).context("Error reading `at build` output from stdin")?;
-                let build =
-                    serde_json::from_str::<Value>(text.trim()).context("stdin isn't the JSON `at build` prints")?;
-                let errors = match build.get("errors") {
-                    None => vec![],
-                    Some(Value::Array(errors)) => errors.clone(),
-                    Some(other) => return Err(
-                        loga::err_with("`errors` in the `at build` output isn't an array", ea!(errors = other)),
-                    ),
-                };
-                let mut syntaxes = Syntaxes::default();
-                let mut modules = HashMap::<String, Result<(Loaded, Option<Value>), String>>::new();
-                let mut lines = vec![];
-                for (index, error) in errors.iter().enumerate() {
-                    let Some(messages) = error.get("messages") else {
-                        return Err(
-                            loga::err_with("An error in the `at build` output has no `messages`", ea!(error = index)),
-                        );
-                    };
-                    let mut locations = vec![];
-                    let mut at = Some(error);
-                    while let Some(loc) = at {
-                        let Some(source) = loc.get("source").and_then(|s| s.as_str()) else {
-                            break;
-                        };
-                        let expr = loc.get("expr").and_then(|e| e.as_i64());
-                        let module = modules.entry(source.to_string()).or_insert_with(|| {
-                            let loaded = load(&mut syntaxes, Path::new(source)).map_err(|e| e.to_string())?;
-                            let provenance_path = format!("{}.prov", source);
-                            if !Path::new(&provenance_path).is_file() {
-                                return Ok((loaded, None));
-                            }
-                            let provenance =
-                                std::fs::read_to_string(&provenance_path)
-                                    .map_err(|e| e.to_string())
-                                    .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()))
-                                    .map_err(|e| format!("Error reading {}: {}", provenance_path, e))?;
-                            return Ok((loaded, Some(provenance)));
-                        });
-                        let mut location = serde_json::Map::new();
-                        location.insert("reference".to_string(), Value::String(match expr {
-                            Some(id) => format!("{}#{}", source, id),
-                            None => source.to_string(),
-                        }));
-                        match (module.as_ref(), expr) {
-                            (Err(e), _) => {
-                                location.insert("error".to_string(), Value::String(e.clone()));
-                            },
-                            (Ok(_), None) => { },
-                            (Ok((loaded, provenance)), Some(id)) => match back_id_locate(
-                                &loaded.syntax,
-                                &loaded.document,
-                                id,
-                            ) {
-                                None => {
-                                    location.insert(
-                                        "error".to_string(),
-                                        Value::String(format!("No element of {} has id {}", source, id)),
-                                    );
-                                },
-                                Some((atom, holder)) => {
-                                    let mut path = back_atom_segments(&loaded.syntax, &loaded.document, atom);
-                                    path.extend(holder);
-                                    let mut chain = vec![];
-                                    let mut up = Some(atom_at(loaded, &path));
-                                    while let Some(a) = up {
-                                        chain.push(a);
-                                        up = loaded.document.document_atom(a).parent.as_ref().map(|p| p.atom);
-                                    }
-                                    let builder = provenance.as_ref().and_then(|p| chain.iter().find_map(|a| {
-                                        let id = loaded.document.document_atom(*a).unique_id?;
-                                        return p.get(id.to_string()).cloned();
-                                    }));
-                                    chain.reverse();
-                                    location.insert(
-                                        "context".to_string(),
-                                        Value::Array(
-                                            chain
-                                                .iter()
-                                                .map(|a| atom_line(&loaded.syntax, &loaded.document, *a))
-                                                .collect(),
-                                        ),
-                                    );
-                                    if let Some(builder) = builder {
-                                        location.insert("builder".to_string(), builder);
-                                    }
-                                },
-                            },
-                        }
-                        locations.push(Value::Object(location));
-                        at = loc.get("site");
-                    }
-                    lines.push(serde_json::json!({
-                        "messages": messages,
-                        "locations": locations
-                    }));
-                }
-                lines_print(&lines);
-                return Ok(());
-            },
             Command::Merge(merge) => {
                 let config = config_near(&merge.path.0)?;
                 let (syntax_text, compression) = syntax_load(&config, &merge.path.0)?;
@@ -2020,6 +2184,11 @@ struct Names {
     reference: ArgText,
 }
 
+#[derive(Aargvark)]
+struct New {
+    file: ArgPath,
+}
+
 #[derive(Aargvark, Clone, Copy)]
 enum PlaceArg {
     After,
@@ -2082,12 +2251,59 @@ fn reference_path(
     return Ok((path, reference.range));
 }
 
+fn reference_resolve(loaded: &Loaded, text: &str) -> Result<Reference, loga::Error> {
+    let brackets = regex::Regex::new(r"\[(-?[0-9]*)(:(-?[0-9]*))?\]").unwrap();
+    let mut text = text.to_string();
+    loop {
+        let Some(found) = brackets.captures_iter(&text).find(|c| {
+            return c[1].starts_with('-') || c.get(3).is_some_and(|end| end.as_str().starts_with('-'));
+        }) else {
+            break;
+        };
+        let whole = found.get(0).unwrap();
+        let prefix = text[..whole.start()].to_string();
+        let (path, _) = reference_path(loaded, &reference_parse(&prefix)?)?;
+        let mut root = root_serialize(loaded);
+        let Value::Array(elements) = value_walk(&mut root, &path) else {
+            return Err(
+                loga::err_with("A negative index follows something that isn't an array", ea!(reference = prefix)),
+            );
+        };
+        let len = elements.len() as i64;
+        let fix = |part: &str| -> Result<String, loga::Error> {
+            if !part.starts_with('-') {
+                return Ok(part.to_string());
+            }
+            let back = part.parse::<i64>().map_err(|e| loga::err_with("Bad index", ea!(index = part, err = e)))?;
+            if len + back < 0 {
+                return Err(
+                    loga::err_with("A negative index is before the start of the array", ea!(index = part, len = len)),
+                );
+            }
+            return Ok((len + back).to_string());
+        };
+        let resolved = match found.get(2) {
+            Some(_) => format!("[{}:{}]", match &found[1] {
+                "" => "0".to_string(),
+                begin => fix(begin)?,
+            }, match &found[3] {
+                "" => len.to_string(),
+                end => fix(end)?,
+            }),
+            None => format!("[{}]", fix(&found[1])?),
+        };
+        text = format!("{}{}{}", prefix, resolved, &text[whole.end()..]);
+    }
+    return reference_parse(&text);
+}
+
 #[derive(Aargvark)]
 struct Replace {
     all: Option<()>,
     file: ArgPath,
     out: Option<ArgPath>,
     pattern: ArgText,
+    sexpr: Option<()>,
     template: ArgText,
     within: Option<ArgText>,
 }
@@ -2101,6 +2317,7 @@ struct Set {
     file: ArgPath,
     out: Option<ArgPath>,
     reference: ArgText,
+    sexpr: Option<()>,
 }
 
 #[derive(Aargvark)]

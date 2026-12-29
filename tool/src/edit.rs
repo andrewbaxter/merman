@@ -12,17 +12,31 @@ use {
             template_validate,
         },
         reference_at,
-        reference_parse,
         reference_path,
+        reference_resolve,
         root_serialize,
+        sexpr::{
+            SexprMode,
+            SexprSlot,
+            sexpr_element_slot,
+            sexpr_read,
+        },
         unmatched_lines,
         value_walk,
     },
     loga::ea,
     merman_core::{
         back::back_atom_segments,
+        document::Document,
         matcher::match_document_strict,
-        reference::Segment,
+        reference::{
+            Reference,
+            Segment,
+        },
+        syntax::{
+            Syntax,
+            TypeId,
+        },
     },
     serde::Deserialize,
     serde_json::Value,
@@ -34,6 +48,16 @@ use {
         path::PathBuf,
     },
 };
+
+pub fn match_is_atom(loaded: &Loaded, path: &[Segment], atom_type: Option<TypeId>) -> bool {
+    let Some(t) = atom_type else {
+        return true;
+    };
+    return matches!(
+        merman_core::back::back_locations(&loaded.syntax, &loaded.document, path).first(),
+        Some(merman_core::back::BackLocation::Atom(a)) if loaded.document.document_atom(*a).type_ == t
+    );
+}
 
 pub fn matches_collect(
     id_key: Option<&str>,
@@ -66,6 +90,34 @@ pub fn matches_collect(
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum Notation {
+    Json,
+    Sexpr,
+}
+
+pub fn notation_pattern(
+    loaded: &Loaded,
+    notation: Notation,
+    value: &Value,
+) -> Result<(Value, Option<TypeId>), loga::Error> {
+    match notation {
+        Notation::Json => return Ok((value.clone(), None)),
+        Notation::Sexpr => {
+            let Value::String(text) = value else {
+                return Err(
+                    loga::err_with("An s-expression edit has a pattern that isn't a string", ea!(value = value)),
+                );
+            };
+            let read = sexpr_read(&loaded.syntax, text, SexprSlot::Any, SexprMode::Pattern, None)?;
+            return Ok((read.value, match read.slot {
+                SexprSlot::Type(t) => Some(t),
+                _ => None,
+            }));
+        },
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
@@ -79,7 +131,61 @@ pub enum Op {
     Set(OpSet),
 }
 
-pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
+pub fn op_apply(loaded: &mut Loaded, op: &Op, notation: Notation) -> Result<Value, loga::Error> {
+    fn notation_read(
+        loaded: &Loaded,
+        notation: Notation,
+        value: &Value,
+        slot: impl FnOnce() -> Result<(SexprSlot, Option<(TypeId, Vec<i64>)>), loga::Error>,
+        mode: SexprMode,
+    ) -> Result<Value, loga::Error> {
+        match notation {
+            Notation::Json => return Ok(value.clone()),
+            Notation::Sexpr => {
+                let Value::String(text) = value else {
+                    return Err(
+                        loga::err_with("An s-expression edit has a value that isn't a string", ea!(value = value)),
+                    );
+                };
+                let (slot, keep) = slot()?;
+                return Ok(sexpr_read(&loaded.syntax, text, slot, mode, keep)?.value);
+            },
+        }
+    }
+
+    fn sexpr_path_slot(
+        syntax: &Syntax,
+        document: &Document,
+        path: &[Segment],
+    ) -> Result<(SexprSlot, Option<(TypeId, Vec<i64>)>), loga::Error> {
+        use {
+            crate::sexpr::{
+                SexprSlotField,
+                sexpr_atom_slot,
+            },
+            merman_core::back::{
+                BackLocation,
+                back_locations,
+            },
+        };
+
+        match back_locations(syntax, document, path).into_iter().next() {
+            Some(BackLocation::Atom(a)) => return Ok(
+                (
+                    sexpr_atom_slot(syntax, document, a),
+                    Some((document.document_atom(a).type_, document.document_atom(a).back_ids.clone())),
+                ),
+            ),
+            Some(BackLocation::Field(f)) => return Ok((SexprSlot::Field(SexprSlotField {
+                type_: document.document_atom(f.atom).type_,
+                field: f.field,
+            }), None)),
+            None => return Err(
+                loga::err("The reference names JSON inside an atom that is neither an atom nor a field"),
+            ),
+        }
+    }
+
     struct Region {
         fresh: bool,
         path: Vec<Segment>,
@@ -90,12 +196,13 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
         loaded: &Loaded,
         root: &Value,
         pattern: &Value,
+        atom_type: Option<TypeId>,
         within: &Option<String>,
         all: bool,
     ) -> Result<Vec<(Vec<Segment>, HashMap<String, Value>)>, loga::Error> {
         pattern_validate(pattern, false)?;
         let mut path = match within {
-            Some(w) => reference_path(loaded, &reference_parse(w)?)?.0,
+            Some(w) => reference_path(loaded, &reference_resolve(loaded, w)?)?.0,
             None => vec![],
         };
         let mut at = root;
@@ -107,6 +214,7 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
         }
         let mut out = vec![];
         matches_collect(loaded.id_key.as_deref(), pattern, at, &mut path, &mut out);
+        out.retain(|(path, _)| match_is_atom(loaded, path, atom_type));
         if out.is_empty() {
             return Err(loga::err_with("The pattern matches nothing", ea!(pattern = pattern)));
         }
@@ -114,10 +222,7 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
             let references =
                 out.iter().map(|(p, _)| reference_at(loaded, p, None).0).collect::<Vec<_>>().join(", ");
             return Err(
-                loga::err_with(
-                    "The pattern matches more than once; pass `all` to edit every match",
-                    ea!(count = out.len(), matches = references),
-                ),
+                loga::err_with("The pattern matches more than once", ea!(count = out.len(), matches = references)),
             );
         }
         return Ok(out);
@@ -130,7 +235,7 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
         place: Place,
         index: Option<usize>,
     ) -> Result<(Vec<Segment>, usize), loga::Error> {
-        let (mut path, range) = reference_path(loaded, &reference_parse(reference)?)?;
+        let (mut path, range) = reference_path(loaded, &reference_resolve(loaded, reference)?)?;
         if range.is_some() {
             return Err(loga::err_with("Insertion references can't have a slice", ea!(reference = reference)));
         }
@@ -146,8 +251,18 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
                 let Value::Array(elements) = at else {
                     return Err(
                         loga::err_with(
-                            "`into` needs a reference to an array (e.g. `#12.variant.seq`)",
-                            ea!(reference = reference),
+                            "The `into` reference isn't an array",
+                            ea!(reference = reference, value = match at {
+                                Value::Object(o) => format!(
+                                    "an object with keys [{}]",
+                                    o.keys().cloned().collect::<Vec<_>>().join(", ")
+                                ),
+                                Value::String(_) => "a string".to_string(),
+                                Value::Number(_) => "a number".to_string(),
+                                Value::Bool(_) => "a boolean".to_string(),
+                                Value::Null => "null".to_string(),
+                                Value::Array(_) => unreachable!(),
+                            }),
                         ),
                     );
                 };
@@ -158,14 +273,20 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
                 return Ok((path, at));
             },
             Place::Before | Place::After => {
-                let Some(Segment::Index(i)) = path.pop() else {
+                let Some(Segment::Index(i)) = path.last().cloned() else {
+                    let resolved = Reference {
+                        id: None,
+                        path: path,
+                        range: None,
+                    }.reference_format();
                     return Err(
                         loga::err_with(
-                            "`before`/`after` need a reference to an array element",
-                            ea!(reference = reference),
+                            "The `before`/`after` reference isn't an array element",
+                            ea!(reference = reference, path = resolved),
                         ),
                     );
                 };
+                path.pop();
                 return Ok((path, if place == Place::After {
                     i + 1
                 } else {
@@ -187,12 +308,20 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
     let mut report = serde_json::Map::new();
     match op {
         Op::Set(set) => {
-            let (path, range) = reference_path(loaded, &reference_parse(&set.reference)?)?;
+            let (path, range) = reference_path(loaded, &reference_resolve(loaded, &set.reference)?)?;
+            let value =
+                notation_read(
+                    loaded,
+                    notation,
+                    &set.value,
+                    || sexpr_path_slot(&loaded.syntax, &loaded.document, &path),
+                    SexprMode::Value,
+                )?;
             let at = value_walk(&mut root, &path);
             let mut slice = None;
             match range {
-                None => *at = set.value.clone(),
-                Some((begin, end)) => match (at, &set.value) {
+                None => *at = value,
+                Some((begin, end)) => match (at, &value) {
                     (Value::Array(elements), Value::Array(new)) => {
                         let end = end.min(elements.len());
                         let begin = begin.min(end);
@@ -222,7 +351,7 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
             });
         },
         Op::Delete(delete) => {
-            let (mut path, range) = reference_path(loaded, &reference_parse(&delete.reference)?)?;
+            let (mut path, range) = reference_path(loaded, &reference_resolve(loaded, &delete.reference)?)?;
             if let Some((begin, end)) = range {
                 match value_walk(&mut root, &path) {
                     Value::Array(elements) => {
@@ -262,20 +391,112 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
         },
         Op::Insert(insert) => {
             let (path, at) = place_resolve(loaded, &root, &insert.reference, insert.place, insert.index)?;
-            array_at(&mut root, &path).insert(at, insert.value.clone());
-            let mut element = path.clone();
-            element.push(Segment::Index(at));
-            regions.push(Region {
-                path: element,
-                slice: None,
-                fresh: false,
-            });
+            let many = match (notation, &insert.value) {
+                (Notation::Sexpr, Value::String(text)) => text.trim_start().starts_with('['),
+                _ => false,
+            };
+            let values = match many {
+                true => {
+                    let Value::Array(values) =
+                        notation_read(
+                            loaded,
+                            notation,
+                            &insert.value,
+                            || Ok((sexpr_path_slot(&loaded.syntax, &loaded.document, &path)?.0, None)),
+                            SexprMode::Value,
+                        )? else {
+                            unreachable!();
+                        };
+                    values
+                },
+                false => vec![
+                    notation_read(
+                        loaded,
+                        notation,
+                        &insert.value,
+                        || Ok(
+                            (
+                                sexpr_element_slot(
+                                    &loaded.syntax,
+                                    &sexpr_path_slot(&loaded.syntax, &loaded.document, &path)?.0,
+                                )?,
+                                None,
+                            ),
+                        ),
+                        SexprMode::Value,
+                    )?,
+                ],
+            };
+            let count = values.len();
+            array_at(&mut root, &path).splice(at .. at, values);
+            for index in at .. at + count {
+                let mut element = path.clone();
+                element.push(Segment::Index(index));
+                regions.push(Region {
+                    path: element,
+                    slice: None,
+                    fresh: false,
+                });
+            }
         },
         Op::Replace(replace) => {
-            template_validate(&replace.template)?;
-            let found = matches_find(loaded, &root, &replace.pattern, &replace.within, replace.all)?;
+            let (pattern, atom_type) = notation_pattern(loaded, notation, &replace.pattern)?;
+            let template =
+                notation_read(
+                    loaded,
+                    notation,
+                    &replace.template,
+                    || Ok((SexprSlot::Any, None)),
+                    SexprMode::Template,
+                )?;
+            template_validate(&template)?;
+            let found = matches_find(loaded, &root, &pattern, atom_type, &replace.within, replace.all)?;
             for (path, bindings) in found {
-                *value_walk(&mut root, &path) = template_fill(&replace.template, &bindings)?;
+                let mut filled = template_fill(&template, &bindings)?;
+                if let (Notation::Sexpr, Some(id_key)) = (notation, loaded.id_key.as_deref()) {
+                    fn ids_keep(id_key: &str, old: &Value, new: &mut Value) {
+                        match (old, new) {
+                            (Value::Object(old), Value::Object(new)) => {
+                                let same_node =
+                                    old.len() == new.len() && old.iter().all(|(k, v)| match (v, new.get(k)) {
+                                        (Value::Object(a), Some(Value::Object(b))) => a.len() == b.len() &&
+                                            a.keys().all(|key| b.contains_key(key)),
+                                        (_, Some(_)) => true,
+                                        (_, None) => false,
+                                    });
+                                if !same_node {
+                                    return;
+                                }
+                                if let (Some(id), Some(slot)) = (old.get(id_key), new.get_mut(id_key)) {
+                                    if slot.as_i64() == Some(-1) {
+                                        *slot = id.clone();
+                                    }
+                                }
+                                for (k, v) in old {
+                                    if k != id_key {
+                                        ids_keep(id_key, v, new.get_mut(k).unwrap());
+                                    }
+                                }
+                            },
+                            (Value::Array(old), Value::Array(new)) if old.len() == new.len() => {
+                                for (o, n) in old.iter().zip(new.iter_mut()) {
+                                    ids_keep(id_key, o, n);
+                                }
+                            },
+                            _ => { },
+                        }
+                    }
+
+                    let mut old = &root;
+                    for segment in &path {
+                        old = match segment {
+                            Segment::Key(k) => &old[k.as_str()],
+                            Segment::Index(i) => &old[*i],
+                        };
+                    }
+                    ids_keep(id_key, old, &mut filled);
+                }
+                *value_walk(&mut root, &path) = filled;
                 regions.push(Region {
                     path: path,
                     slice: None,
@@ -284,7 +505,8 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
             }
         },
         Op::DeleteMatching(delete) => {
-            let found = matches_find(loaded, &root, &delete.pattern, &delete.within, delete.all)?;
+            let (pattern, atom_type) = notation_pattern(loaded, notation, &delete.pattern)?;
+            let found = matches_find(loaded, &root, &pattern, atom_type, &delete.within, delete.all)?;
             let mut deleted = vec![];
             for (path, _) in found.iter().rev() {
                 let mut parent = path.clone();
@@ -306,11 +528,11 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
             let value = match &copy.from_file {
                 Some(file) => {
                     let source = load(&mut Syntaxes::default(), file)?;
-                    let (path, _) = reference_path(&source, &reference_parse(&copy.from)?)?;
+                    let (path, _) = reference_path(&source, &reference_resolve(&source, &copy.from)?)?;
                     value_walk(&mut root_serialize(&source), &path).take()
                 },
                 None => {
-                    let (path, _) = reference_path(loaded, &reference_parse(&copy.from)?)?;
+                    let (path, _) = reference_path(loaded, &reference_resolve(loaded, &copy.from)?)?;
                     value_walk(&mut root.clone(), &path).take()
                 },
             };
@@ -325,9 +547,9 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
             });
         },
         Op::Move(m) => {
-            let (mut source, _) = reference_path(loaded, &reference_parse(&m.from)?)?;
+            let (mut source, _) = reference_path(loaded, &reference_resolve(loaded, &m.from)?)?;
             let Some(Segment::Index(source_index)) = source.pop() else {
-                return Err(loga::err_with("`move` needs a reference to an array element", ea!(from = m.from)));
+                return Err(loga::err_with("The `move` source isn't an array element", ea!(from = m.from)));
             };
             let (mut path, mut at) = place_resolve(loaded, &root, &m.reference, m.place, m.index)?;
             let mut moved = source.clone();
@@ -376,7 +598,7 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
                 element.insert("variant".to_string(), variant);
                 return Value::Object(element);
             };
-            let (path, range) = reference_path(loaded, &reference_parse(&extract.reference)?)?;
+            let (path, range) = reference_path(loaded, &reference_resolve(loaded, &extract.reference)?)?;
             if range.is_some() {
                 return Err(
                     loga::err_with("`extract` takes an expression, not a slice", ea!(reference = extract.reference)),
@@ -521,7 +743,9 @@ pub fn op_apply(loaded: &mut Loaded, op: &Op) -> Result<Value, loga::Error> {
         let mut containing = vec![];
         let mut inside = vec![];
         let mut seen = HashSet::new();
-        let mut next = 1;
+        let mut next =
+            loaded.document.atoms.iter().flat_map(|atom| atom.back_ids.iter().copied()).max().unwrap_or(0).max(0) +
+                1;
         for (index, atom) in document.atoms.iter().enumerate() {
             let atom_path = back_atom_segments(&loaded.syntax, &document, index);
             let region = regions.iter().find(|r| atom_path.starts_with(&r.path) && match r.slice {
