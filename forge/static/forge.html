@@ -3,7 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
+<meta name="theme-color" content="#222222">
 <title>merman forge</title>
+<link rel="icon" type="image/svg+xml" href="./icontiny.svg">
+<link rel="apple-touch-icon" href="./icon-180.png">
+<link rel="manifest" href="./manifest.webmanifest">
 <link rel="stylesheet" href="./merman.css">
 <style>
 html, body { margin: 0; padding: 0; height: 100%; }
@@ -12,9 +16,37 @@ html, body { margin: 0; padding: 0; height: 100%; }
 </head>
 <body>
 <script type="module">
-import init, { start_forge } from "./merman_web.js";
-await init();
-start_forge();
+// Shown before importing the viewer's bindings, which are themselves a download.
+const loading = window.mermanPresentation.pageLoading();
+document.body.append(loading.root);
+let viewer;
+try {
+  viewer = await import("./merman_web.js");
+  const response = await fetch("./merman_web_bg.wasm");
+  if (!response.ok) {
+    throw new Error(`Downloading the viewer failed: ${response.status} ${response.statusText}`);
+  }
+  const length = response.headers.get("Content-Length");
+  if (length === null) {
+    throw new Error("The viewer was served without a Content-Length");
+  }
+  const total = Number(length);
+  let loaded = 0;
+  // Counting the bytes as they pass keeps the download streaming into the compiler.
+  const counted = response.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      loaded += chunk.length;
+      loading.progress.style.width = `${100 * loaded / total}%`;
+      controller.enqueue(chunk);
+    },
+  }));
+  await viewer.default({ module_or_path: new Response(counted, { headers: { "Content-Type": "application/wasm" } }) });
+} catch (e) {
+  loading.error.textContent = String(e);
+  throw e;
+}
+loading.root.remove();
+viewer.start_forge();
 </script>
 </body>
 </html>

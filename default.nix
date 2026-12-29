@@ -2,6 +2,7 @@
 #
 #   nix-build          -> result/bin/merman-forge, result/bin/merman-tool
 #   nix-build -A web   -> just the wasm-bindgen output (merman_web.js, merman_web_bg.wasm)
+#   nix-build -A icons -> the rasterized icons the server embeds
 #
 # The crates are staged into a tree with only the files the build reads, so
 # unrelated changes in the repository don't invalidate the build.
@@ -104,11 +105,23 @@ let
     }
   );
 
-  # The staged tree plus the built viewer, which the server embeds.
+  # The page and app icons at the sizes browsers ask for: the full icon where it's shown
+  # large enough for its detail, the simplified one for the small sizes.
+  icons = pkgs.runCommand "merman-icons" { nativeBuildInputs = [ pkgs.resvg ]; } ''
+    mkdir -p $out
+    for size in 180 192 512; do
+      resvg -w $size -h $size ${./web/static/icon.svg} $out/icon-$size.png
+    done
+    for size in 48 96; do
+      resvg -w $size -h $size ${./web/static/icontiny.svg} $out/icontiny-$size.png
+    done
+  '';
+
+  # The staged tree plus the built viewer and icons, which the server embeds.
   stagedSourcesWithWeb = pkgs.runCommand "merman-sources-with-web" { } ''
     cp -r ${stagedSources} $out
     chmod -R u+w $out
-    cp ${web}/merman_web.js ${web}/merman_web_bg.wasm $out/server/static/
+    cp ${web}/merman_web.js ${web}/merman_web_bg.wasm ${icons}/*.png $out/server/static/
   '';
 
   forgeArgs = {
@@ -212,4 +225,4 @@ if pkgs.lib.inNixShell then
     ];
   }
 else
-  forge // { inherit web claudeCode; }
+  forge // { inherit web icons claudeCode; }

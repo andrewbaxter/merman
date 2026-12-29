@@ -51,6 +51,17 @@ pub fn static_response(subpath: &str) -> Option<Response<Body>> {
         "/style.js" => (include_bytes!("../../web/static/style.js"), "text/javascript"),
         "/merman_web.js" => (include_bytes!("../static/merman_web.js"), "text/javascript"),
         "/merman_web_bg.wasm" => (include_bytes!("../static/merman_web_bg.wasm"), "application/wasm"),
+        "/icon.svg" => (include_bytes!("../../web/static/icon.svg"), "image/svg+xml"),
+        "/icontiny.svg" => (include_bytes!("../../web/static/icontiny.svg"), "image/svg+xml"),
+        "/icon-180.png" => (include_bytes!("../static/icon-180.png"), "image/png"),
+        "/icon-192.png" => (include_bytes!("../static/icon-192.png"), "image/png"),
+        "/icon-512.png" => (include_bytes!("../static/icon-512.png"), "image/png"),
+        "/icontiny-48.png" => (include_bytes!("../static/icontiny-48.png"), "image/png"),
+        "/icontiny-96.png" => (include_bytes!("../static/icontiny-96.png"), "image/png"),
+        "/manifest.webmanifest" => (
+            include_bytes!("../../web/static/manifest.webmanifest"),
+            "application/manifest+json",
+        ),
         "/MaterialSymbolsOutlined-Light.woff2" => (
             include_bytes!("../../web/static/MaterialSymbolsOutlined-Light.woff2"),
             "font/woff2",

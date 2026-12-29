@@ -2,3 +2,5 @@
 /result
 /server/static/merman_web.js
 /server/static/merman_web_bg.wasm
+/server/static/icon-*.png
+/server/static/icontiny-*.png
