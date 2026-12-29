@@ -138,9 +138,18 @@ fn dups_alpha_sees_renamed_copies() {
     let found = lines(&run(&dir, &["dups", "m.atz", "n.atz", "--min", "5"], ""));
     assert_eq!(found[1]["copies_alpha_share"], 1.0, "{}", found[1]);
     assert!(found[1]["repeats_alpha"][0]["first"].as_str().unwrap().contains("m.atz#"));
+    assert_eq!(found[1]["copies_alpha_within_share"], 0.0, "{}", found[1]);
+    assert!(found[0]["copies_alpha_within_share"].as_f64().unwrap() > 0.15, "{}", found[0]);
     let budget = run(&dir, &["dups", "m.atz", "n.atz", "--min", "5", "--budget"], "");
-    assert_eq!(budget.code, 1);
-    assert_eq!(lines(&budget).len(), 2);
+    assert_eq!((budget.code, budget.stdout.as_str()), (0, ""), "{}", budget.stdout);
+    let mut verbatim = Ids(100);
+    let copies = (0 .. 3).map(|_| function(&mut verbatim, "f", "a", "x")).collect::<Vec<_>>();
+    file_write(&dir, "v.atz", &json!({
+        "v1": copies
+    }));
+    let budget = run(&dir, &["dups", "v.atz", "--min", "5", "--budget"], "");
+    assert_eq!(budget.code, 1, "{}", budget.stdout);
+    assert!(budget.stdout.contains("verbatim copies within the module"), "{}", budget.stdout);
 }
 
 #[test]

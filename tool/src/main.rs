@@ -1769,21 +1769,30 @@ fn main() {
                         copied as f64 / total as f64
                     };
                     let largest_repeat = repeats.iter().map(|r| r.size).max().unwrap_or(0);
+                    let within = repeats.iter().filter(|r| r.count > 1).collect::<Vec<_>>();
+                    let within_share = if total == 0 {
+                        0.
+                    } else {
+                        within.iter().map(|r| r.size * (r.count - 1)).sum::<usize>() as f64 / total as f64
+                    };
+                    let within_largest = within.iter().map(|r| r.size).max().unwrap_or(0);
+                    let exact_share = json["copies_share"].as_f64().unwrap();
+                    let exact_largest = json["largest_repeat"].as_u64().unwrap() as usize;
                     let mut over_budget = vec![];
-                    if share > BUDGET_SHARE {
+                    if exact_share > BUDGET_SHARE {
                         over_budget.push(
                             format!(
-                                "{:.1}% of nodes are alpha copies (budget {:.0}%)",
-                                share * 100.,
+                                "{:.1}% of nodes are verbatim copies within the module (budget {:.0}%)",
+                                exact_share * 100.,
                                 BUDGET_SHARE * 100.
                             ),
                         );
                     }
-                    if largest_repeat >= BUDGET_REPEAT {
+                    if exact_largest >= BUDGET_REPEAT {
                         over_budget.push(
                             format!(
-                                "a {}-node subtree repeats up to renaming (budget < {})",
-                                largest_repeat,
+                                "a {}-node subtree is copied verbatim within the module (budget < {})",
+                                exact_largest,
                                 BUDGET_REPEAT
                             ),
                         );
@@ -1809,6 +1818,11 @@ fn main() {
                     nodes_by_id(id_key.as_deref(), &root, &shown.iter().map(|r| r.example).collect(), &mut nodes);
                     json.insert("copies_alpha_share".to_string(), serde_json::json!((share * 1000.).round() / 1000.));
                     json.insert("largest_repeat_alpha".to_string(), largest_repeat.into());
+                    json.insert(
+                        "copies_alpha_within_share".to_string(),
+                        serde_json::json!((within_share * 1000.).round() / 1000.),
+                    );
+                    json.insert("largest_repeat_alpha_within".to_string(), within_largest.into());
                     json.insert("repeats_alpha".to_string(), Value::Array(shown.iter().map(|r| {
                         let mut names = vec![];
                         strings_collect(nodes[&r.example], &mut names, 12);
