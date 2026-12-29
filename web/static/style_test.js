@@ -806,6 +806,22 @@
     el: p.pageError({ text: "Errors in key bindings:\n  ctrl+s is bound to both save and search" }).root,
   }));
 
+  // Loading page //////////////////////////////////////////////////////////////////
+
+  /** @type {(percent: number, error: string) => CaseView} */
+  const loading = (percent, error) => {
+    const page = p.pageLoading();
+    page.progress.style.width = `${percent}%`;
+    page.error.textContent = error;
+    return { kind: "page", el: page.root };
+  };
+  add("Loading", "loading-start", "The viewer starting to download", () => loading(0, ""));
+  add("Loading", "loading-partway", "The viewer partway downloaded", () => loading(60, ""));
+  add("Loading", "loading-done", "The viewer downloaded", () => loading(100, ""));
+  add("Loading", "loading-failed", "The viewer failing to download", () =>
+    loading(35, "Error: Downloading the viewer failed: 404 Not Found"),
+  );
+
   // The index and the case view /////////////////////////////////////////////////
 
   /** @type {(container: HTMLElement, panels: CasePanel[], status: HTMLElement | undefined) => void} */

@@ -99,6 +99,33 @@
 .merman_mark { opacity: 0.7; }
 .merman_icon_spin { animation: merman_spin 2s linear infinite; }
 
+/* The page while the viewer downloads. The theme comes with the config, which the
+   viewer loads, so the colors here are fixed: the default background and the icon's. */
+.merman_loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 32px;
+  background: #222222;
+  color: #f2501b;
+  font-family: sans-serif;
+}
+.merman_loading_icon { width: 160px; height: 160px; }
+.merman_loading_bar { width: 240px; height: 12px; border-radius: 6px; background: #f2501b33; overflow: hidden; }
+/* Stripes 8px wide along the bar (5.657px across at 45 degrees), marching left by one period. */
+.merman_loading_progress {
+  width: 0;
+  height: 100%;
+  border-radius: 6px;
+  background: repeating-linear-gradient(45deg, #f2501b 0 5.657px, #b83a12 5.657px 11.314px);
+  animation: merman_loading_march 0.5s linear infinite;
+}
+@keyframes merman_loading_march { to { background-position: -16px 0; } }
+.merman_loading_error:empty { display: none; }
+
 .merman_error {
   margin: 0;
   padding: var(--merman-spacing-error);

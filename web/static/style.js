@@ -192,6 +192,17 @@
     },
     panelError: (args) => ({ root: e("pre", ["merman_panel", "merman_error"], [args.text]) }),
     pageError: (args) => ({ root: e("pre", ["merman_error"], [args.text]) }),
+    pageLoading: () => {
+      const icon = e("img", ["merman_loading_icon"]);
+      /** @type {HTMLImageElement} */ (icon).src = "./icon.svg";
+      const progress = e("div", ["merman_loading_progress"]);
+      const error = e("div", ["merman_loading_error"]);
+      return {
+        root: e("div", ["merman_loading"], [icon, e("div", ["merman_loading_bar"], [progress]), error]),
+        progress: progress,
+        error: error,
+      };
+    },
     panelAi: (args) => {
       const older = e("div", []);
       const messages = e("div", ["merman_ai_messages"]);

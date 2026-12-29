@@ -60,6 +60,8 @@ declare type Presentation = {
   panelWebpage: () => { root: HTMLElement, frame: HTMLElement, status: HTMLElement };
   /** The details area under the cursor's line in a code panel: a toolbar and the errors at the cursor. */
   codeDetails: (args: { toolbar?: HTMLElement, errors: string[] }) => { root: HTMLElement };
+  /** The whole page while the viewer downloads: the icon and a progress bar. The caller sets `progress`'s width to the percentage downloaded and `error`'s text if the download fails. */
+  pageLoading: () => { root: HTMLElement, progress: HTMLElement, error: HTMLElement };
 };
 
 declare interface Window {
