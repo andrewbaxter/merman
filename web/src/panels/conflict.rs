@@ -102,6 +102,14 @@ impl Panel for ConflictPanel {
 
     fn panel_lang_errors(&self, _path: &str, _errors: &[merman_langserver::CompileError]) { }
 
+    fn panel_lang_nodes(
+        &self,
+        _path: &str,
+        _nodes: &[crate::lang::LangNode],
+        _lang: &std::rc::Rc<crate::lang::Lang>,
+    ) {
+    }
+
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult {
         return self.list.borrow_mut().list_mouse(e);
     }

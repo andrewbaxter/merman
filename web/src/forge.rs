@@ -67,6 +67,8 @@ use {
         ReqProjectDetail,
         ReqProjectHidden,
         ReqProjectList,
+        ReqProjectPluginList,
+        ReqProjectPluginSet,
         ReqProjectPush,
         ReqProjectTagAdd,
         ReqProjectTagRemove,
@@ -588,7 +590,7 @@ pub fn start_forge() {
                         start.locks,
                         start.lang_projects,
                         start.plugins,
-                        start.editor_defaults,
+                        start.plugin_defaults,
                     );
                 forge.threads.borrow_mut().insert(id.to_string(), workspace.clone());
                 return Ok(workspace);
@@ -1036,7 +1038,7 @@ pub fn start_forge() {
                                     Action::Enter | Action::Choose | Action::PluginToggle => {
                                         wasm_bindgen_futures::spawn_local(async move {
                                             let result = forge_send(ReqPluginSet {
-                                                enabled: !plugin.enabled,
+                                                enabled: !plugin.enabled.base,
                                                 id: plugin.id,
                                             }).await;
                                             if let Err(e) = result {
@@ -1059,7 +1061,11 @@ pub fn start_forge() {
                         rows: rows,
                         select: select,
                         toolbar: vec![
-                            (Action::PluginToggle, Icon::VisibilityOff, "Enable or disable the selected plugin"),
+                            (
+                                Action::PluginToggle,
+                                Icon::VisibilityOff,
+                                "Enable or disable the selected plugin for projects that don't set it themselves",
+                            ),
                         ],
                         watch: vec!["forge:".to_string(), "forge:/configuration/plugins".to_string()],
                     });
@@ -1578,6 +1584,7 @@ pub fn start_forge() {
                         Err(e) => return forge_error(path, &e),
                     };
                     let tags = format!("{}/tags", path);
+                    let plugins = format!("{}/plugins", path);
                     let name = project.to_string();
                     let public = detail.public;
                     return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
@@ -1689,7 +1696,12 @@ pub fn start_forge() {
                             } else {
                                 "Private".to_string()
                             },
-                        }],
+                        }].into_iter().chain(forge.logged_in.then(|| MenuRow {
+                            faded: false,
+                            icon: Some(Icon::Extension),
+                            target: Some((true, plugins.clone())),
+                            text: "Plugins".to_string(),
+                        })).collect(),
                         select: select,
                         toolbar: if forge.logged_in {
                             vec![(Action::VisibilityToggle, Icon::Visibility, "Make the project public or private")]
@@ -1697,6 +1709,84 @@ pub fn start_forge() {
                             vec![]
                         },
                         watch: vec!["forge:".to_string(), path, tags],
+                    });
+                },
+                ["project", project, "settings", "plugins"] => {
+                    let listing = match forge_send(ReqProjectPluginList { project: project.to_string() }).await {
+                        Ok(listing) => listing,
+                        Err(e) => return forge_error(path, &e),
+                    };
+                    let rows = listing.plugins.iter().map(|p| {
+                        let state = |enabled: bool| match enabled {
+                            true => "enabled",
+                            false => "disabled",
+                        };
+                        let text = match p.project {
+                            Some(enabled) => format!(
+                                "{}: {} here, {} by default",
+                                &p.plugin.name,
+                                state(enabled),
+                                state(p.plugin.enabled.base)
+                            ),
+                            None => format!("{}: {} by default", &p.plugin.name, state(p.plugin.enabled.base)),
+                        };
+                        return MenuRow {
+                            faded: !p.project.unwrap_or(p.plugin.enabled.base),
+                            icon: None,
+                            target: None,
+                            text: text,
+                        };
+                    }).collect();
+                    let plugins = listing.plugins;
+                    let name = project.to_string();
+                    return MenuPanel::menu_new(forge.keys.clone(), MenuSpec {
+                        act: Rc::new({
+                            let forge = forge.clone();
+                            move |panel, action, selected| {
+                                let Some(plugin) = selected.and_then(|i| plugins.get(i).cloned()) else {
+                                    return PanelResult::Unused(action);
+                                };
+                                match action {
+                                    Action::Enter | Action::Choose | Action::PluginToggle => {
+                                        let host = forge.host.borrow().clone();
+                                        let name = name.clone();
+                                        wasm_bindgen_futures::spawn_local(async move {
+                                            let result = forge_send(ReqProjectPluginSet {
+                                                enabled: match plugin.project {
+                                                    None => Some(true),
+                                                    Some(true) => Some(false),
+                                                    Some(false) => None,
+                                                },
+                                                id: plugin.plugin.id,
+                                                project: name,
+                                            }).await;
+                                            if let Err(e) = result {
+                                                forge_post(
+                                                    &host,
+                                                    &panel,
+                                                    PanelResult::Open(forge_error(String::new(), &e)),
+                                                );
+                                            }
+                                        });
+                                        return PanelResult::Used;
+                                    },
+                                    action => return PanelResult::Unused(action),
+                                }
+                            }
+                        }),
+                        detail: vec![],
+                        path: path.clone(),
+                        question: None,
+                        rows: rows,
+                        select: select,
+                        toolbar: vec![
+                            (
+                                Action::PluginToggle,
+                                Icon::VisibilityOff,
+                                "Switch the selected plugin between enabled here, disabled here and the default",
+                            ),
+                        ],
+                        watch: vec!["forge:".to_string(), "forge:/configuration/plugins".to_string(), path],
                     });
                 },
                 ["project", project, "code", rev, inner @ ..] => {

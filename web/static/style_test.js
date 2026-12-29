@@ -263,7 +263,7 @@
       }),
     ),
   );
-  add("Forge settings", "settings", "Tags and visibility, with the visibility toolbar", () =>
+  add("Forge settings", "settings", "Tags, visibility and plugins, with the visibility toolbar", () =>
     one(
       width.list,
       true,
@@ -272,6 +272,27 @@
         rows: [
           { icon: "label", text: "Tags" },
           { icon: "public", text: "Public" },
+          { icon: "extension", text: "Plugins" },
+        ],
+        selected: 1,
+      }),
+    ),
+  );
+  add("Forge settings", "settings-plugins", "A project's plugins: following the default, enabled here, disabled here", () =>
+    one(
+      width.list,
+      true,
+      list({
+        toolbar: [
+          {
+            icon: "visibility_off",
+            title: "Switch the selected plugin between enabled here, disabled here and the default",
+          },
+        ],
+        rows: [
+          { text: "Calligraphy: enabled by default" },
+          { text: "Rendered page: enabled here, disabled by default" },
+          { text: "Color swatch: disabled here, enabled by default", faded: true },
         ],
         selected: 1,
       }),
@@ -422,12 +443,17 @@
 
   // Plugins pane //////////////////////////////////////////////////////////////////
 
-  add("Plugins", "plugins", "Editor plugins, one disabled", () =>
+  add("Plugins", "plugins", "Plugins, one disabled", () =>
     one(
       width.list,
       true,
       list({
-        toolbar: [{ icon: "visibility_off", title: "Enable or disable the selected plugin" }],
+        toolbar: [
+          {
+            icon: "visibility_off",
+            title: "Enable or disable the selected plugin for projects that don't set it themselves",
+          },
+        ],
         rows: [
           { text: "Calligraphy" },
           { text: "Rendered page", faded: true },
@@ -607,14 +633,19 @@
     ),
   );
 
-  // Editor plugin pane ////////////////////////////////////////////////////////////
+  // Editor pane ///////////////////////////////////////////////////////////////////
 
-  add("Editor plugin", "editor-loading", "An editor plugin loading", () => {
+  add("Editor", "editor-loading", "An editor or plugin loading", () => {
     const panel = p.panelEditor();
     panel.status.textContent = "Loading";
     return one(width.wide, true, panel.root);
   });
-  add("Editor plugin", "editor-failed", "An editor plugin that failed", () => {
+  add("Editor", "editor-disabled", "A plugin that isn't enabled in the file's project", () => {
+    const panel = p.panelEditor();
+    panel.status.textContent = "The plugin isn't registered or isn't enabled in this project";
+    return one(width.wide, true, panel.root);
+  });
+  add("Editor", "editor-failed", "An editor that failed", () => {
     const panel = p.panelEditor();
     panel.status.textContent = "render failed: RuntimeError: unreachable executed";
     return one(width.wide, true, panel.root);
@@ -635,12 +666,11 @@
 
   // Code pane /////////////////////////////////////////////////////////////////////
 
-  /** @type {(toolbar: boolean, errors: string[]) => CaseView} */
-  const details = (toolbar, errors) => {
+  /** @type {(toolbar: boolean, errors: string[], plugin?: HTMLElement) => CaseView} */
+  const details = (toolbar, errors, plugin) => {
     const holder = document.createElement("div");
     holder.classList.add("merman_display_details");
-    holder.append(
-      p.codeDetails({
+    const shown = p.codeDetails({
         toolbar: toolbar
           ? p.toolbar({
               buttons: [
@@ -653,14 +683,25 @@
             }).root
           : undefined,
         errors: errors,
-      }).root,
-    );
+      }).root;
+    if (plugin) {
+      shown.append(plugin);
+    }
+    holder.append(shown);
     return { kind: "page", el: holder };
   };
   add("Code", "details-toolbar", "Details: toolbar only", () => details(true, []));
   add("Code", "details-errors", "Details: toolbar and errors", () =>
     details(true, ["Type mismatch: expected `int`, got `string`", "Unknown name `respnse`"]),
   );
+  add("Code", "details-node", "Details of a call a node plugin decorates: the plugin's editor under the errors", () => {
+    const panel = p.panelEditor();
+    panel.status.textContent = "";
+    const swatch = document.createElement("div");
+    swatch.style.cssText = "width: 2cm; height: 1cm; background: color(srgb 1 0.5 0.25 / 1)";
+    panel.host.append(swatch);
+    return details(true, ["Unknown name `alpah`"], panel.root);
+  });
   add("Code", "details-embed", "Details embedded (no toolbar), many errors", () =>
     details(false, many(12, (i) => "Something is wrong here ".repeat(i % 4 + 1))),
   );

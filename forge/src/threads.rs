@@ -10,13 +10,9 @@ use {
             git_index_dirty,
             git_ref_write,
         },
-        store::{
-            dbm,
-            now_ms,
-        },
+        store::now_ms,
     },
     futures::future::BoxFuture,
-    good_ormning::sqlite::good_query,
     loga::{
         ResultContext,
         ea,
@@ -44,7 +40,6 @@ use {
         workspace::{
             Workspace,
             WorkspaceArgs,
-            WorkspacePlugins,
             workspace_new,
         },
     },
@@ -487,39 +482,17 @@ pub async fn threads_workspace(forge: &Arc<Forge>, id: &str) -> Result<Arc<Works
     let workspace = workspace_new(WorkspaceArgs {
         ai_sandbox: AiSandbox {
             credential: Box::new({
-                let db = forge.store.db.clone();
+                let history = forge.history.clone();
                 let thread = id.to_string();
                 move || {
-                    let token = {
-                        let db: &std::sync::Mutex<dbm::Db<rusqlite::Connection>> = &db;
-                        let thread: &str = &thread;
-                        (|| -> Result<String, loga::Error> {
-                            let token = auth_random();
-                            good_query!(
-                                dbm,
-                                "insert into api_token (token, thread, created_ms) values (${string = &token}, ${string = thread}, ${i64 = now_ms()})";
-                                &mut *db.lock().unwrap()
-                            ).map_err(|e| loga::err(e.to_string()))?;
-                            return Ok(token);
-                        })()
-                    }?;
+                    let token = auth_random();
+                    history.history_token_insert(&token, &thread, now_ms())?;
                     return Ok(AiCredential {
                         revoke: Box::new({
-                            let db = db.clone();
+                            let history = history.clone();
                             let token = token.clone();
                             move || {
-                                _ = {
-                                    let db: &std::sync::Mutex<dbm::Db<rusqlite::Connection>> = &db;
-                                    let token: &str = &token;
-                                    (|| -> Result<(), loga::Error> {
-                                        good_query!(
-                                            dbm,
-                                            "delete from api_token where token = ${string = token}";
-                                            &mut *db.lock().unwrap()
-                                        ).map_err(|e| loga::err(e.to_string()))?;
-                                        return Ok(());
-                                    })()
-                                };
+                                _ = history.history_token_delete(&token);
                             }
                         }),
                         token: token,
@@ -552,7 +525,7 @@ pub async fn threads_workspace(forge: &Arc<Forge>, id: &str) -> Result<Arc<Works
         langserver_logs: forge.store.dir.join("logs").join(id),
         locations: forge.locations.clone(),
         log: forge.log.clone(),
-        plugins: WorkspacePlugins::Shared(forge.registry.clone()),
+        plugins: forge.registry.clone(),
     })?;
     workspaces.insert(id.to_string(), workspace.clone());
     return Ok(workspace);

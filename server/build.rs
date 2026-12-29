@@ -84,6 +84,23 @@ fn main() {
     plugin_enabled.rowid_field(None);
     let plugin_enabled_id = plugin_enabled.field("id", field_str().build());
     plugin_enabled.unique_index("plugin_enabled_id", &[&plugin_enabled_id]);
+    let v5 = Version::new();
+    history(&v5);
+    docs(&v5);
+    let session = v5.table("session");
+    session.rowid_field(None);
+    let session_id = session.field("id", field_str().build());
+    session.field("subject", field_str().build());
+    session.field("email", field_str().build());
+    session.field("created_ms", field_i64().build());
+    session.field("expires_ms", field_i64().build());
+    session.unique_index("session_id", &[&session_id]);
+    let api_token = v5.table("api_token");
+    api_token.rowid_field(None);
+    let api_token_token = api_token.field("token", field_str().build());
+    api_token.field("thread", field_str().build());
+    api_token.field("created_ms", field_i64().build());
+    api_token.unique_index("api_token_token", &[&api_token_token]);
     generate(GenerateArgs {
         versions: vec![
             (0usize, v0.build()),
@@ -91,6 +108,7 @@ fn main() {
             (2usize, v2.build()),
             (3usize, v3.build()),
             (4usize, v4.build()),
+            (5usize, v5.build()),
         ],
         ..Default::default()
     }).unwrap();

@@ -75,10 +75,12 @@ mod tests {
         git_add_all(&git, &worktree).await.unwrap();
         assert!(git_index_dirty(&git, &worktree).await.unwrap());
         git_commit(&git, &worktree, "add c").await.unwrap();
-        git_branch_rename(&git, &repo, "forge/b", "merman/b").await.unwrap();
+        git_ok(&git, &repo, &["branch", "-m", "forge/b", "merman/b"]).await.unwrap();
         let moved = dir.join("thread").join("p");
         std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
-        git_worktree_move(&git, &repo, &worktree, &moved).await.unwrap();
+        git_ok(&git, &repo, &["worktree", "move", &worktree.to_string_lossy(), &moved.to_string_lossy()])
+            .await
+            .unwrap();
         assert_eq!(git_line(git_ok(&git, &moved, &["rev-parse", "--abbrev-ref", "HEAD"]).await.unwrap()), "merman/b");
         let worktree = moved;
         git_worktree_configure(&git, &dir, &worktree).await.unwrap();
@@ -178,11 +180,6 @@ pub async fn git_add_all(git: &Git, worktree: &Path) -> Result<(), loga::Error> 
 pub async fn git_blob_read(git: &Git, repo: &Path, rev: &str, path: &str) -> Result<Vec<u8>, loga::Error> {
     let commit = git_rev(git, repo, rev).await?;
     return git_ok(git, repo, &["cat-file", "blob", &format!("{}:{}", commit, path)]).await;
-}
-
-pub async fn git_branch_rename(git: &Git, repo: &Path, from: &str, to: &str) -> Result<(), loga::Error> {
-    git_ok(git, repo, &["branch", "-q", "-m", from, to]).await?;
-    return Ok(());
 }
 
 pub async fn git_branches(git: &Git, repo: &Path) -> Result<Vec<Branch>, loga::Error> {
@@ -549,11 +546,6 @@ pub async fn git_worktree_configure(git: &Git, store_dir: &Path, worktree: &Path
     ] {
         git_ok(git, worktree, &["config", key, &value]).await?;
     }
-    return Ok(());
-}
-
-pub async fn git_worktree_move(git: &Git, repo: &Path, from: &Path, to: &Path) -> Result<(), loga::Error> {
-    git_ok(git, repo, &["worktree", "move", &from.to_string_lossy(), &to.to_string_lossy()]).await?;
     return Ok(());
 }
 

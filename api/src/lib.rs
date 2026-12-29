@@ -1,6 +1,7 @@
 use {
     merman_langserver::{
         Announce,
+        Call,
         CompileError,
         Compiled,
         Edit,
@@ -32,6 +33,7 @@ glove::reqresp!(pub api {
     Flush(ReqFlush) => RespFlush,
     LangFileState(ReqLangFileState) => RespLangFileState,
     LangSourceRead(ReqLangSourceRead) => RespLangSourceRead,
+    LangCalls(ReqLangCalls) => RespLangCalls,
     LangExportOpen(ReqLangExportOpen) => RespLangExportOpen,
     LangExportRead(ReqLangExportRead) => RespLangExportRead,
     PluginList(ReqPluginList) => RespPluginList,
@@ -69,6 +71,8 @@ glove::reqresp!(pub forge {
     TagList(ReqTagList) => RespTagList,
     PluginList(ReqPluginList) => RespPluginList,
     PluginSet(ReqPluginSet) => RespPluginSet,
+    ProjectPluginList(ReqProjectPluginList) => RespProjectPluginList,
+    ProjectPluginSet(ReqProjectPluginSet) => RespProjectPluginSet,
     GithubInfo(ReqGithubInfo) => RespGithubInfo,
     GithubTokenSet(ReqGithubTokenSet) => RespGithubTokenSet,
     GithubImport(ReqGithubImport) => RespGithubImport,
@@ -115,20 +119,6 @@ pub enum AiStatus {
     Off,
     Thinking,
     Waiting,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
-#[serde(deny_unknown_fields)]
-pub struct EditorDefaults {
-    pub input: BTreeMap<String, String>,
-    pub output: BTreeMap<String, String>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct EditorOutput {
-    pub name: String,
-    pub source: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
@@ -285,24 +275,58 @@ pub struct Lock {
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Plugin {
-    pub enabled: bool,
+    pub enabled: PluginEnabled,
+    pub hooks: Vec<PluginHook>,
     pub id: String,
-    pub kind: PluginKind,
+    pub name: String,
     pub version: i64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct PluginDefaults {
+    pub input: BTreeMap<String, String>,
+    pub output: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
-pub struct PluginEditor {
-    pub input: Vec<String>,
-    pub name: String,
-    pub output: Vec<EditorOutput>,
+pub struct PluginEnabled {
+    pub base: bool,
+    pub projects: BTreeMap<String, bool>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum PluginKind {
-    Editor(PluginEditor),
+pub enum PluginHook {
+    Input(PluginHookInput),
+    Node(PluginHookNode),
+    Output(PluginHookOutput),
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct PluginHookInput {
+    pub extensions: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct PluginHookNode {
+    pub types: Vec<PluginTypeMatch>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct PluginHookOutput {
+    pub types: Vec<PluginTypeMatch>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct PluginTypeMatch {
+    pub name: String,
+    pub source: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
@@ -320,6 +344,13 @@ pub struct ProjectInfo {
     pub public: bool,
     pub tags: Vec<String>,
     pub updated_ms: i64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectPlugin {
+    pub plugin: Plugin,
+    pub project: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -467,6 +498,14 @@ pub struct ReqGithubTokenSet {
     pub token: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqLangCalls {
+    pub import_state: i64,
+    pub server: String,
+    pub source: Source,
+}
+
 /// Opens a module's export for the page: the files the export holds are then
 /// served under `EXPORT_PATH/<id>/`, the id fresh per open (so a rebuilt editor's
 /// files are never the browser's cached ones; the previous id of the same module
@@ -589,6 +628,20 @@ pub struct ReqProjectHidden {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReqProjectList {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqProjectPluginList {
+    pub project: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReqProjectPluginSet {
+    pub enabled: Option<bool>,
+    pub id: String,
+    pub project: String,
+}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -851,6 +904,13 @@ pub struct RespHistoryStep {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RespLangCalls {
+    pub calls: Vec<Call>,
+    pub stale: bool,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RespLangExportOpen {
     pub id: u64,
 }
@@ -968,6 +1028,16 @@ pub struct RespProjectList {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RespProjectPluginList {
+    pub plugins: Vec<ProjectPlugin>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RespProjectPluginSet {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RespProjectPush {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -994,11 +1064,11 @@ pub struct RespRedo {
 pub struct RespStart {
     pub dir: String,
     pub editable: bool,
-    pub editor_defaults: EditorDefaults,
     pub file: Option<String>,
     pub keys: String,
     pub lang_projects: Vec<LangServerProject>,
     pub locks: Vec<Lock>,
+    pub plugin_defaults: PluginDefaults,
     pub plugins: Vec<Plugin>,
     pub theme: String,
 }

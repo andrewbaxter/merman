@@ -56,6 +56,7 @@ pub trait Panel {
     fn panel_focused(&self, focused: bool);
     fn panel_key(&self, e: &KeyboardEvent) -> PanelResult;
     fn panel_lang_errors(&self, path: &str, errors: &[CompileError]);
+    fn panel_lang_nodes(&self, path: &str, nodes: &[crate::lang::LangNode], lang: &std::rc::Rc<crate::lang::Lang>);
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult;
     fn panel_parent(&self) -> Option<String>;
     fn panel_path(&self) -> String;

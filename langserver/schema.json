@@ -75,6 +75,37 @@
           }
         }
       },
+      "Call": {
+        "record": {
+          "fields": {
+            "expr": {
+              "maskoid": {
+                "int": {}
+              }
+            },
+            "type_name": {
+              "maskoid": {
+                "option": {
+                  "element": {
+                    "string": {}
+                  }
+                }
+              }
+            },
+            "type_source": {
+              "maskoid": {
+                "option": {
+                  "element": {
+                    "ref": {
+                      "name": "Source"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "ClientMessage": {
         "record": {
           "fields": {
@@ -349,6 +380,13 @@
                 }
               }
             },
+            "calls": {
+              "maskoid": {
+                "ref": {
+                  "name": "RequestCallsData"
+                }
+              }
+            },
             "export_list": {
               "maskoid": {
                 "ref": {
@@ -420,6 +458,24 @@
               }
             },
             "index": {
+              "maskoid": {
+                "int": {}
+              }
+            },
+            "source": {
+              "maskoid": {
+                "ref": {
+                  "name": "Source"
+                }
+              }
+            }
+          }
+        }
+      },
+      "RequestCallsData": {
+        "record": {
+          "fields": {
+            "import_state": {
               "maskoid": {
                 "int": {}
               }
@@ -572,6 +628,13 @@
                 }
               }
             },
+            "calls": {
+              "maskoid": {
+                "ref": {
+                  "name": "ResponseCallsData"
+                }
+              }
+            },
             "export_list": {
               "maskoid": {
                 "ref": {
@@ -649,6 +712,28 @@
             "body_json": {
               "maskoid": {
                 "string": {}
+              }
+            }
+          }
+        }
+      },
+      "ResponseCallsData": {
+        "record": {
+          "fields": {
+            "calls": {
+              "maskoid": {
+                "list": {
+                  "element": {
+                    "ref": {
+                      "name": "Call"
+                    }
+                  }
+                }
+              }
+            },
+            "stale": {
+              "maskoid": {
+                "bool": {}
               }
             }
           }

@@ -9,9 +9,7 @@ use {
             git_worktree_add,
             git_worktree_remove,
         },
-        store::dbm,
     },
-    good_ormning::sqlite::good_query_many,
     loga::{
         ResultContext,
         ea,
@@ -150,16 +148,16 @@ pub async fn registry_sync(forge: &Forge) -> Result<(), loga::Error> {
     let dir = forge.store.store_registry();
     std::fs::create_dir_all(&dir).context_with("Error creating the plugin registry", ea!(dir = dir.display()))?;
     let visible =
-        good_query_many!(
-            dbm,
-            "select name, hidden from project";
-            &mut *forge.store.db.lock().unwrap()
-        )
-            .map_err(|e| loga::err(e.to_string()))?
-            .into_iter()
-            .filter(|p| p.hidden == 0)
-            .map(|p| p.name)
-            .collect::<BTreeSet<_>>();
+        forge
+            .settings
+            .settings_read(
+                |s| s
+                    .projects
+                    .iter()
+                    .filter(|(_, p)| !p.hidden)
+                    .map(|(name, _)| name.clone())
+                    .collect::<BTreeSet<_>>(),
+            );
     let mut errors = vec![];
     for entry in std::fs::read_dir(
         &dir,

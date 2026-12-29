@@ -69,7 +69,7 @@ fn a_mark_attaches_to_an_existing_brick() {
     let (mut ctx, display, _environment) = build(syntax, document, 600., 600.);
     settle(&mut ctx);
     assert_eq!(render_text(&display, UNIT), vec!["((x))".to_string()]);
-    let style = ctx.stylist.style_mark();
+    let style = ctx.stylist.style_mark_error();
     let m = ctx.mark_new(innermost, style);
     let first = ctx.atom_visual[innermost].and_then(|v| ctx.visual_get_first_brick(v)).unwrap();
     assert_eq!(ctx.marks[m].as_ref().unwrap().brick, Some(first), "the mark attached on creation");
@@ -89,7 +89,7 @@ fn a_mark_follows_the_first_brick_through_windowing() {
         ..ContextConfig::default()
     }, Box::new(display.clone()), Box::new(EnvironmentTest::default()), 600., 600.);
     settle(&mut ctx);
-    let style = ctx.stylist.style_mark();
+    let style = ctx.stylist.style_mark_error();
     let m = ctx.mark_new(innermost, style);
     assert_eq!(ctx.mark_atom(m), innermost);
     assert!(ctx.marks[m].as_ref().unwrap().brick.is_none(), "the atom is beyond the window, no brick yet");
@@ -138,7 +138,7 @@ fn a_mark_goes_on_the_first_non_nesting_brick() {
     let (mut ctx, display, _environment) = build(syntax, document, 600., 600.);
     settle(&mut ctx);
     assert_eq!(render_text(&display, UNIT), vec!["a+b".to_string()]);
-    let style = ctx.stylist.style_mark();
+    let style = ctx.stylist.style_mark_error();
     let m = ctx.mark_new(plus, style);
     let brick = ctx.marks[m].as_ref().unwrap().brick.expect("the mark has a brick");
     assert_eq!(brick_text(&ctx, brick), "+");
@@ -152,7 +152,7 @@ fn a_mark_on_an_atom_without_own_bricks_goes_on_its_first_brick() {
     let root = document.root;
     let (mut ctx, display, _environment) = build(syntax, document, 600., 600.);
     settle(&mut ctx);
-    let style = ctx.stylist.style_mark();
+    let style = ctx.stylist.style_mark_error();
     let m = ctx.mark_new(root, style);
     let brick = ctx.marks[m].as_ref().unwrap().brick.expect("the mark has a brick");
     assert_eq!(brick_text(&ctx, brick), "(");
@@ -163,7 +163,7 @@ fn assert_mark_on_brick(ctx: &Context, display: &DisplayTest, m: usize) {
     let mark = ctx.marks[m].as_ref().unwrap();
     let brick = mark.brick.expect("the mark has a brick");
     let course = &ctx.courses[ctx.bricks[brick].course.expect("the brick is in a course")];
-    let style = ctx.stylist.style_mark();
+    let style = ctx.stylist.style_mark_error();
     let drawn =
         display
             .display_test_drawn()

@@ -4,8 +4,7 @@ use {
         client::Client,
         lang::{
             Lang,
-            LangEditor,
-            LangEditorOutput,
+            LangOutput,
             lang_plugin_row,
             lang_source_key,
         },
@@ -72,11 +71,11 @@ use {
     },
     merman_api::{
         AiStatus,
-        EditorDefaults,
         Event,
         LangServerProject,
         Lock,
         Plugin,
+        PluginDefaults,
         ReqFileCreate,
         ReqFileDelete,
         ReqFileRename,
@@ -143,8 +142,8 @@ use {
 };
 
 enum EditorChoice {
-    Input(LangEditor),
-    Output(LangEditorOutput),
+    Input(Plugin),
+    Output(LangOutput),
 }
 
 pub struct Host {
@@ -258,11 +257,11 @@ fn host_editable_refresh(host: &Rc<Host>) {
 
 fn host_editor_choices(lang: &Lang, path: &str) -> Vec<EditorChoice> {
     let mut out = vec![];
-    for editor in lang.lang_editors_input(path) {
+    for editor in lang.lang_plugins_input(path) {
         out.push(EditorChoice::Input(editor));
     }
     if let Some(export) = lang.lang_export(path) {
-        for editor in lang.lang_editors_output(&export) {
+        for editor in lang.lang_outputs(&export) {
             out.push(EditorChoice::Output(editor));
         }
     }
@@ -287,21 +286,21 @@ fn host_editors_open(host: &Rc<Host>, index: usize) {
                 faded: false,
                 icon: None,
                 target: None,
-                text: editor.meta.name.clone(),
+                text: editor.name.clone(),
             },
-            EditorChoice::Output(LangEditorOutput::Unique) => MenuRow {
+            EditorChoice::Output(LangOutput::Editor) => MenuRow {
                 faded: false,
                 icon: None,
                 target: None,
                 text: "Its own editor".to_string(),
             },
-            EditorChoice::Output(LangEditorOutput::Shared(editor)) => MenuRow {
+            EditorChoice::Output(LangOutput::Plugin(editor)) => MenuRow {
                 faded: false,
                 icon: None,
                 target: None,
-                text: editor.meta.name.clone(),
+                text: editor.name.clone(),
             },
-            EditorChoice::Output(LangEditorOutput::Webpage) => MenuRow {
+            EditorChoice::Output(LangOutput::Webpage) => MenuRow {
                 faded: false,
                 icon: None,
                 target: None,
@@ -412,7 +411,7 @@ fn host_editors_open(host: &Rc<Host>, index: usize) {
                             false,
                         );
                     },
-                    EditorChoice::Output(LangEditorOutput::Unique) => {
+                    EditorChoice::Output(LangOutput::Editor) => {
                         host_editor_show(
                             &host,
                             index,
@@ -422,7 +421,7 @@ fn host_editors_open(host: &Rc<Host>, index: usize) {
                             true,
                         );
                     },
-                    EditorChoice::Output(LangEditorOutput::Shared(editor)) => {
+                    EditorChoice::Output(LangOutput::Plugin(editor)) => {
                         host_editor_show(
                             &host,
                             index,
@@ -432,7 +431,7 @@ fn host_editors_open(host: &Rc<Host>, index: usize) {
                             true,
                         );
                     },
-                    EditorChoice::Output(LangEditorOutput::Webpage) => {
+                    EditorChoice::Output(LangOutput::Webpage) => {
                         host
                             .webpage_panels
                             .borrow_mut()
@@ -937,7 +936,7 @@ pub async fn host_open(
     select: Option<String>,
 ) -> Rc<dyn Panel> {
     if select.is_none() {
-        if let Some(editor) = workspace.lang.lang_editor_input_default(&path) {
+        if let Some(editor) = workspace.lang.lang_plugin_input_default(&path) {
             let program = EditorProgram::Plugin(editor.id);
             let panel =
                 Rc::new(
@@ -1020,7 +1019,7 @@ pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
                                 let host = host.clone();
                                 async move {
                                     let result = workspace.client.client_send(ReqPluginSet {
-                                        enabled: !plugin.enabled,
+                                        enabled: !plugin.enabled.base,
                                         id: plugin.id.clone(),
                                     }).await;
                                     let Some(host) = host.upgrade() else {
@@ -1053,7 +1052,13 @@ pub fn host_result(host: &Rc<Host>, index: usize, result: PanelResult) -> bool {
             question: None,
             rows: rows,
             select: None,
-            toolbar: vec![(Action::PluginToggle, Icon::VisibilityOff, "Enable or disable the selected plugin")],
+            toolbar: vec![
+                (
+                    Action::PluginToggle,
+                    Icon::VisibilityOff,
+                    "Enable or disable the selected plugin for projects that don't set it themselves",
+                ),
+            ],
             watch: vec![],
         });
         host_open_child(host, index, menu);
@@ -1731,6 +1736,7 @@ pub fn host_splice(host: &Rc<Host>, offset: usize, remove: usize, add: Vec<Rc<dy
             continue;
         }
         panel.panel_lang_errors(&path, &workspace.lang.lang_errors(&path));
+        panel.panel_lang_nodes(&path, &workspace.lang.lang_nodes(&path), &workspace.lang);
         workspace.lang.lang_load(path);
     }
     host.panels.borrow_mut().splice(offset .. offset + remove, add);
@@ -1917,11 +1923,11 @@ pub fn host_workspace_new(
     locks: Vec<Lock>,
     lang_projects: Vec<LangServerProject>,
     plugins: Vec<Plugin>,
-    editor_defaults: EditorDefaults,
+    plugin_defaults: PluginDefaults,
 ) -> Rc<HostWorkspace> {
     return Rc::new(HostWorkspace {
         ai: Ai::ai_new(keys, client.clone()),
-        lang: Lang::lang_new(client.clone(), lang_projects, plugins, editor_defaults),
+        lang: Lang::lang_new(client.clone(), lang_projects, plugins, plugin_defaults, dir.clone()),
         held: RefCell::new(HashSet::new()),
         locks: RefCell::new(
             locks.into_iter().filter(|l| *l.holder != *client.id).map(|l| (l.path, l.holder)).collect(),
@@ -2142,9 +2148,11 @@ pub fn host_workspace_set(host: &Rc<Host>, workspace: Option<Rc<HostWorkspace>>)
                 return;
             };
             let errors = workspace.lang.lang_errors(path);
+            let nodes = workspace.lang.lang_nodes(path);
             let panels = host.panels.borrow().clone();
             for panel in panels {
                 panel.panel_lang_errors(path, &errors);
+                panel.panel_lang_nodes(path, &nodes, &workspace.lang);
             }
             host_status_refresh(&host);
         }

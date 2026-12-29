@@ -60,6 +60,15 @@ pub struct AnnounceSettledData {
 //# genemichaels-norm-skip
 #[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
 #[serde(deny_unknown_fields)]
+pub struct Call {
+    pub expr: i64,
+    pub type_name: Option<String>,
+    pub type_source: Option<Source>,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct ClientMessage {
     pub id: u64,
     pub req: Request,
@@ -149,6 +158,7 @@ pub struct Related {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     ArtifactRead(RequestArtifactReadData),
+    Calls(RequestCallsData),
     ExportList(RequestExportListData),
     ExportRead(RequestExportReadData),
     FileState(RequestFileStateData),
@@ -167,6 +177,14 @@ pub struct RequestArtifactReadData {
     pub source: Source,
     pub import_state: i64,
     pub index: i64,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RequestCallsData {
+    pub source: Source,
+    pub import_state: i64,
 }
 
 //# genemichaels-norm-skip
@@ -229,6 +247,7 @@ pub struct RequestTraceData {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
     ArtifactRead(ResponseArtifactReadData),
+    Calls(ResponseCallsData),
     ExportList(ResponseExportListData),
     ExportRead(ResponseExportReadData),
     Failed(ResponseFailedData),
@@ -246,6 +265,14 @@ pub enum Response {
 #[serde(deny_unknown_fields)]
 pub struct ResponseArtifactReadData {
     pub body_json: String,
+}
+
+//# genemichaels-norm-skip
+#[derive(Serialize, Deserialize, JsonSchema, Maskoidy, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ResponseCallsData {
+    pub calls: Vec<Call>,
+    pub stale: bool,
 }
 
 //# genemichaels-norm-skip

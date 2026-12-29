@@ -3,6 +3,10 @@ mod display;
 use {
     crate::{
         client::Client,
+        lang::{
+            Lang,
+            LangNode,
+        },
         panels::{
             Panel,
             PanelChange,
@@ -15,6 +19,12 @@ use {
                 display_el,
             },
             conflict::ConflictPanel,
+            editor::{
+                EditorNode,
+                EditorPanel,
+                EditorProgram,
+                EditorTarget,
+            },
             error::ErrorPanel,
             panel_key_stroke,
             toolbar::Toolbar,
@@ -104,19 +114,93 @@ use {
 };
 
 fn after_context(state: &Rc<RefCell<State>>) {
+    let mut node_changed = None;
+    let mut node_dropped = vec![];
     {
         let mut s = state.borrow_mut();
         let inner = &mut *s;
+        node_dropped.extend(inner.node_widget_retired.take());
         if let Some(ctx) = inner.context.as_mut() {
             let atom = ctx.cursor_atom();
             if atom != inner.details_atom {
                 inner.details_atom = atom;
                 let errors = atom.and_then(|a| inner.errors_by_atom.get(&a)).cloned().unwrap_or_default();
-                let changed = *inner.details_errors.borrow() != errors;
+                let mut changed = *inner.details_errors.borrow() != errors;
                 *inner.details_errors.borrow_mut() = errors;
+                let plugin = atom.and_then(|a| inner.nodes_by_atom.get(&a).map(|id| (a, id.clone())));
+                let current = inner.node_widget.as_ref().map(|w| (w.atom, w.plugin.clone()));
+                if plugin != current {
+                    node_dropped.extend(inner.node_widget.take().map(|w| w.panel));
+                    *inner.details_widget.borrow_mut() = None;
+                    if let (Some((atom, plugin)), Some(lang)) = (plugin, inner.nodes_lang.clone()) {
+                        let weak = Rc::downgrade(state);
+                        let panel =
+                            EditorPanel::editor_new(
+                                inner.keys.clone(),
+                                lang,
+                                inner.path.clone(),
+                                EditorProgram::Plugin(plugin.clone()),
+                                EditorTarget::Node(EditorNode {
+                                    node_get: Rc::new({
+                                        let weak = weak.clone();
+                                        move || {
+                                            let state = weak.upgrade()?;
+                                            let s = state.borrow();
+                                            let ctx = s.context.as_ref()?;
+                                            return Some(
+                                                serde_json::to_vec(
+                                                    &serialize_atom(&ctx.syntax, &ctx.document, atom),
+                                                ).unwrap(),
+                                            );
+                                        }
+                                    }),
+                                    node_set: Rc::new(move |bytes: &[u8]| {
+                                        let Some(state) = weak.upgrade() else {
+                                            return Ok(());
+                                        };
+                                        let value =
+                                            serde_json::from_slice::<serde_json::Value>(
+                                                bytes,
+                                            ).map_err(|e| format!("The plugin's node isn't JSON: {}", e))?;
+                                        let converged = {
+                                            let mut s = state.borrow_mut();
+                                            let Some(ctx) = s.context.as_mut() else {
+                                                return Ok(());
+                                            };
+                                            ctx.edit_atom_converge(atom, &value)
+                                        };
+                                        if !converged {
+                                            return Err(
+                                                "The plugin's node doesn't fit where the node is".to_string(),
+                                            );
+                                        }
+                                        if let Some(result) = code_after_edit(&state) {
+                                            code_host(&state, result);
+                                        }
+                                        after_context(&state);
+                                        return Ok(());
+                                    }),
+                                }),
+                            );
+                        *inner.details_widget.borrow_mut() = Some(panel.panel_attach());
+                        inner.node_widget = Some(NodeWidget {
+                            atom: atom,
+                            json: serialize_atom(&ctx.syntax, &ctx.document, atom),
+                            panel: Rc::new(panel),
+                            plugin: plugin,
+                        });
+                    }
+                    changed = true;
+                }
                 if changed && ctx.details.is_some() {
                     ctx.details_close();
                     ctx.details_open();
+                }
+            } else if let Some(widget) = inner.node_widget.as_mut() {
+                let json = serialize_atom(&ctx.syntax, &ctx.document, widget.atom);
+                if json != widget.json {
+                    widget.json = json;
+                    node_changed = Some(widget.panel.clone());
                 }
             }
         }
@@ -157,6 +241,12 @@ fn after_context(state: &Rc<RefCell<State>>) {
             after_context(&state2);
         });
         state.borrow_mut().timer = Some(timeout);
+    }
+    for panel in node_dropped {
+        panel.panel_detach();
+    }
+    if let Some(panel) = node_changed {
+        panel.editor_node_changed();
     }
 }
 
@@ -513,9 +603,15 @@ impl CodePanel {
                 details_atom: None,
                 details_errors: Rc::new(RefCell::new(vec![])),
                 details_toolbar: Rc::new(RefCell::new(None)),
+                details_widget: Rc::new(RefCell::new(None)),
                 errors: vec![],
                 errors_by_atom: HashMap::new(),
                 marks: vec![],
+                node_widget: None,
+                node_widget_retired: None,
+                nodes: vec![],
+                nodes_by_atom: HashMap::new(),
+                nodes_lang: None,
                 edit: edit.map(|e| EditState {
                     busy: false,
                     client: e.client,
@@ -867,6 +963,20 @@ impl Panel for CodePanel {
         return;
     }
 
+    fn panel_lang_nodes(&self, path: &str, nodes: &[LangNode], lang: &Rc<Lang>) {
+        {
+            let mut s = self.0.borrow_mut();
+            if path != s.path {
+                return;
+            }
+            s.nodes = nodes.to_vec();
+            s.nodes_lang = Some(lang.clone());
+            s.marks_apply();
+        }
+        after_context(&self.0);
+        return;
+    }
+
     fn panel_mouse(&self, e: &MouseEvent) -> PanelResult {
         let toolbar = self.0.borrow().details_toolbar.clone();
         let Some(action) = toolbar.borrow().as_ref().and_then(|t| t.toolbar_action(e)) else {
@@ -929,6 +1039,13 @@ struct EditState {
     running: bool,
 }
 
+struct NodeWidget {
+    atom: AtomId,
+    json: serde_json::Value,
+    panel: Rc<EditorPanel>,
+    plugin: String,
+}
+
 enum Request {
     Edit(EditBatch),
     Flush,
@@ -955,6 +1072,7 @@ struct State {
     details_atom: Option<AtomId>,
     details_errors: Rc<RefCell<Vec<String>>>,
     details_toolbar: Rc<RefCell<Option<Toolbar<Action>>>>,
+    details_widget: Rc<RefCell<Option<El>>>,
     document: Option<Document>,
     edit: Option<EditState>,
     errors: Vec<CompileError>,
@@ -967,6 +1085,11 @@ struct State {
     keys: Keymap,
     marks: Vec<MarkId>,
     measure: El,
+    node_widget: Option<NodeWidget>,
+    node_widget_retired: Option<Rc<EditorPanel>>,
+    nodes: Vec<LangNode>,
+    nodes_by_atom: HashMap<AtomId, String>,
+    nodes_lang: Option<Rc<Lang>>,
     origin: (f64, f64),
     panel: El,
     panel_size: Option<(f64, f64)>,
@@ -1025,6 +1148,7 @@ impl State {
             convert.direction_unconvert(self.syntax.spec_root.pad.converse_start.round(), 0., 0., 0.);
         let details_errors = self.details_errors.clone();
         let details_toolbar = self.details_toolbar.clone();
+        let details_widget = self.details_widget.clone();
         let ask = self.ask;
         let display = DisplayWeb {
             convert: convert,
@@ -1051,6 +1175,9 @@ impl State {
                     errors: details_errors.borrow().clone(),
                 }).root;
                 *details_toolbar.borrow_mut() = toolbar;
+                if let Some(widget) = details_widget.borrow().as_ref() {
+                    details.ref_push(widget.clone());
+                }
                 details.ref_attr(
                     "style",
                     &format!(
@@ -1081,6 +1208,10 @@ impl State {
             }
         }
         self.context = Some(ctx);
+        if let Some(widget) = self.node_widget.take() {
+            self.node_widget_retired = Some(widget.panel);
+            *self.details_widget.borrow_mut() = None;
+        }
         self.marks_apply();
     }
 
@@ -1110,7 +1241,22 @@ impl State {
                 None => ctx.document.root,
             };
             self.errors_by_atom.entry(atom).or_default().push(error.message.clone());
-            self.marks.push(ctx.mark_new(atom, ctx.stylist.style_mark()));
+            self.marks.push(ctx.mark_new(atom, ctx.stylist.style_mark_error()));
+        }
+        self.nodes_by_atom.clear();
+        for node in &self.nodes {
+            let Some(target) = back_locate(&ctx.syntax, &ctx.document, &Reference {
+                id: Some(node.expr),
+                path: vec![],
+                range: None,
+            }) else {
+                continue;
+            };
+            let Located::Atom(atom) = target.located else {
+                continue;
+            };
+            self.nodes_by_atom.insert(atom, node.plugin.id.clone());
+            self.marks.push(ctx.mark_new(atom, ctx.stylist.style_mark_node()));
         }
         self.details_atom = None;
         return;

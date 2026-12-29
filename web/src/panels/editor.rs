@@ -203,6 +203,24 @@ fn editor_memory_view(state: &State, instance: &Instance, ptr: i32, len: i32) ->
     return Some(js_sys::Uint8Array::new_with_byte_offset_and_length(&buffer, ptr as u32, len as u32));
 }
 
+fn editor_node_deliver(state: &State) {
+    let EditorTarget::Node(node) = &state.target else {
+        return;
+    };
+    if state.instance.borrow().is_none() {
+        return;
+    }
+    let Some(bytes) = (node.node_get)() else {
+        editor_status(state, "The node is gone");
+        return;
+    };
+    let Some(ptr) = editor_deliver(state, &bytes) else {
+        return;
+    };
+    editor_call(state, "on_doc", &[JsValue::from_f64(ptr as f64), JsValue::from_f64(bytes.len() as f64)]);
+    return;
+}
+
 fn editor_refresh(state: &Rc<State>) {
     /// The path of the file `name` beside the editor's module; a name reaching outside
     /// the module's directory (a path separator, `.`, `..`) is reported and none.
@@ -256,13 +274,13 @@ fn editor_refresh(state: &Rc<State>) {
             }))
         },
         EditorProgram::Plugin(id) => {
-            let Some(editor) = state.lang.lang_editor(id) else {
+            let Some(version) = state.lang.lang_plugin_version(id, &state.path) else {
                 if state.loaded.get().is_none() {
-                    editor_status(state, "The editor plugin isn't registered or isn't enabled");
+                    editor_status(state, "The plugin isn't registered or isn't enabled in this project");
                 }
                 return;
             };
-            (editor.version, ExportOpen::Plugin(ExportOpenPlugin { id: id.clone() }))
+            (version, ExportOpen::Plugin(ExportOpenPlugin { id: id.clone() }))
         },
     };
     let target_ended_ms = match state.target {
@@ -275,7 +293,7 @@ fn editor_refresh(state: &Rc<State>) {
                 return;
             },
         },
-        EditorTarget::File | EditorTarget::Module => 0,
+        EditorTarget::File | EditorTarget::Module | EditorTarget::Node(_) => 0,
     };
     let loaded = (program_version, target_ended_ms);
     if state.loaded.get() == Some(loaded) {
@@ -284,6 +302,10 @@ fn editor_refresh(state: &Rc<State>) {
     state.loaded.set(Some(loaded));
     editor_stop(state);
     editor_status(state, "Loading");
+    let files = match &state.program {
+        EditorProgram::Module(_) => "files/",
+        EditorProgram::Plugin(_) => "editor/files/",
+    };
     let open = ReqLangExportOpen { export: export };
     let imports = js_sys::Object::new();
     let mut closures: Vec<Box<dyn Any>> = vec![];
@@ -296,7 +318,11 @@ fn editor_refresh(state: &Rc<State>) {
             let Some(state) = state.upgrade() else {
                 return;
             };
-            if state.target == EditorTarget::Export {
+            if matches!(state.target, EditorTarget::Node(_)) {
+                editor_fs_done(&state, req, Err("a node has no files".to_string()));
+                return;
+            }
+            if matches!(state.target, EditorTarget::Export) {
                 let Some((name, export)) =
                     editor_string(&state, ptr, len).zip(state.lang.lang_export(&state.path)) else {
                         editor_fs_done(&state, req, Err("bad path".to_string()));
@@ -355,7 +381,11 @@ fn editor_refresh(state: &Rc<State>) {
             let Some(state) = state.upgrade() else {
                 return;
             };
-            if state.target == EditorTarget::Export {
+            if matches!(state.target, EditorTarget::Node(_)) {
+                editor_fs_done(&state, req, Err("a node has no files".to_string()));
+                return;
+            }
+            if matches!(state.target, EditorTarget::Export) {
                 editor_fs_done(&state, req, Err("an export is read only".to_string()));
                 return;
             }
@@ -394,12 +424,18 @@ fn editor_refresh(state: &Rc<State>) {
             let Some(state) = state.upgrade() else {
                 return;
             };
+            if let EditorTarget::Node(_) = &state.target {
+                editor_node_deliver(&state);
+                return;
+            }
             let Some((path, key)) =
-                editor_string(&state, name_ptr, name_len).and_then(|n| if state.target == EditorTarget::File {
-                    Some(state.path.clone())
-                } else {
-                    editor_target_file(&state, &n)
-                }).and_then(|path| Some((path, editor_string(&state, key_ptr, key_len)?))) else {
+                editor_string(&state, name_ptr, name_len)
+                    .and_then(|n| if matches!(state.target, EditorTarget::File) {
+                        Some(state.path.clone())
+                    } else {
+                        editor_target_file(&state, &n)
+                    })
+                    .and_then(|path| Some((path, editor_string(&state, key_ptr, key_len)?))) else {
                     return;
                 };
             let request = ReqDocOpen {
@@ -457,6 +493,12 @@ fn editor_refresh(state: &Rc<State>) {
             let Some(contents) = editor_doc_contents(&state) else {
                 return;
             };
+            if let EditorTarget::Node(node) = &state.target {
+                if let Err(e) = (node.node_set)(&contents) {
+                    editor_status(&state, &e);
+                }
+                return;
+            }
             let Some(request) = state.doc.borrow().as_ref().map(|doc| ReqDocEdit {
                 client: state.lang.client.id.to_string(),
                 contents_base64: base64::engine::general_purpose::STANDARD.encode(contents),
@@ -550,7 +592,7 @@ fn editor_refresh(state: &Rc<State>) {
         async move {
             let started: Result<(), String> = async {
                 // the export's files are served under an id the server mints for this open
-                let base = format!("{}{}/files/", client.client_url(EXPORT_PATH), client.client_send(open).await?.id);
+                let base = format!("{}{}/{}", client.client_url(EXPORT_PATH), client.client_send(open).await?.id, files);
                 js_sys::Reflect::set(
                     &opts,
                     &JsValue::from_str("wasm"),
@@ -618,6 +660,12 @@ fn editor_stop(state: &State) {
     return;
 }
 
+#[derive(Clone)]
+pub struct EditorNode {
+    pub node_get: Rc<dyn Fn() -> Option<Vec<u8>>>,
+    pub node_set: Rc<dyn Fn(&[u8]) -> Result<(), String>>,
+}
+
 pub struct EditorPanel(Rc<State>);
 
 impl EditorPanel {
@@ -647,6 +695,11 @@ impl EditorPanel {
         });
         editor_refresh(&state);
         return EditorPanel(state);
+    }
+
+    pub fn editor_node_changed(&self) {
+        editor_node_deliver(&self.0);
+        return;
     }
 
     pub fn editor_plugins_changed(&self) {
@@ -795,10 +848,18 @@ impl Panel for EditorPanel {
             EditorProgram::Module(program) => program == path,
             EditorProgram::Plugin(_) => false,
         };
-        if program || (state.target == EditorTarget::Export && path == state.path) {
+        if program || (matches!(state.target, EditorTarget::Export) && path == state.path) {
             editor_refresh(state);
         }
         return;
+    }
+
+    fn panel_lang_nodes(
+        &self,
+        _path: &str,
+        _nodes: &[crate::lang::LangNode],
+        _lang: &std::rc::Rc<crate::lang::Lang>,
+    ) {
     }
 
     fn panel_mouse(&self, _e: &MouseEvent) -> PanelResult {
@@ -843,11 +904,12 @@ impl EditorProgram {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum EditorTarget {
     Export,
     File,
     Module,
+    Node(EditorNode),
 }
 
 struct Instance {

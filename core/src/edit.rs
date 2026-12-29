@@ -11,6 +11,7 @@ use {
         },
         document::{
             AtomId,
+            Document,
             Field,
         },
         matcher::{
@@ -18,6 +19,10 @@ use {
             match_pair_into,
         },
         patch::Patch,
+        serialize::{
+            serialize_atom,
+            serialize_pair,
+        },
         spec::SpecBack,
         syntax::{
             GAP_PAIR_KEY_PREFIX,
@@ -201,6 +206,95 @@ impl Context {
             Action::Choose => return self.gap_choose_selected(),
             _ => return false,
         }
+    }
+
+    pub fn edit_atom_converge(&mut self, atom: AtomId, value: &Value) -> bool {
+        if !self.config.editable {
+            return false;
+        }
+        let Some(parent) = self.document.document_atom(atom).parent.clone() else {
+            return false;
+        };
+        let (group, record) = self.field_group(parent.atom, &parent.field);
+        let syntax = self.syntax.clone();
+        let mut scratch = Document {
+            atoms: vec![],
+            root: 0,
+        };
+        let matched = if record {
+            let key = crate::back::pair_key(&self.syntax, &self.document, atom);
+            match_pair_into(&syntax, &mut scratch, &group, &key, value)
+        } else {
+            match_group_into(&syntax, &mut scratch, &group, value)
+        };
+        let Ok(new) = matched else {
+            return false;
+        };
+        return self.edit_record(None, |ctx| ctx.edit_atom_converge_into(atom, &scratch, new));
+    }
+
+    fn edit_atom_converge_into(&mut self, atom: AtomId, scratch: &Document, new: AtomId) -> bool {
+        let same_shape = {
+            let old = self.document.document_atom(atom);
+            let new = scratch.document_atom(new);
+            old.type_ == new.type_ && old.fields.len() == new.fields.len() &&
+                old.fields.iter().all(|(field, value)| match (value, new.fields.get(field)) {
+                    (Field::Primitive(_), Some(Field::Primitive(_))) |
+                    (Field::Atom(_), Some(Field::Atom(_))) => true,
+                    (Field::Array(old), Some(Field::Array(new))) => old.len() == new.len(),
+                    _ => false,
+                })
+        };
+        if !same_shape {
+            let parent = self.document.document_atom(atom).parent.clone().unwrap();
+            let (group, record) = self.field_group(parent.atom, &parent.field);
+            let replacement = if record {
+                let (key, value) = serialize_pair(&self.syntax, scratch, new);
+                self.paste_match(&group, Some(&key), &value)
+            } else {
+                let value = serialize_atom(&self.syntax, scratch, new);
+                self.paste_match(&group, None, &value)
+            };
+            let Some(replacement) = replacement else {
+                return false;
+            };
+            match self.document.document_atom(parent.atom).fields.get(&parent.field) {
+                Some(Field::Atom(_)) => {
+                    self.change_atom(parent.atom, &parent.field, replacement);
+                },
+                Some(Field::Array(_)) => {
+                    self.change_array(parent.atom, &parent.field, parent.index, 1, vec![replacement]);
+                },
+                Some(Field::Primitive(_)) | None => unreachable!(),
+            }
+            return true;
+        }
+        let mut fields = scratch.document_atom(new).fields.iter().collect::<Vec<_>>();
+        fields.sort_by(|a, b| a.0.cmp(b.0));
+        for (field, value) in fields {
+            let old = self.document.document_atom(atom).fields[field].clone();
+            let converged = match (old, value) {
+                (Field::Primitive(old), Field::Primitive(new)) => {
+                    if old != *new {
+                        self.change_primitive(atom, field, 0, old.len(), new);
+                    }
+                    true
+                },
+                (Field::Atom(old), Field::Atom(new)) => self.edit_atom_converge_into(old, scratch, *new),
+                (Field::Array(old), Field::Array(new)) => {
+                    let mut all = true;
+                    for (old, new) in old.iter().zip(new.iter()) {
+                        all = all && self.edit_atom_converge_into(*old, scratch, *new);
+                    }
+                    all
+                },
+                _ => unreachable!(),
+            };
+            if !converged {
+                return false;
+            }
+        }
+        return true;
     }
 
     pub fn edit_break(&mut self) {
